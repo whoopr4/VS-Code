@@ -493,7 +493,13 @@
   .save-btn { font: inherit; font-size: 12px; font-weight: 800; padding: 6px 12px; color: var(--text-dim); background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.16); cursor: pointer; }
   .save-btn.on { color: #06110c; background: #3dffb0; border-color: #3dffb0; }
   body.touch .bp-hint { display: none; }
-  body.touch #menu-bots { position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 41; }
+  body.touch #menu-bots { position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 41;
+    flex-wrap: wrap; justify-content: center; width: max-content; max-width: 94vw; row-gap: 6px; gap: 8px; font-size: 12px; }
+  .menu-extras { margin-top: 10px; display: flex; justify-content: center; }
+  /* "Bot teammates" is too wide for a narrow phone and pushes the row onto
+     the logo, so it goes by a shorter name there. */
+  body.touch .bp-label { font-size: 0; }
+  body.touch .bp-label::after { content: "Bots"; font-size: 12px; }
   #test-badge { margin-top: 3px; font-size: 10px; font-weight: 900; letter-spacing: 0.14em; color: #ffd88a; }
   #test-badge[hidden] { display: none; }
   #pause-overlay { overflow-y: auto; justify-content: safe center; padding: calc(20px + env(safe-area-inset-top, 0px)) 16px calc(20px + env(safe-area-inset-bottom, 0px)); }
@@ -525,6 +531,29 @@
   body.touch #mobile-controls { display: block; }
   body.touch #controls-hint, body.touch #gamepad-status { display: none; }
   body.touch .overlay .prompt-text { display: none; }
+
+  /* Phone + controller: sticks and buttons go away, the game fills the
+     screen, and the desktop prompts come back. The TAP TO START button
+     stays, so putting the controller down and using thumbs is one tap. */
+  body.touch.padmode #touch-left-zone,
+  body.touch.padmode #touch-right,
+  body.touch.padmode #touch-panel-bg { display: none; }
+  body.touch.padmode #gamepad-status { display: block; }
+  body.touch.padmode .overlay .prompt-text { display: block; }
+  body.touch.padmode #canvas-holder { top: 0; bottom: 0; height: auto; }
+  body.touch.padmode #touch-btn-join { font-size: 12px; padding: 8px 14px; opacity: 0.75; }
+  /* Mid-game these two would sit on top of the action: the pad count belongs
+     on the menu, and "tap to join" (for a second player's thumbs) belongs
+     out of the way at the bottom. */
+  body.touch.padmode[data-state="PLAYING"] #gamepad-status { display: none; }
+  body.touch.padmode[data-state="PLAYING"].touch-unjoined #touch-btn-join {
+    top: auto; bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    font-size: 11px; padding: 6px 12px; opacity: 0.5;
+  }
+  /* Only worth mentioning on a phone that hasn't seen a controller yet. */
+  #pad-hint { display: none; }
+  body.touch:not(.padmode) #pad-hint { display: block; margin-top: 6px; font-size: 12px; color: #8fb6d6; letter-spacing: 0.04em; }
+  #pad-hint b { color: #cfe9ff; }
   #touch-panel-bg { display: none; }
   body.touch.portrait #touch-panel-bg {
     display: block; position: fixed; left: 0; right: 0; bottom: 0;
@@ -647,6 +676,8 @@
   <div class="menu-spacer"></div>
   <div id="title-labels"></div>
   <div class="prompt-text" id="menu-prompt">Press A (gamepad) or Enter (keyboard) to join</div>
+  <div id="pad-hint">Using a controller? Press <b>A</b> on it to join</div>
+  <div class="menu-extras"><button type="button" class="save-btn ctl-open" data-fullscreen hidden>Fullscreen</button></div>
   <div class="bot-picker" id="menu-bots">
     <span class="bp-label">Bot teammates</span>
     <button type="button" class="bp-btn" data-bots="-1" aria-label="Fewer bots">−</button>
@@ -725,6 +756,7 @@
   <button id="btn-resume" class="menu-btn">Resume</button>
   <div class="sound-toggles"><button id="btn-gfx" class="menu-btn sound-btn" type="button">Graphics</button><button id="btn-music" class="menu-btn sound-btn" type="button">Music: ON</button><button id="btn-voice" class="menu-btn sound-btn" type="button" hidden>Voice: ON</button></div>
   <button class="menu-btn sound-btn" type="button" data-controls>Controls</button>
+  <button class="menu-btn sound-btn" type="button" data-fullscreen hidden>Fullscreen</button>
   <button id="btn-quit" class="menu-btn menu-btn-danger">Quit to Menu</button>
   <div class="prompt-text">Esc or Start to resume</div>
   <section id="test-panel" class="test-panel" aria-label="Test tools">
@@ -2037,6 +2069,18 @@ GAME.CONFIG = {
     || ("ontouchstart" in window && navigator.maxTouchPoints > 0);
   if (isTouch) document.body.classList.add("touch");
   GAME.isTouch = isTouch;
+  // Controller on a phone: the on-screen controls step aside and the game
+  // takes the whole screen. main.js turns this on and off as pads connect
+  // and as players join, so a thumbs-only player always gets the sticks back.
+  let padMode = false;
+  GAME.isPadMode = () => padMode;
+  GAME.setPadMode = (on) => {
+    on = !!on && isTouch;
+    if (on === padMode) return;
+    padMode = on;
+    document.body.classList.toggle("padmode", on);
+    onResize();
+  };
 
   const BASE_CAM = new THREE.Vector3(0, 3.2, 15);
   const FOV_TAN = Math.tan((55 * Math.PI / 180) / 2);
@@ -2066,7 +2110,8 @@ GAME.CONFIG = {
 
   function onResize() {
     const W = window.innerWidth, H = window.innerHeight;
-    const portrait = isTouch && H > W;
+    const touchUI = isTouch && !padMode;   // are the on-screen controls taking up room?
+    const portrait = touchUI && H > W;
     document.body.classList.toggle("portrait", portrait);
     let w = W, h = H;
     const reserve = bottomReserve();
@@ -2076,6 +2121,18 @@ GAME.CONFIG = {
       h = Math.max(200, H - reserve - topReserve);
       canvasHolder.style.top = topReserve + "px";
       canvasHolder.style.bottom = (H - h - topReserve) + "px";
+    }
+    if (padMode) {
+      // Controller: fill the screen in landscape. Upright, keep a centred
+      // band of about the same shape the touch layout uses, so the ships
+      // don't shrink to specks on a tall screen.
+      h = H > W ? Math.round(Math.min(H, W * 1.35)) : H;
+      const gap = Math.round((H - h) / 2);
+      canvasHolder.style.top = gap + "px";
+      canvasHolder.style.bottom = gap + "px";
+    } else if (touchUI) {
+      canvasHolder.style.top = "";       // drop anything the controller layout left behind
+      canvasHolder.style.bottom = "";
     }
     if (portrait) {
       h = Math.round(Math.min(H - 290, W * 1.35));
@@ -2094,6 +2151,9 @@ GAME.CONFIG = {
       // Narrow screen: guarantee enough horizontal room to see enemies coming.
       const minVisibleWidth = 13;
       placeCamera(Math.max(9, minVisibleWidth / camera.aspect));
+    } else if (padMode) {
+      // Same guarantee of horizontal room as the upright touch layout.
+      placeCamera(Math.max(11, 13 / camera.aspect));
     } else {
       placeCamera(11); // landscape phone: zoomed in so ships are readable
     }
@@ -2105,7 +2165,7 @@ GAME.CONFIG = {
     }
 
     // Landscape touch: keep ships out of the bottom strip where thumbs sit.
-    if (isTouch && !portrait) {
+    if (touchUI && !portrait) {
       const span = playBounds.maxY - playBounds.minY;
       playBounds.minY += span * 0.12;
     }
@@ -4422,7 +4482,16 @@ GAME.CONFIG = {
     el.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       TS[key] = true; el.classList.add("held"); vibrate(10);
-      setTimeout(() => { TS[key] = false; el.classList.remove("held"); }, 90);
+      // Hold the flag until the game loop has really seen it. A plain 90ms
+      // timer can expire before a single frame runs on a slow phone, and the
+      // tap is then dropped — so wait for frames as well as for the timer.
+      const t0 = performance.now();
+      let frames = 0;
+      (function step() {
+        frames++;
+        if (frames >= 2 && performance.now() - t0 >= 90) { TS[key] = false; el.classList.remove("held"); }
+        else requestAnimationFrame(step);
+      })();
     });
   }
   bindTap("touch-btn-special", "special");
@@ -12673,10 +12742,40 @@ GAME.CONFIG = {
     refreshTestPanel();
   });
 
+  // Fullscreen — on Android the address bar and nav bar eat a third of the
+  // screen, which matters most when a controller is doing the driving.
+  // (iPhone Safari offers no fullscreen API, so the buttons stay hidden.)
+  const fsBtns = Array.from(document.querySelectorAll("[data-fullscreen]"));
+  const fsSupported = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+  const fsOn = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+  function refreshFsBtns() {
+    for (const b of fsBtns) { b.hidden = !fsSupported; b.textContent = fsOn() ? "Exit fullscreen" : "Fullscreen"; }
+  }
+  for (const b of fsBtns) {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const el = document.documentElement;
+      try {
+        if (fsOn()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+        else (el.requestFullscreen || el.webkitRequestFullscreen).call(el);
+      } catch (err) { console.warn("fullscreen:", err && err.message); }
+      b.blur();
+    });
+  }
+  for (const ev of ["fullscreenchange", "webkitfullscreenchange"]) {
+    document.addEventListener(ev, () => { refreshFsBtns(); GAME.relayout(); });
+  }
+  refreshFsBtns();
+
   const joinBtn = document.getElementById("touch-btn-join");
   let lastUiState = "";
   function syncUiState() {
     const touchJoined = GAME.Players.list().some((p) => p.source === "touch");
+    // A phone shows its on-screen controls until a controller turns up, and
+    // brings them straight back if anyone joins with their thumbs. (Phone
+    // browsers only report a pad once a button on it has been pressed, so
+    // merely being paired isn't enough to take the sticks away.)
+    GAME.setPadMode(!touchJoined && GAME.Input.connectedGamepadIndices().length > 0);
     const key = state + (touchJoined ? "J" : "U");
     if (key === lastUiState) return;
     lastUiState = key;
