@@ -554,6 +554,23 @@
   #pad-hint { display: none; }
   body.touch:not(.padmode) #pad-hint { display: block; margin-top: 6px; font-size: 12px; color: #8fb6d6; letter-spacing: 0.04em; }
   #pad-hint b { color: #cfe9ff; }
+  /* A phone held sideways has very little height: shrink the title screen so
+     the join prompt and the Fullscreen button stay on screen. */
+  @media (max-height: 560px) and (orientation: landscape) {
+    #menu-overlay { padding: 2vh 14px 1.5vh; gap: 4px; }
+    #menu-overlay .menu-spacer { min-height: 14vh; flex: 0 1 auto; }
+    #menu-overlay .game-logo { font-size: clamp(20px, 3.4vw, 32px); line-height: 1.05; }
+    #menu-prompt { font-size: 12px; padding: 4px 12px; margin-bottom: 2px; }
+    #pad-hint { font-size: 11px; margin-top: 2px; }
+    .menu-extras { margin-top: 4px; }
+    #menu-overlay .hs-board { display: none; }   /* scores need the room more than they need to be seen here */
+    /* Sideways there's width going spare, so the bot row and the pad count
+       move into the corners instead of stacking on top of the logo. */
+    body.touch #menu-bots { left: 10px; transform: none; top: calc(8px + env(safe-area-inset-top, 0px)); max-width: 46vw; }
+    body.touch #gamepad-status { left: auto; right: 12px; transform: none; top: calc(12px + env(safe-area-inset-top, 0px)); }
+  }
+  /* The pad count would otherwise print straight through the bot row. */
+  body.touch #gamepad-status { top: calc(52px + env(safe-area-inset-top, 0px)); }
   #touch-panel-bg { display: none; }
   body.touch.portrait #touch-panel-bg {
     display: block; position: fixed; left: 0; right: 0; bottom: 0;
@@ -4386,28 +4403,32 @@ GAME.CONFIG = {
   // the touch controls and that controller drive one ship rather than each
   // claiming a slot. Reads for either source also look at its partner, and
   // whichever was touched last decides whether the on-screen sticks show.
-  let pairedPad = null, lastTouchAt = 0, lastPadAt = 0;
+  let pairOwner = null, pairPartner = null, lastTouchAt = 0, lastPadAt = 0;
   function partnerOf(source) {
-    if (pairedPad === null) return null;
-    if (source === "touch") return pairedPad;
-    if (source === pairedPad) return "touch";
+    if (pairOwner === null) return null;
+    if (source === pairOwner) return pairPartner;
+    if (source === pairPartner) return pairOwner;
     return null;
   }
+  // Which source the ship is actually filed under. Once paired, a press on
+  // the partner is the same person pressing — so it must not read as a new
+  // player wanting to join.
+  function ownerOf(source) { return source === pairPartner ? pairOwner : source; }
   // Called when a join press arrives: returns true if it paired up with the
   // player already in the game instead of being a join of its own.
   function absorbJoin(source, joinedSources) {
-    if (!GAME.isTouch || pairedPad !== null) return false;
+    if (!GAME.isTouch || pairOwner !== null) return false;
     if (source === "touch") {
       const pad = joinedSources.find((x) => typeof x === "number");
       if (pad === undefined) return false;
-      pairedPad = pad; lastTouchAt = performance.now(); return true;
+      pairOwner = pad; pairPartner = "touch"; lastTouchAt = performance.now(); return true;
     }
     if (typeof source === "number" && joinedSources.indexOf("touch") !== -1) {
-      pairedPad = source; lastPadAt = performance.now(); return true;
+      pairOwner = "touch"; pairPartner = source; lastPadAt = performance.now(); return true;
     }
     return false;
   }
-  function clearPair() { pairedPad = null; }
+  function clearPair() { pairOwner = null; pairPartner = null; }
   // Reaching for the screen counts even before the sticks are back: once
   // they're hidden there is nothing left to touch, so any touch on the game
   // itself (not on a button or a menu) asks for them again.
@@ -4430,7 +4451,7 @@ GAME.CONFIG = {
       if (moved || pressed) { lastPadAt = performance.now(); break; }
     }
   }
-  const padPreferred = () => pairedPad !== null && lastPadAt >= lastTouchAt;
+  const padPreferred = () => pairOwner !== null && lastPadAt >= lastTouchAt;
 
   function bothBool(fn) {
     return (source) => { const p = partnerOf(source); return !!fn(source) || (p !== null && !!fn(p)); };
@@ -4452,7 +4473,8 @@ GAME.CONFIG = {
     isPausePressedEdge,
     isGrappleHeld: bothBool(isGrappleHeld), isReelHeld: bothBool(isReelHeld),
     isReelPressedEdge: bothBool(isReelPressedEdge), isGrapplePressedEdge: bothBool(isGrapplePressedEdge),
-    absorbJoin, clearPair, pollActivity, padPreferred, pairedPad: () => pairedPad,
+    absorbJoin, clearPair, pollActivity, padPreferred, ownerOf,
+    pairedWith: () => (pairOwner === null ? null : [pairOwner, pairPartner]),
   };
 })();
 
@@ -5088,11 +5110,14 @@ GAME.CONFIG = {
     const live = Array.from(joinedSources);
     // On a phone, the other control scheme pairs with the player already in
     // the game instead of bringing up a second ship.
-    const claim = (src) => { if (!GAME.Input.absorbJoin(src, live)) join(src); };
+    const claim = (src) => {
+      if (joinedSources.has(GAME.Input.ownerOf(src))) return;   // already playing, under either half of a pair
+      if (!GAME.Input.absorbJoin(src, live)) join(src);
+    };
     if (GAME.Input.isJoinPressedEdge("keyboard") && !joinedSources.has("keyboard")) join("keyboard");
-    if (GAME.Input.isJoinPressedEdge("touch") && !joinedSources.has("touch")) claim("touch");
+    if (GAME.Input.isJoinPressedEdge("touch")) claim("touch");
     for (const idx of GAME.Input.connectedGamepadIndices()) {
-      if (GAME.Input.isJoinPressedEdge(idx) && !joinedSources.has(idx)) claim(idx);
+      if (GAME.Input.isJoinPressedEdge(idx)) claim(idx);
     }
   }
 
@@ -12949,9 +12974,10 @@ GAME.CONFIG = {
       menuPromptEl.textContent = lobbyHumans.length
         ? lobbyHumans.length + " pilot" + (lobbyHumans.length > 1 ? "s" : "") + " ready — more players press A / Enter to join · press again to LAUNCH"
         : "Press A (gamepad) or Enter (keyboard) to join";
-      const startSource = (GAME.Title.isLaunching() || viewingControls) ? null : GAME.Menu.checkStartPress();
-      if (startSource !== null) {
-        if (GAME.Input.absorbJoin(startSource, lobbyHumans)) {
+      const rawStart = (GAME.Title.isLaunching() || viewingControls) ? null : GAME.Menu.checkStartPress();
+      const startSource = rawStart === null ? null : GAME.Input.ownerOf(rawStart);
+      if (rawStart !== null) {
+        if (GAME.Input.absorbJoin(rawStart, lobbyHumans)) {
           // Picking up the controller (or the phone) while already in the
           // lobby isn't a second player — it's the same person's other hand.
         } else if (lobbyHumans.includes(startSource)) {
