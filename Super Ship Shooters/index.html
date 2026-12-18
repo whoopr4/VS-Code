@@ -12064,6 +12064,35 @@ GAME.CONFIG = {
     setTimeout(() => el.classList.remove("pressed"), 140);
     el.click();
   }
+  // Which button lies that way on screen. Geometry, not list order, so a row
+  // of buttons answers to left/right and a column to up/down, whatever the
+  // markup says; nothing that way wraps round to the far side.
+  function stepTo(list, from, dx, dy) {
+    if (!from) return list[0];
+    const a = from.getBoundingClientRect();
+    // A button in line with this one (their edges overlap across the
+    // direction of travel) is always preferred to one off to the side, so
+    // stepping down a column never skips a row of two to reach the next.
+    const inLine = (b) => dx ? b.bottom > a.top + 2 && b.top < a.bottom - 2
+                             : b.right > a.left + 2 && b.left < a.right - 2;
+    let near = null, nearS = Infinity, off = null, offS = Infinity, wrap = null, wrapS = -Infinity;
+    for (const el of list) {
+      if (el === from) continue;
+      const b = el.getBoundingClientRect();
+      const along = dx ? (b.left + b.right - a.left - a.right) / 2 * dx
+                       : (b.top + b.bottom - a.top - a.bottom) / 2 * dy;
+      const across = dx ? Math.abs(b.top + b.bottom - a.top - a.bottom) / 2
+                       : Math.abs(b.left + b.right - a.left - a.right) / 2;
+      if (along > 2) {
+        if (inLine(b)) { const sc = along + across * 0.3; if (sc < nearS) { nearS = sc; near = el; } }
+        else { const sc = along + across * 2.5; if (sc < offS) { offS = sc; off = el; } }
+      } else if (along < -2) {
+        const sc = -along - across * (inLine(b) ? 0.3 : 2.5);   // furthest back, for the wrap
+        if (sc > wrapS) { wrapS = sc; wrap = el; }
+      }
+    }
+    return near || off || wrap || from;
+  }
   // Called every frame while a menu is up, before anything else reads input,
   // so that activating a button consumes that press instead of also joining.
   function cursorUpdate(dt) {
@@ -12079,15 +12108,17 @@ GAME.CONFIG = {
         const pad = pads && pads[src], btn = (i) => pad && pad.buttons[i] && pad.buttons[i].pressed;
         if (btn(12)) y = 1; if (btn(13)) y = -1; if (btn(14)) x = -1; if (btn(15)) x = 1;
       }
-      const step = y > 0.5 ? -1 : y < -0.5 ? 1 : x > 0.5 ? 1 : x < -0.5 ? -1 : 0;
+      let dx = 0, dy = 0;
+      if (Math.abs(y) >= Math.abs(x)) { if (y > 0.5) dy = -1; else if (y < -0.5) dy = 1; }
+      else { if (x > 0.5) dx = 1; else if (x < -0.5) dx = -1; }
+      const step = dx || dy ? dx + "," + dy : 0;
       const owner = cur.source === src;
       if (step && (!owner || cur.nav !== step)) {
         cur.source = src; cur.nav = step; cur.navT = 0.4;
-        const i = cur.el ? list.indexOf(cur.el) : -1;
-        cur.el = list[(i + step + list.length) % list.length];
+        cur.el = stepTo(list, cur.el, dx, dy);
       } else if (step && owner) {
         cur.navT -= dt;
-        if (cur.navT <= 0) { cur.navT = 0.14; cur.el = list[(list.indexOf(cur.el) + step + list.length) % list.length]; }
+        if (cur.navT <= 0) { cur.navT = 0.14; cur.el = stepTo(list, cur.el, dx, dy); }
       } else if (owner && !step) cur.nav = 0;
       // The prompt is the "press A to join" line: leave that press alone so
       // joining still works exactly as before.
