@@ -3319,7 +3319,7 @@ GAME.CONFIG = {
     mesh.add(glow);
 
     scene.add(mesh);
-    bullets.push({ mesh, kind: kind || "bolt", speedMul: (opts && opts.speedMul) || 1,
+    bullets.push({ id: GAME.eid(), mesh, kind: kind || "bolt", speedMul: (opts && opts.speedMul) || 1,
       life: life || GAME.CONFIG.bulletLife, prev: { x, y }, dir: { x: dx, y: dy },
       owner: (opts && opts.owner) || null });
   }
@@ -6425,7 +6425,7 @@ GAME.CONFIG = {
     const fireMul = opts.fireMul || 1;
     GAME.Tally.saw();
     enemies.push({
-      obj, sizeCategory: "small",
+      id: GAME.eid(), obj, sizeCategory: "small",
       health: hp, maxHealth: hp,
       baseY: y, wobblePhase: opts.phase !== undefined ? opts.phase : Math.random() * Math.PI * 2,
       pattern: opts.pattern || "sine", amp: opts.amp !== undefined ? opts.amp : 0.6,
@@ -6446,7 +6446,7 @@ GAME.CONFIG = {
     const hp = Math.max(1, Math.round(CONFIG.enemyMediumHealth * (opts.healthMul || 1)));
     GAME.Tally.saw();
     enemies.push({
-      obj, sizeCategory: "medium",
+      id: GAME.eid(), obj, sizeCategory: "medium",
       health: hp, maxHealth: hp,
       baseY: y, wobblePhase: 0,
       speed: CONFIG.enemyMediumSpeed * (opts.speedMul || 1),
@@ -6467,7 +6467,7 @@ GAME.CONFIG = {
     GAME.scene.add(obj.mesh);
     const hp = Math.round(CONFIG.bossHealth * (opts.healthMul || 1) * T.hpMul);
     const boss = {
-      obj, sizeCategory: "boss", type, name: T.name,
+      id: GAME.eid(), obj, sizeCategory: "boss", type, name: T.name,
       health: hp, maxHealth: hp, healthScale: opts.healthMul || 1,
       stage: opts.stage || 1, fireMul: opts.fireMul || 1,
       phase: "ENTER", age: 0, stunned: 0, empHits: 0, flash: 0,
@@ -6509,7 +6509,7 @@ GAME.CONFIG = {
     mesh.add(glow);
     GAME.scene.add(mesh);
     const sp = speed || CONFIG.enemyBulletSpeed;
-    enemyBullets.push({ mesh, life: 4.0, vx: (ddx / l) * sp, vy: (ddy / l) * sp, wax: !!stinger, range: stinger && opts.range ? opts.range : Infinity });
+    enemyBullets.push({ id: GAME.eid(), mesh, life: 4.0, vx: (ddx / l) * sp, vy: (ddy / l) * sp, wax: !!stinger, range: stinger && opts.range ? opts.range : Infinity });
   }
   // Wax ball breaks apart: a small blast that costs 1 bar to any ship inside it.
   function burstWax(pos, skip) {
@@ -8728,6 +8728,8 @@ GAME.CONFIG = {
   }
 
   GAME.Enemies = {
+    byId: (id) => enemies.find((e) => e.id === id) || null,
+    bulletById: (id) => enemyBullets.find((b) => b.id === id) || null,
     updateAll, resetAll, damageRect, damageCircle, hitTest, stunAt, chainKill, clearBulletsInRadius, list,
     bullets: () => enemyBullets, bolaList: () => bolas,
     spawnSmall, spawnMedium, spawnBoss, getBoss, countNonBoss, bulletCount: () => enemyBullets.length,
@@ -8852,7 +8854,7 @@ GAME.CONFIG = {
     }
     GAME.scene.add(mesh);
     hazards.push({
-      mesh, scale, velocity, carry: opts.carry || null, piece: !!opts.piece, glow: carryGlow, pulse: Math.random() * 6,
+      id: GAME.eid(), mesh, scale, velocity, carry: opts.carry || null, piece: !!opts.piece, glow: carryGlow, pulse: Math.random() * 6,
       spin: new THREE.Vector3(
         (Math.random() - 0.5) * CONFIG.hazardRotSpeedMax,
         (Math.random() - 0.5) * CONFIG.hazardRotSpeedMax,
@@ -9639,7 +9641,7 @@ GAME.CONFIG = {
     const baseY = y !== undefined ? y : THREE.MathUtils.lerp(bounds.minY, bounds.maxY, Math.random());
     root.position.set(x !== undefined ? x : bounds.maxX + 2.5, baseY, 0);
     scene.add(root);
-    const pk = { root, holo, mats, type, baseY, age: 0, label };
+    const pk = { id: GAME.eid(), root, holo, mats, type, baseY, age: 0, label };
     pickups.push(pk);
     placeLabel(pk);
     GAME.Effects.spark(root.position.clone(), color);
@@ -10714,6 +10716,7 @@ GAME.CONFIG = {
   GAME.Weapons = {
     prewarm,
     update, resetAll, list: () => pickups, collectPickup, spawnPickup,
+    byId: (id) => pickups.find((q) => q.id === id) || null,
     swordHoldCount: () => swordHolds.size, swordSweepCount: () => swordSweeps.length,
     // Test tool: top up a player's specials (or give one type) to max.
     fill(player, type) {
@@ -13271,6 +13274,24 @@ GAME.CONFIG = {
 
 
 // ===========================================================================
+// ENTITY IDS — a name for everything in the world.
+//
+// A snapshot has to be able to say "ship 4 is here, enemy 118 is dead". Today
+// an enemy is only a position in an array, which changes the moment something
+// ahead of it is removed, so there is nothing to put in a message. Every
+// spawned thing now carries a number that lasts as long as it does.
+//
+// It counts rather than rolls, so the host and the people connected to it
+// hand out the same names in the same order.
+// ===========================================================================
+(function () {
+  let next = 1;
+  GAME.eid = () => next++;
+  GAME.resetIds = () => { next = 1; };
+})();
+
+
+// ===========================================================================
 // RAND — repeatable dice.
 //
 // Math.random() cannot be repeated by design, which is fine for a spark and
@@ -13640,6 +13661,7 @@ GAME.CONFIG = {
   // One place that clears every system — used by quit, game over, and new game.
   function resetWorld() {
     stepAcc = 0;
+    GAME.resetIds();
     GAME.Rand.newSeed();
     GAME.Tally.reset();
     GAME.Stats.reset();
