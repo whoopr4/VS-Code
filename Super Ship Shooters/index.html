@@ -1900,7 +1900,8 @@ GAME.CONFIG = {
   // orange, pink, teal.
   playerColors: [0x1e7bff, 0xff1e1e, 0x18e03c, 0xffe000, 0x6418d8, 0xff6a00, 0xff2ec8, 0x9b5a2a],
   startingLives: 4,
-  extraLifeEvery: 5000,               // every N points, the next asteroid you break drops a 1UP
+  stageClearLifeFraction: 0.7,        // clear this much of a stage and everyone gains a life
+  extraLifeEvery: 3000,               // every N points, the next asteroid you break drops a 1UP
   maxLives: 9,
   respawnBlinkDuration: 3.0,
   respawnBlinkInterval: 0.12,
@@ -1928,6 +1929,8 @@ GAME.CONFIG = {
   mediumEngageDuration: 3.0,
   spawnIntervalSmall: 1.8,
   spawnIntervalMedium: 5.0,
+  scoreRock: 15,                      // breaking a whole rock
+  scoreRockPiece: 10,                 // and each piece of it afterwards
   scoreSmall: 10,
   scoreMedium: 30,
   playerHitRadius: 0.16,
@@ -6393,6 +6396,7 @@ GAME.CONFIG = {
     GAME.scene.add(obj.mesh);
     const hp = Math.max(1, Math.round(CONFIG.enemySmallHealth * (opts.healthMul || 1)));
     const fireMul = opts.fireMul || 1;
+    GAME.Tally.saw();
     enemies.push({
       obj, sizeCategory: "small",
       health: hp, maxHealth: hp,
@@ -6413,6 +6417,7 @@ GAME.CONFIG = {
     obj.mesh.position.set(opts.x !== undefined ? opts.x : bounds.maxX + 2.5, y, 0);
     GAME.scene.add(obj.mesh);
     const hp = Math.max(1, Math.round(CONFIG.enemyMediumHealth * (opts.healthMul || 1)));
+    GAME.Tally.saw();
     enemies.push({
       obj, sizeCategory: "medium",
       health: hp, maxHealth: hp,
@@ -6942,6 +6947,68 @@ GAME.CONFIG = {
     }
   }
 
+  // Two slabs that slide in above and below for the Battering Ram fight: the
+  // thing it drills itself into. They don't hurt anyone — in the middle of a
+  // boss fight nobody has attention to spare for the scenery — they just hold
+  // ships out of the band, and shove anyone riding the edge inward as they
+  // arrive so the push is the warning.
+  const WALL_THICK = 0.55;
+  function buildArenaWalls(boss) {
+    const b = GAME.getPlayBounds();
+    const w = b.maxX - b.minX + 6;
+    const mat = new THREE.MeshPhysicalMaterial({
+      color: 0x2a3550, metalness: 0.6, roughness: 0.42, emissive: 0xff6a2a, emissiveIntensity: 0.12,
+    });
+    const slabs = [];
+    for (const side of [1, -1]) {
+      const g = new THREE.Group();
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(w, WALL_THICK, 0.9), mat);
+      g.add(slab);
+      // A lit strip along the inner face, so the edge of the arena reads at a glance.
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(w, 0.05, 0.05),
+        new THREE.MeshBasicMaterial({ color: 0xff8a3a, transparent: true, opacity: 0.85 }));
+      strip.position.y = -side * (WALL_THICK / 2);
+      g.add(strip);
+      const inner = side > 0 ? b.maxY + WALL_THICK / 2 : b.minY - WALL_THICK / 2;
+      g.position.set((b.minX + b.maxX) / 2, inner + side * 4, 0.1);   // starts off screen
+      GAME.scene.add(g);
+      boss.extras.push(g);
+      slabs.push({ group: g, side, restY: inner });
+    }
+    return { slabs, slide: 0 };
+  }
+  function updateArenaWalls(boss, dt) {
+    const w = boss.walls;
+    if (!w) return;
+    w.slide = Math.min(1, w.slide + dt / 1.1);
+    const ease = 1 - Math.pow(1 - w.slide, 3);
+    for (const sl of w.slabs) {
+      sl.group.position.y = THREE.MathUtils.lerp(sl.restY + sl.side * 4, sl.restY, ease);
+      const face = sl.group.position.y - sl.side * (WALL_THICK / 2);
+      for (const pl of alivePlayers()) {
+        const pp = pl.obj.mesh.position;
+        const past = sl.side > 0 ? pp.y > face - 0.18 : pp.y < face + 0.18;
+        if (!past) continue;
+        // While they're still sliding this is a shove; once home it's a floor.
+        pp.y = face - sl.side * 0.18;
+        if (pl.velocity && ((sl.side > 0 && pl.velocity.y > 0) || (sl.side < 0 && pl.velocity.y < 0))) pl.velocity.y = 0;
+      }
+    }
+  }
+
+  // Quadratic curve through a control point, for the Ram's arcing slam.
+  function bez(p0, p1, p2, t) {
+    const u = 1 - t;
+    return { x: u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
+             y: u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y };
+  }
+  function bezTangent(p0, p1, p2, t) {
+    const x = 2 * (1 - t) * (p1.x - p0.x) + 2 * t * (p2.x - p1.x);
+    const y = 2 * (1 - t) * (p1.y - p0.y) + 2 * t * (p2.y - p1.y);
+    const l = Math.hypot(x, y) || 1;
+    return { x: x / l, y: y / l, len: l };
+  }
+
   const RAM = {
     name: "BATTERING RAM", warning: "It spins up before it strikes — and it brings turrets", hpMul: 0.62,
     build: buildRamMesh, rotate: true,
@@ -6949,13 +7016,16 @@ GAME.CONFIG = {
     init(b) {
       b.state = "ENTER"; b.timer = 0; b.attacks = 0; b.dir = { x: -1, y: 0 }; b.slam = false;
       b.spinRate = 0; b.deployCd = 4; b.line = makeWarnLine(b, 0xff2a2a);
+      b.lines = [b.line];
+      for (let i = 0; i < 5; i++) b.lines.push(makeWarnLine(b, 0xff2a2a));   // the arc is drawn in pieces
+      b.walls = buildArenaWalls(b);
       b.obj.mesh.rotation.z = 0;
     },
     damageFilter(b, amount, tag) {
       if (tag === "thrown") return amount;
       return b.state === "STUCK" ? amount * 1.7 : amount * 0.55;
     },
-    onStun(b) { b.line.visible = false; },
+    onStun(b) { for (const l of b.lines) l.visible = false; },
     pods(b) { return enemies.filter((e) => e.parent === b && e.kind === "pod" && e.health > 0 && !e.free); },
     podCap(b) {
       const enraged = b.health < b.maxHealth * 0.5;
@@ -7000,6 +7070,7 @@ GAME.CONFIG = {
         m.rotation.x = b.spinRate > 0 ? m.rotation.x + b.spinRate * dt : m.rotation.x * Math.max(0, 1 - 6 * dt);
       }
 
+      updateArenaWalls(b, dt);
       const target = nearestAlivePlayer(m.position);
       if (b.state === "ENTER") {
         m.position.x += (homeX - m.position.x) * Math.min(1, 2.2 * dt);
@@ -7026,14 +7097,33 @@ GAME.CONFIG = {
             b.attacks++;
             b.slam = b.attacks % (enraged ? 3 : 4) === 0;
             if (b.slam) {
-              // Dive into the top/bottom edge near the target — it gets stuck there.
-              const tp = target ? target.obj.mesh.position : new THREE.Vector3(bounds.minX + 2, 0, 0);
-              let ey = tp.y >= m.position.y ? bounds.maxY + 0.3 : bounds.minY - 0.3;
-              if (Math.abs(ey - m.position.y) < 2) ey = ey > 0 ? bounds.minY - 0.3 : bounds.maxY + 0.3;
-              const ex = Math.max(bounds.minX + 3.5, THREE.MathUtils.lerp(tp.x, m.position.x, 0.5));
-              const dx = ex - m.position.x, dy = ey - m.position.y, l = Math.hypot(dx, dy) || 1;
-              b.dir = { x: dx / l, y: dy / l };
-              b.slamPoint = { x: ex, y: ey };
+              // Arc through the target and on into the wall past them, so the
+              // slam is always a threat first and a mistake second. The old
+              // version picked an edge by side and flipped away from the
+              // player whenever it was already near that edge, which is why
+              // it so often drilled off into a wall on its own.
+              const tp = target ? target.obj.mesh.position : new THREE.Vector3(bounds.minX + 4, 0, 0);
+              const p0 = { x: m.position.x, y: m.position.y };
+              let side = tp.y >= p0.y ? 1 : -1;
+              if (Math.abs(tp.y - p0.y) < 1) side = p0.y >= 0 ? -1 : 1;   // level: take the long way
+              const wallY = side > 0 ? bounds.maxY - 0.2 : bounds.minY + 0.2;
+              const through = { x: Math.max(bounds.minX + 2.5, tp.x), y: tp.y };
+              // Carry on past them, in the direction the pass was already going.
+              const run = Math.max(2.5, Math.abs(wallY - through.y) * 1.1);
+              const end = { x: Math.max(bounds.minX + 1, through.x - run * 0.55), y: wallY };
+              // A quadratic only bends towards its control point, so place the
+              // control so the curve passes through the target at halfway.
+              const mid = { x: (p0.x + end.x) / 2, y: (p0.y + end.y) / 2 };
+              const ctrl = {
+                x: THREE.MathUtils.clamp(2 * through.x - mid.x, bounds.minX - 5, bounds.maxX + 5),
+                y: THREE.MathUtils.clamp(2 * through.y - mid.y, bounds.minY - 5, bounds.maxY + 5),
+              };
+              b.curve = { p0, p1: ctrl, p2: end };
+              b.t = 0;
+              const tan = bezTangent(p0, ctrl, end, 0);
+              b.dir = { x: tan.x, y: tan.y };
+              b.slamPoint = end;
+              b.slamSide = side;
               b.state = "TELEGRAPH";
               b.timer = enraged ? 0.55 : 0.75;
             } else {
@@ -7091,20 +7181,38 @@ GAME.CONFIG = {
       } else if (b.state === "TELEGRAPH") {
         b.timer -= dt;
         m.rotation.z = lerpAngle(m.rotation.z, noseAngle(b.dir.x, b.dir.y), 0.2);
-        const len = Math.hypot(b.slamPoint.x - m.position.x, b.slamPoint.y - m.position.y);
-        placeLine(b.line, m.position.x, m.position.y, m.position.x + b.dir.x * len, m.position.y + b.dir.y * len, 0.75);
-        b.line.material.opacity = 0.3 + 0.35 * (Math.sin(b.age * 30) > 0 ? 1 : 0);
+        const c = b.curve;
+        const blink = 0.3 + 0.35 * (Math.sin(b.age * 30) > 0 ? 1 : 0);
+        for (let i = 0; i < b.lines.length; i++) {
+          const a = bez(c.p0, c.p1, c.p2, i / b.lines.length);
+          const z = bez(c.p0, c.p1, c.p2, (i + 1) / b.lines.length);
+          placeLine(b.lines[i], a.x, a.y, z.x, z.y, 0.75);
+          b.lines[i].material.opacity = blink;
+        }
         if (b.timer <= 0) {
           b.state = "CHARGE";
-          b.line.visible = false;
+          for (const l of b.lines) l.visible = false;
           b.speed = 15 * (1 + 0.06 * (b.stage - 1));
           GAME.Audio.nukeLaunch();
         }
       } else if (b.state === "CHARGE") {
-        m.position.x += b.dir.x * b.speed * dt;
-        m.position.y += b.dir.y * b.speed * dt;
+        const c = b.curve;
+        if (c) {
+          // Constant speed along the curve: step t by the speed divided by how
+          // fast the curve is covering ground here.
+          const tan = bezTangent(c.p0, c.p1, c.p2, b.t);
+          b.t = Math.min(1, b.t + (b.speed / Math.max(0.001, tan.len)) * dt);
+          const pt = bez(c.p0, c.p1, c.p2, b.t);
+          m.position.x = pt.x; m.position.y = pt.y;
+          b.dir = { x: tan.x, y: tan.y };
+          m.rotation.z = lerpAngle(m.rotation.z, noseAngle(tan.x, tan.y), 0.35);
+        } else {
+          m.position.x += b.dir.x * b.speed * dt;
+          m.position.y += b.dir.y * b.speed * dt;
+        }
         if (Math.random() < 0.5) GAME.Effects.spark(new THREE.Vector3(m.position.x - b.dir.x * 2.1, m.position.y - b.dir.y * 2.1, 0), 0xff9a4d);
-        const hitEdge = (b.dir.y > 0 && m.position.y >= bounds.maxY - 0.5) || (b.dir.y < 0 && m.position.y <= bounds.minY + 0.5);
+        const hitEdge = (b.dir.y > 0 && m.position.y >= bounds.maxY - 0.5) || (b.dir.y < 0 && m.position.y <= bounds.minY + 0.5)
+          || (c && b.t >= 1);
         if (hitEdge) {
           b.state = "STUCK";
           b.timer = enraged ? 2.4 : 3.0;
@@ -8416,6 +8524,7 @@ GAME.CONFIG = {
         if (!enemy.silent) killEffects(enemy);
         GAME.scene.remove(enemy.obj.mesh);
         if (!enemy.noScore) GAME.Score.add(enemy.score || (enemy.sizeCategory === "small" ? CONFIG.scoreSmall : CONFIG.scoreMedium));
+        if (!enemy.parent && enemy.sizeCategory !== "boss") GAME.Tally.hit();
         return false;
       }
       const ep = enemy.obj.mesh.position;
@@ -8676,6 +8785,7 @@ GAME.CONFIG = {
   function randomType() { return GAME.Weapons.randomType(); }
 
   function addHazard(position, scale, velocity, opts) {
+    if (!(opts && opts.piece)) GAME.Tally.saw();      // pieces came from a rock already counted
     opts = opts || {};
     const mesh = new THREE.Mesh(makeAsteroidGeometry(), asteroidMat);
     mesh.scale.setScalar(scale);
@@ -8736,6 +8846,11 @@ GAME.CONFIG = {
   function breakHazard(h) {
     const pos = h.mesh.position.clone();
     h.dead = true;
+    GAME.Score.add(h.piece ? CONFIG.scoreRockPiece : CONFIG.scoreRock);
+    // Only the rock itself counts towards the stage tally — its pieces came
+    // from something already counted, and scoring them again would make the
+    // clear fraction climb past 100%.
+    if (!h.piece) GAME.Tally.hit();
     // Plain rocks: a small chance to hold an ability on their first break.
     if (!h.carry && !h.piece && Math.random() < 0.05) h.carry = randomType();
     // Rocks split one time only: the chunks just pop when shot.
@@ -12323,6 +12438,25 @@ GAME.CONFIG = {
     } else if (phase === "STAGE_CLEAR") {
       timer -= dt;
       if (timer <= 0) {
+        // Clear enough of a stage and the whole squad gets a life. Unlike the
+        // 1UP orb, which goes to whoever reaches it, this one is shared — it
+        // pays for thoroughness rather than for being fastest to the pickup.
+        const cleared = GAME.Tally.fraction();
+        if (cleared >= CONFIG.stageClearLifeFraction) {
+          let any = false;
+          for (const p of GAME.Players.list()) {
+            if (p.state === "OUT" || p.lives >= CONFIG.maxLives) continue;
+            p.lives += 1;
+            GAME.Players.refreshChip(p);
+            any = true;
+          }
+          if (any) {
+            banner("EXTRA LIFE!", Math.round(cleared * 100) + "% of the stage cleared", "clear");
+            GAME.Audio.extraLife();
+            GAME.Voice.say("Extra life!");
+          }
+        }
+        GAME.Tally.reset();
         // Repairs between stages: anyone still flying starts the next one
         // whole, so a bad stage doesn't follow you for the rest of the run.
         for (const p of GAME.Players.list()) {
@@ -13082,6 +13216,26 @@ GAME.CONFIG = {
 })();
 
 
+// ===========================================================================
+// TALLY — how much of a stage the squad actually cleared.
+//
+// Everything hostile that enters the screen is counted once when it arrives
+// and once more if it is destroyed. Anything that drifts off the left edge
+// alive counts against the total, which is what makes the number worth
+// chasing: a wave you let past is a wave you didn't clear.
+// ===========================================================================
+(function () {
+  let seen = 0, hit = 0;
+  GAME.Tally = {
+    saw() { seen += 1; },
+    hit() { hit += 1; },
+    fraction: () => (seen === 0 ? 1 : hit / seen),
+    counts: () => ({ seen, hit }),
+    reset() { seen = 0; hit = 0; },
+  };
+})();
+
+
 (function () {
   GAME.prewarmBullets();
 
@@ -13269,6 +13423,7 @@ GAME.CONFIG = {
 
   // One place that clears every system — used by quit, game over, and new game.
   function resetWorld() {
+    GAME.Tally.reset();
     GAME.Grapple.resetAll();
     GAME.Formations.resetAll();
     GAME.Players.resetAll();
