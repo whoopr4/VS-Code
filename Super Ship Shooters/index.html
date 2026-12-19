@@ -1958,6 +1958,23 @@ GAME.CONFIG = {
   nukeBlastRadius: 2.4,
 
   // Teleport
+  // --- Sword dash. Lengths are in ship-lengths (a hull is 1.24 units), so
+  // the numbers read the way they were designed: the play area is about 16
+  // ship-lengths across and under 10 tall.
+  shipLength: 1.24,
+  swordMaxAmmo: 4,
+  swordPerPickup: 2,              // two charges a pickup
+  swordBladeLengths: 2.0,         // blade reach, level 1
+  swordBladePerLevel: 1.0,        // +1 ship-length an upgrade
+  swordDashLengths: 6.0,          // how far the dash travels
+  swordDashPerLevel: 0.6,
+  swordDashTime: 0.18,            // travel time, s (the teleport is instant)
+  swordLinkedArcMul: 1.35,        // linked ships sweep in place, a little wider
+  swordBossDamage: 40,            // a mini-nuke's worth
+  swordBumpLengths: 1.0,          // bump back off a wall or the map edge
+  swordBossBounceLengths: 4.5,    // bosses throw you further, on a reflected angle
+  swordAimArrowBase: 0.55,        // arrow length, grows with the upgrade level
+  swordAimArrowPerLevel: 0.22,
   teleportMaxAmmo: 4,
   teleportRippleRadius: 0.95, // ~4 ship-lengths wide
   teleportXFraction: 0.1, // lands near the left edge, per the spec ("jumps far left")
@@ -3833,6 +3850,12 @@ GAME.CONFIG = {
     sweep("sine", 1400, 200, 0.32, 0.05);
   }
 
+  // Light sword: a rising shing as it leaves the sheath, then the cut.
+  function swordSwing() {
+    sweep("sine", 700, 2600, 0.14, 0.07);
+    sweep("triangle", 2300, 520, 0.22, 0.05);
+  }
+
   function empLaunch() {
     sweep("square", 500, 900, 0.12, 0.05);
   }
@@ -4058,7 +4081,7 @@ GAME.CONFIG = {
 
   GAME.Audio = {
     deathGag, extraLife, ctxInfo, ready, eliteWarning,
-    waveStart, bossWarning, stageClear, dodge, beacon, shotgun, minigunShot, minigunMotor, playerShot, enemyShot, impact, explosion, pickup, laserBeam, nukeLaunch, teleport, empLaunch, empZap, mineArm, shieldUp, shieldDown };
+    swordSwing, waveStart, bossWarning, stageClear, dodge, beacon, shotgun, minigunShot, minigunMotor, playerShot, enemyShot, impact, explosion, pickup, laserBeam, nukeLaunch, teleport, empLaunch, empZap, mineArm, shieldUp, shieldDown };
 })();
 
 
@@ -4523,6 +4546,7 @@ GAME.CONFIG = {
     getMovement: bothVector(getMovement), isFireHeld: bothBool(isFireHeld),
     isJoinPressedEdge, connectedGamepadIndices, isKeyPressedEdge,
     getAim: bothVector(getAim), isSpecialPressedEdge: bothBool(isSpecialPressedEdge),
+    isSpecialHeld: bothBool(isSpecialHeldRaw),
     isSwapPressedEdge: bothBool(isSwapPressedEdge), isConnectPressedEdge: bothBool(isConnectPressedEdge),
     isPausePressedEdge,
     isGrappleHeld: bothBool(isGrappleHeld), isReelHeld: bothBool(isReelHeld),
@@ -4687,7 +4711,7 @@ GAME.CONFIG = {
 (function () {
   const CONFIG = GAME.CONFIG;
   const SPAWN_Y_OFFSETS = [0, 1.4, -1.4, 2.8, -2.8, 4.2, -4.2, 5.6];
-  const WEAPON_LABELS = { laser: "LASER", nuke: "NUKE", teleport: "TELE", emp: "EMP", mine: "MINE", shield: "SHLD" };
+  const WEAPON_LABELS = { laser: "LASER", nuke: "NUKE", teleport: "TELE", emp: "EMP", mine: "MINE", shield: "SHLD", sword: "SWORD" };
 
   function makeRingTexture() {
     const size = 128;
@@ -5034,7 +5058,7 @@ GAME.CONFIG = {
     fx.group.position.copy(player.obj.mesh.position);
     const fold = Math.min(1, t / 0.3);                  // cube collapses in over ~1s
     const ease = 1 - Math.pow(1 - fold, 3);
-    const fadeOut = t > 0.82 ? (1 - t) / 0.18 : 1;
+    const fadeOut = t > 0.5 ? Math.max(0, (0.72 - t) / 0.22) : 1;   // gone once the guns come live
     const flick = Math.sin(t * 95) > -0.75 ? 1 : 0.45;  // digital glitch flicker
     const s = THREE.MathUtils.lerp(3.4, 1.0, ease);
     fx.outer.scale.set(s * 1.35, s, s);                 // ship is wider than tall
@@ -5140,12 +5164,13 @@ GAME.CONFIG = {
       artifacts: 0,
       // Levels bought in the Artifact Forge (0 = not owned).
       upg: { energy: 1, shotgun: 0, minigun: 0, primary: "energy",
-             laser: 0, nuke: 0, teleport: 0, emp: 0, mine: 0, shield: 0,
+             laser: 0, nuke: 0, teleport: 0, emp: 0, mine: 0, shield: 0, sword: 0,
              fshield: 0, engine: 0, grapple: 0, ammo: 0 },
       heat: 0, overheated: false, fshieldUp: false, fshieldTimer: 0,
       state: "ALIVE",
       critical: false,
       respawnTimer: 0,
+      swordT: 0,
       blinkTimer: 0,
     };
     spawnAt(player);
@@ -5263,7 +5288,18 @@ GAME.CONFIG = {
 
   // Enemy bullet (or anything light): 1 HP bar.
   // Mid-roll ships can't be hit (the dodge's whole point).
-  function isInvulnerable(player) { return player.dodgeTimer > 0; }
+  function isInvulnerable(player) { return player.dodgeTimer > 0 || (player.swordT || 0) > 0; }
+
+  // Respawn protection runs 3s. The first half is the old ghost: visible,
+  // untouchable, no weapons — long enough to see where you came back and pick
+  // a direction. For the second half the ship is still untouchable but can
+  // shoot and ram, so protection never runs out with an enemy already lined
+  // up on you. A returning player (a connection that dropped and came back)
+  // gets exactly the same window.
+  function isArmed(player) {
+    if (player.state === "ALIVE") return true;
+    return player.state === "RESPAWNING" && player.respawnTimer <= CONFIG.respawnBlinkDuration * 0.5;
+  }
 
   function cheatProtected(player) { return GAME.Cheats && GAME.Cheats.invincible && !GAME.isBot(player.source); }
   function takeDamage(player, amount) {
@@ -5475,6 +5511,7 @@ GAME.CONFIG = {
       GAME.Effects.spark(player.obj.mesh.position.clone(), player.color);
       GAME.Audio.dodge();
     }
+    if ((player.swordT || 0) > 0) player.swordT = Math.max(0, player.swordT - dt);
     if (player.dodgeTimer > 0) {
       player.dodgeTimer -= dt;
       const t = Math.min(1, 1 - Math.max(0, player.dodgeTimer) / CONFIG.dodgeDuration);
@@ -5554,7 +5591,7 @@ GAME.CONFIG = {
     else player.ring.material.opacity = 0; // red "critical" ring never lingers once healed
 
     player.fireTimer -= dt;
-    const firing = GAME.Input.isFireHeld(player.source) && player.state === "ALIVE";
+    const firing = GAME.Input.isFireHeld(player.source) && isArmed(player);
     updateHeat(player, firing, dt);
     if (firing && player.fireTimer <= 0 && !(player.upg.primary === "minigun" && player.overheated)) {
       const powerMul = GAME.Formations.getPowerMultiplier(player.formation);
@@ -5646,7 +5683,7 @@ GAME.CONFIG = {
   }
 
   GAME.Players = {
-    updateAll, allOut, resetAll, takeDamage, crash, kill, join, refreshChip, healTick, isInvulnerable, tryFrontShield, removePlayer,
+    updateAll, allOut, resetAll, takeDamage, crash, kill, join, refreshChip, healTick, isInvulnerable, isArmed, tryFrontShield, removePlayer,
     list: () => players,
   };
 })();
@@ -8324,15 +8361,18 @@ GAME.CONFIG = {
     // Ramming: small/medium enemies are destroyed, the player crashes. The
     // boss shrugs it off with a dent.
     for (const p of GAME.Players.list()) {
-      if (p.state !== "ALIVE") continue;
+      if (!GAME.Players.isArmed(p)) continue;
+      const protectedRam = p.state !== "ALIVE";   // the armed half of a respawn
       const pp = p.obj.mesh.position;
       for (const enemy of enemies) {
         if (enemy.health <= 0) continue;
         if (enemy.noRam) continue;   // swarm bugs latch on instead of crashing into you
         if (touchesCircle(enemy, pp.x, pp.y, CONFIG.playerHitRadius * (p.hitScale || 1))) {
-          if (GAME.Players.isInvulnerable(p)) continue;
+          if (!protectedRam && GAME.Players.isInvulnerable(p)) continue;
           if (enemy.sizeCategory === "boss") hurt(enemy, CONFIG.bossRamDamage);
           else enemy.health = 0;
+          // Coming back from a respawn you smash through without crashing.
+          if (protectedRam) continue;
           GAME.Players.crash(p);
           if (p.state !== "ALIVE") break;
         }
@@ -8425,8 +8465,12 @@ GAME.CONFIG = {
       }
     }
   }
-  function damageCircle(x, y, radius, amount, tag) {
-    for (const e of enemies) if (e.health > 0 && touchesCircle(e, x, y, radius)) hurt(e, amount, tag);
+  function damageCircle(x, y, radius, amount, tag, opts) {
+    for (const e of enemies) {
+      if (e.health <= 0 || !touchesCircle(e, x, y, radius)) continue;
+      if (opts && opts.excludeBoss && e.sizeCategory === "boss") continue;
+      hurt(e, amount, tag);
+    }
   }
   // opts.excludeBoss: drifting debris and grapple tips ignore the boss.
   function hitTest(x, y, radius, opts) {
@@ -9194,6 +9238,7 @@ GAME.CONFIG = {
   const LASER_HOLO = 0xff1444;    // neon red
   const NUKE_HOLO = 0x2f8cff;     // brighter neon blue
   const TELEPORT_HOLO = 0xb24dff; // neon purple
+  const SWORD_HOLO = 0x7df9ff;    // neon cyan
   const EMP_HOLO = 0xfff23d;      // neon yellow
   const MINE_HOLO = 0xff7a1f;     // neon orange
   const SHIELD_HOLO = 0x3dffb0;   // neon green
@@ -9282,6 +9327,17 @@ GAME.CONFIG = {
     return g;
   }
 
+  function buildSwordHologram(mats) {
+    const g = new THREE.Group();
+    const blade = new THREE.BoxGeometry(0.72, 0.07, 0.02);
+    addHoloPart(g, blade, mats, 0.12, 0, 0);
+    const tip = new THREE.ConeGeometry(0.05, 0.2, 6); tip.rotateZ(-Math.PI / 2);
+    addHoloPart(g, tip, mats, 0.57, 0, 0);
+    addHoloPart(g, new THREE.BoxGeometry(0.04, 0.26, 0.03), mats, -0.26, 0, 0);     // guard
+    addHoloPart(g, new THREE.BoxGeometry(0.2, 0.05, 0.05), mats, -0.38, 0, 0);      // grip
+    return g;
+  }
+
   function buildTeleportHologram(mats) {
     const g = new THREE.Group();
     addHoloPart(g, new THREE.TorusGeometry(0.32, 0.03, 8, 20), mats, 0, 0, 0);
@@ -9327,25 +9383,25 @@ GAME.CONFIG = {
   }
 
   const HOLOGRAM_BUILDERS = {
-    laser: buildLaserHologram, nuke: buildNukeHologram, teleport: buildTeleportHologram,
+    laser: buildLaserHologram, nuke: buildNukeHologram, teleport: buildTeleportHologram, sword: buildSwordHologram,
     emp: buildEmpHologram, mine: buildMineHologram, shield: buildShieldHologram,
   };
   const HOLOGRAM_COLORS = {
-    laser: LASER_HOLO, nuke: NUKE_HOLO, teleport: TELEPORT_HOLO,
+    laser: LASER_HOLO, nuke: NUKE_HOLO, teleport: TELEPORT_HOLO, sword: SWORD_HOLO,
     emp: EMP_HOLO, mine: MINE_HOLO, shield: SHIELD_HOLO,
   };
   const MAX_AMMO = {
-    laser: CONFIG.laserMaxAmmo, nuke: CONFIG.nukeMaxAmmo, teleport: CONFIG.teleportMaxAmmo,
+    laser: CONFIG.laserMaxAmmo, nuke: CONFIG.nukeMaxAmmo, teleport: CONFIG.teleportMaxAmmo, sword: CONFIG.swordPerPickup,
     emp: CONFIG.empMaxAmmo, mine: CONFIG.mineMaxAmmo, shield: CONFIG.shieldMaxAmmo,
   };
   const PICKUP_TYPES = Object.keys(HOLOGRAM_BUILDERS);
   // Drop odds: 65% attack (laser / nuke / mines), 35% defense (teleport / EMP / shield).
-  const ATTACK_TYPES = ["laser", "nuke", "mine"], DEFENSE_TYPES = ["teleport", "emp", "shield"];
+  const ATTACK_TYPES = ["laser", "nuke", "mine", "sword"], DEFENSE_TYPES = ["teleport", "emp", "shield"];
   function randomPickupType() {
     const pool = Math.random() < CONFIG.attackPickupChance ? ATTACK_TYPES : DEFENSE_TYPES;
     return pool[Math.floor(Math.random() * pool.length)];
   }
-  const PICKUP_NAMES = { laser: "LASER", nuke: "GUIDED NUKE", teleport: "TELEPORT", emp: "EMP", mine: "MINES", shield: "SHIELD" };
+  const PICKUP_NAMES = { laser: "LASER", nuke: "GUIDED NUKE", teleport: "TELEPORT", emp: "EMP", mine: "MINES", shield: "SHIELD", sword: "LIGHT SWORD" };
 
   let pickups = [];
 
@@ -9824,6 +9880,222 @@ GAME.CONFIG = {
     GAME.Audio.teleport();
   }
 
+
+  // --- Light sword ---------------------------------------------------------
+  //
+  // Hold Special and a glowing blade snaps out along one side of the ship,
+  // angled back like a sword still in the sheath, with a short arrow showing
+  // which way the strike will go (the arrow grows with the upgrade level; it
+  // never draws the whole reach, so the angle still has to be judged).
+  //
+  // Release and the ship covers about six ship-lengths almost instantly. The
+  // blade sweeps from one side round to the other, cutting everything within
+  // its reach of the line travelled — enemy shots included, otherwise a dash
+  // through a wall of fire would kill the player who threw it.
+  //
+  // The path stops at whatever is solid: the edge of the map and terrain
+  // (walls, pistons, split walls) bump the ship back a length; a boss is hit
+  // for a mini-nuke's worth of damage and throws the ship back four and a
+  // half lengths along a reflected angle, so it never ends up inside one.
+  //
+  // Linked ships don't dash at all — hauling a passenger across the screen
+  // would be disorienting, and worse with two swords aboard — they sweep a
+  // slightly wider arc where they stand.
+  let swordHolds = new Map();   // player -> { group, blade, arrow, dir }
+  let swordSweeps = [];         // the strike itself, drawn as it plays out
+
+  const swordMat = () => new THREE.MeshBasicMaterial({
+    color: SWORD_HOLO, transparent: true, opacity: 0.9,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+
+  function swordLevel(player) { return player.upg.sword || 0; }
+  function swordBlade(player) {
+    return CONFIG.shipLength * (CONFIG.swordBladeLengths + CONFIG.swordBladePerLevel * swordLevel(player));
+  }
+  function swordReach(player) {
+    return CONFIG.shipLength * (CONFIG.swordDashLengths + CONFIG.swordDashPerLevel * swordLevel(player));
+  }
+
+  function buildSwordHold(player) {
+    const group = new THREE.Group();
+    const len = swordBlade(player);
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(len, 0.055, 0.02), swordMat());
+    blade.position.set(len * 0.5, 0, 0);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.18, 6), swordMat());
+    tip.rotation.z = -Math.PI / 2; tip.position.set(len + 0.07, 0, 0);
+    const edge = new THREE.Group();
+    edge.add(blade, tip);
+    // Sheathed: along the right-hand side, pointing back past the tail.
+    edge.rotation.z = Math.PI * 0.82;
+    edge.position.set(0.1, -0.26, 0.02);
+    const arrowLen = CONFIG.swordAimArrowBase + CONFIG.swordAimArrowPerLevel * swordLevel(player);
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(arrowLen, 0.03, 0.01), swordMat());
+    shaft.position.set(arrowLen * 0.5 + 0.3, 0, 0);
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.2, 4), swordMat());
+    head.rotation.z = -Math.PI / 2; head.position.set(arrowLen + 0.42, 0, 0);
+    const arrow = new THREE.Group();
+    arrow.add(shaft, head);
+    group.add(edge, arrow);
+    player.obj.mesh.parent.add(group);
+    return { group, edge, arrow, dir: { x: 1, y: 0 } };
+  }
+
+  function dropSwordHold(player) {
+    const h = swordHolds.get(player);
+    if (!h) return;
+    h.group.parent && h.group.parent.remove(h.group);
+    h.group.traverse((o) => { if (o.material) o.material.dispose(); if (o.geometry) o.geometry.dispose(); });
+    swordHolds.delete(player);
+  }
+
+  function updateSwordHolds(dt) {
+    for (const [player, h] of swordHolds) {
+      if (player.state !== "ALIVE") { dropSwordHold(player); continue; }
+      const pos = player.obj.mesh.position;
+      h.group.position.set(pos.x, pos.y, pos.z);
+      const aim = GAME.Input.getAim(player.source);
+      if (aim.x || aim.y) {
+        const d = Math.hypot(aim.x, aim.y);
+        h.dir = { x: aim.x / d, y: aim.y / d };
+      }
+      const ang = Math.atan2(h.dir.y, h.dir.x);
+      h.arrow.rotation.z = ang;
+      h.group.rotation.z = 0;
+      // the blade hums in the sheath, lined up with the strike to come
+      h.edge.rotation.z = ang + Math.PI * 0.82;
+      const pulse = 0.72 + 0.28 * Math.sin(performance.now() * 0.012);
+      h.edge.traverse((o) => { if (o.material) o.material.opacity = pulse; });
+    }
+  }
+
+  function bossContact(point, boss) {
+    if (!boss || boss.health <= 0) return null;
+    for (const c of GAME.Enemies.circlesOf(boss)) {
+      if (Math.hypot(point.x - c.x, point.y - c.y) < c.r) return c;
+    }
+    return null;
+  }
+
+  function swordCut(x, y, radius, powerMul) {
+    GAME.Enemies.damageCircle(x, y, radius, 999, null, { excludeBoss: true });
+    GAME.Enemies.clearBulletsInRadius(x, y, radius);
+    GAME.Hazards.damageCircle(x, y, radius);
+  }
+
+  function spawnSwordSweep(player, from, to, radius) {
+    const dx = to.x - from.x, dy = to.y - from.y;
+    const len = Math.hypot(dx, dy);
+    const group = new THREE.Group();
+    if (len > 0.01) {
+      const trail = new THREE.Mesh(new THREE.PlaneGeometry(len, radius * 1.1), swordMat());
+      trail.material.opacity = 0.42;
+      trail.position.set((from.x + to.x) / 2, (from.y + to.y) / 2, -0.02);
+      trail.rotation.z = Math.atan2(dy, dx);
+      group.add(trail);
+    }
+    const arc = new THREE.Mesh(new THREE.RingGeometry(radius * 0.72, radius, 28, 1, 0, Math.PI * 1.3), swordMat());
+    arc.position.set(to.x, to.y, 0);
+    group.add(arc);
+    scene.add(group);
+    swordSweeps.push({ group, arc, life: 0.34, maxLife: 0.34, spin: Math.atan2(dy, dx) });
+  }
+
+  function updateSwordSweeps(dt) {
+    for (let i = swordSweeps.length - 1; i >= 0; i--) {
+      const s = swordSweeps[i];
+      s.life -= dt;
+      const k = Math.max(0, s.life / s.maxLife);
+      s.arc.rotation.z = s.spin - Math.PI * 1.1 * (1 - k);   // sweeps round the ship
+      s.group.traverse((o) => { if (o.material) o.material.opacity = 0.85 * k; });
+      if (s.life <= 0) {
+        scene.remove(s.group);
+        s.group.traverse((o) => { if (o.material) o.material.dispose(); if (o.geometry) o.geometry.dispose(); });
+        swordSweeps.splice(i, 1);
+      }
+    }
+  }
+
+  function swingInPlace(player, powerMul) {
+    const pos = player.obj.mesh.position;
+    const radius = swordBlade(player) * CONFIG.swordLinkedArcMul;
+    swordCut(pos.x, pos.y, radius, powerMul);
+    const boss = GAME.Enemies.getBoss();
+    if (bossContact(pos, boss)) GAME.Enemies.damageCircle(pos.x, pos.y, radius, CONFIG.swordBossDamage * powerMul);
+    spawnSwordSweep(player, { x: pos.x, y: pos.y }, { x: pos.x, y: pos.y }, radius);
+    player.swordT = Math.max(player.swordT || 0, CONFIG.swordDashTime);
+    GAME.Audio.swordSwing();
+  }
+
+  function swordStrike(player, powerMul) {
+    const h = swordHolds.get(player);
+    const dir = h ? h.dir : { x: 1, y: 0 };
+    dropSwordHold(player);
+    GAME.Grapple.cancelHookFor(player);           // whatever was being hauled is let go
+
+    // A linked ship sweeps where it stands rather than dragging its passenger.
+    if (player.formation && player.formation.members.length > 1) { swingInPlace(player, powerMul); return; }
+
+    const bounds = GAME.getPlayBounds();
+    const pos = player.obj.mesh.position;
+    const start = { x: pos.x, y: pos.y };
+    const radius = swordBlade(player);
+    const reach = swordReach(player);
+    const boss = GAME.Enemies.getBoss();
+    const step = 0.1;
+    let travelled = 0, stoppedBy = null, contact = null;
+    while (travelled + step <= reach) {
+      const nx = start.x + dir.x * (travelled + step), ny = start.y + dir.y * (travelled + step);
+      const hitBoss = bossContact({ x: nx, y: ny }, boss);
+      if (hitBoss) { stoppedBy = "boss"; contact = hitBoss; break; }
+      if (nx < bounds.minX || nx > bounds.maxX || ny < bounds.minY || ny > bounds.maxY) { stoppedBy = "edge"; break; }
+      if (GAME.Terrain.blocked(nx, ny, 0.18)) { stoppedBy = "wall"; break; }
+      travelled += step;
+    }
+
+    let end = { x: start.x + dir.x * travelled, y: start.y + dir.y * travelled };
+    if (stoppedBy === "boss") {
+      GAME.Enemies.damageCircle(end.x, end.y, radius, CONFIG.swordBossDamage * powerMul);
+      // Reflect off the surface so the ship leaves at the angle it arrived.
+      const n = { x: end.x - contact.x, y: end.y - contact.y };
+      const nl = Math.hypot(n.x, n.y) || 1;
+      n.x /= nl; n.y /= nl;
+      const dot = dir.x * n.x + dir.y * n.y;
+      const ref = { x: dir.x - 2 * dot * n.x, y: dir.y - 2 * dot * n.y };
+      const back = CONFIG.shipLength * CONFIG.swordBossBounceLengths;
+      end = { x: end.x + ref.x * back, y: end.y + ref.y * back };
+    } else if (stoppedBy) {
+      const back = CONFIG.shipLength * CONFIG.swordBumpLengths;
+      end = { x: end.x - dir.x * back, y: end.y - dir.y * back };
+    }
+    end.x = THREE.MathUtils.clamp(end.x, bounds.minX, bounds.maxX);
+    end.y = THREE.MathUtils.clamp(end.y, bounds.minY, bounds.maxY);
+
+    // Cut along the line travelled, then round where the ship comes to rest.
+    const cutLen = Math.hypot(end.x - start.x, end.y - start.y);
+    const samples = Math.max(1, Math.ceil(cutLen / (radius * 0.6)));
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples;
+      swordCut(start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t, radius, powerMul);
+    }
+
+    player.obj.mesh.position.set(end.x, end.y, 0);
+    player.velocity.set(0, 0);
+    player.swordT = CONFIG.swordDashTime;
+    spawnSwordSweep(player, start, end, radius);
+    GAME.Effects.spark(new THREE.Vector3(end.x, end.y, 0), SWORD_HOLO);
+    GAME.Audio.swordSwing();
+  }
+
+  function clearSwordState() {
+    for (const player of Array.from(swordHolds.keys())) dropSwordHold(player);
+    for (const s of swordSweeps) {
+      scene.remove(s.group);
+      s.group.traverse((o) => { if (o.material) o.material.dispose(); if (o.geometry) o.geometry.dispose(); });
+    }
+    swordSweeps = [];
+  }
+
   // --- EMP ----------------------------------------------------------------
   let emps = [];
   let empBlasts = [];
@@ -10110,8 +10382,25 @@ GAME.CONFIG = {
         p.weapons.push(p.weapons.shift());
         GAME.Players.refreshChip(p);
       }
+      // The sword is the one special that works on hold-and-release: holding
+      // draws the blade and aims it, letting go is the strike. Everything else
+      // fires on the press edge.
+      const swordUp = p.weapons.length && p.weapons[0].type === "sword" && p.state === "ALIVE";
+      const holding = swordUp && GAME.Input.isSpecialHeld(p.source);
+      if (swordUp && holding && !swordHolds.has(p)) swordHolds.set(p, buildSwordHold(p));
+      if (swordHolds.has(p) && (!holding || !swordUp)) {
+        const strike = swordUp && p.state === "ALIVE";
+        if (strike) {
+          const mul = GAME.Formations.getPowerMultiplier(p.formation) * (1 + CONFIG.specialPowerPerLevel * (p.upg.sword || 0));
+          consumeAmmo(p);              // spent first: no effect can swallow the charge
+          swordStrike(p, mul);
+        } else dropSwordHold(p);
+      }
+      if (!swordUp && swordHolds.has(p)) dropSwordHold(p);
+
       // Always read the edge so it stays accurate, then decide whether to act.
       const pressed = GAME.Input.isSpecialPressedEdge(p.source);
+      if (swordUp) continue;     // the sword already had its say this frame
       if (!pressed || p.state !== "ALIVE") continue;
 
       // An in-flight EMP always takes priority over the weapon slot check —
@@ -10157,6 +10446,8 @@ GAME.CONFIG = {
     updateShields(dt);
     updateTeleportTrails(dt);
     updateTeleportSwirls(dt);
+    updateSwordHolds(dt);
+    updateSwordSweeps(dt);
   }
 
   function resetAll() {
@@ -10172,6 +10463,7 @@ GAME.CONFIG = {
     for (const m of mines) scene.remove(m.group);
     for (const b of mineBlasts) { scene.remove(b.ring); b.ring.material.dispose(); }
     for (const s of shields) { scene.remove(s.mesh); s.mesh.material.dispose(); }
+    clearSwordState();
     for (const t of teleportTrails) for (const puff of t.puffs) { scene.remove(puff); puff.material.dispose(); }
     for (const s of teleportSwirls) {
       scene.remove(s.ringA, s.ringB);
@@ -10208,6 +10500,7 @@ GAME.CONFIG = {
   GAME.Weapons = {
     prewarm,
     update, resetAll, list: () => pickups, collectPickup, spawnPickup,
+    swordHoldCount: () => swordHolds.size, swordSweepCount: () => swordSweeps.length,
     // Test tool: top up a player's specials (or give one type) to max.
     fill(player, type) {
       if (type) {
@@ -10728,8 +11021,8 @@ GAME.CONFIG = {
     origRect(x0, x1, y0, y1, amount, sparkNow);
     for (const d of doors) if (!d.removed && d.x + d.w / 2 >= x0 && d.x - d.w / 2 <= x1 && d.y + d.h / 2 >= y0 && d.y - d.h / 2 <= y1) hitDoor(d, amount);
   };
-  E.damageCircle = function (x, y, radius, amount, tag) {
-    origCircle(x, y, radius, amount, tag);
+  E.damageCircle = function (x, y, radius, amount, tag, opts) {
+    origCircle(x, y, radius, amount, tag, opts);
     for (const d of doors) if (!d.removed && overlapsBox(d, x, y, radius, radius)) hitDoor(d, Math.min(amount, 30));
   };
   E.chainKill = function (x, y, triggerR, chainR) {
@@ -10924,7 +11217,7 @@ GAME.CONFIG = {
     grapple: SVG('<path d="M3 21 13 11"/><path d="M13 11c0-4 3-7 7-7 0 4-3 7-7 7z"/><path d="M15 15a4 4 0 0 0 5-5"/>'),
     ammo: SVG('<rect x="3" y="7" width="18" height="12" rx="1"/><path d="M12 10v6M9 13h6M8 7V4h8v3"/>'),
   };
-  const SPECIAL_NAMES = { laser: "Laser", nuke: "Guided Nuke", teleport: "Teleport", emp: "EMP", mine: "Mines", shield: "Reflector" };
+  const SPECIAL_NAMES = { laser: "Laser", nuke: "Guided Nuke", teleport: "Teleport", emp: "EMP", mine: "Mines", shield: "Reflector", sword: "Light Sword" };
   const ITEMS = [
     { id: "energy", group: "Primary weapon", name: "Energy Blaster", kind: "primary", max: 3, costs: [0, 1, 2],
       desc: ["Steady energy bolts.", "Faster fire rate.", "Fastest fire rate."] },
@@ -10937,6 +11230,10 @@ GAME.CONFIG = {
     ITEMS.push({ id: t, group: "Special weapons", name: SPECIAL_NAMES[t], kind: "special", max: 3, costs: [1, 1, 2],
       desc: ["+25% power, +1 max ammo.", "+50% power, +2 max ammo.", "+75% power, +3 max ammo."] });
   }
+  ITEMS.push({ id: "sword", group: "Special weapons", name: SPECIAL_NAMES.sword, kind: "special", max: 3, costs: [1, 1, 2],
+    desc: ["Longer blade, a little more dash, bigger aim arrow.",
+           "Longer still.",
+           "Longest blade and dash."] });
   ITEMS.push(
     { id: "fshield", group: "Ship", name: "Front Shield", kind: "util", max: 3, costs: [1, 1, 2],
       desc: ["Blocks one shot from the front. Recharges when you respawn.", "Also recharges every 20 seconds.", "Recharges every 10 seconds."] },
@@ -11609,6 +11906,7 @@ GAME.CONFIG = {
     else if (type === "mine") go = near >= 3 || (boss && boss.obj.mesh.position.distanceTo(pos) < 5);
     else if (type === "shield") go = bullets >= 3;
     else if (type === "teleport") go = p.hp <= 1 && bullets >= 2;
+    else if (type === "sword") go = inLine >= 2 || near >= 3 || bullets >= 3 || (boss && boss.obj.mesh.position.distanceTo(pos) < 6);
     if (go) {
       st.special = true;
       b.specialCd = 4 + Math.random() * 3;
@@ -13017,7 +13315,7 @@ GAME.CONFIG = {
 
   // --- Test tools (pause screen) ------------------------------------------------
   const tpBots = document.getElementById("tp-bots"), tpStage = document.getElementById("tp-stage"), tpGod = document.getElementById("tp-god");
-  const SPECIALS = ["laser", "nuke", "teleport", "emp", "mine", "shield"];
+  const SPECIALS = ["laser", "nuke", "teleport", "emp", "mine", "shield", "sword"];
   const SPECIAL_LABELS = { laser: "Laser", nuke: "Nuke", teleport: "Teleport", emp: "EMP", mine: "Mines", shield: "Reflector" };
   document.getElementById("tp-specials").innerHTML = SPECIALS.map((s) =>
     '<button type="button" data-give="' + s + '"><img alt="" src="' + GAME.Weapons.iconFor(s) + '">' + SPECIAL_LABELS[s] + "</button>").join("");
