@@ -360,7 +360,7 @@
   body.touch .pk-label { font-size: 11px; }
 
   /* The offer that opens the Forge. Sits over the frozen game. */
-  #forge-offer { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
+  #save-offer, #forge-offer { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
     background: rgba(2,6,12,0.72); animation: forge-in 0.25s ease; padding: 16px; }
   .fo-card { width: min(420px, 92vw); padding: 20px 22px; text-align: center; border-radius: 14px;
     background: linear-gradient(180deg, rgba(14,28,34,0.98), rgba(8,16,22,0.98));
@@ -12533,6 +12533,7 @@ GAME.CONFIG = {
     const open = (id) => { const el = document.getElementById(id); return el && !el.classList.contains("hidden") && visible(el); };
     let root = null;
     if (open("controls-overlay")) root = document.getElementById("controls-overlay");
+    else if (open("save-offer")) root = document.getElementById("save-offer");
     else if (open("forge-offer")) root = document.getElementById("forge-offer");
     else if (open("pause-overlay")) root = document.getElementById("pause-overlay");
     else if (document.body.dataset.state === "MENU") root = document.body;   // title bits live in a few places
@@ -13377,8 +13378,10 @@ GAME.CONFIG = {
     return n;
   }
   function refreshMenu() {
-    const has = !!profile && (profile.stage > 1 || upgradeCount() > 0 || Object.values(profile.players).some((q) => q.artifacts > 0));
-    saveRow.hidden = !has;
+    // The row is kept for its text, but the choice is now asked after Start
+    // (see askSave) rather than sitting here looking like a button.
+    const has = false;
+    saveRow.hidden = true;
     if (!has) return;
     document.getElementById("menu-save-info").textContent = "Saved progress: Stage " + profile.stage + " · " + upgradeCount() + " upgrade" + (upgradeCount() === 1 ? "" : "s");
     document.getElementById("btn-save-continue").classList.toggle("on", useSave);
@@ -13392,8 +13395,55 @@ GAME.CONFIG = {
     for (const idx of GAME.Input.connectedGamepadIndices()) if (GAME.Input.isDodgePressedEdge(idx)) toggle = true;
     if (toggle) { useSave = !useSave; refreshMenu(); }
   }
+
+  // --- "Continue or start over?", asked once the squad has pressed Start ----
+  let ask = null;
+  function hasSave() {
+    return !!profile && (profile.stage > 1 || upgradeCount() > 0
+      || Object.values(profile.players).some((q) => q.artifacts > 0));
+  }
+  function closeAsk() {
+    if (!ask) return;
+    ask.el.remove();
+    ask = null;
+    if (GAME.Menu) GAME.Menu.cursorReset();
+  }
+  function askSave(then) {
+    if (ask) return;
+    const el = document.createElement("div");
+    el.id = "save-offer";
+    el.className = "overlay";
+    const n = upgradeCount();
+    el.innerHTML = '<div class="fo-card"><h2>SAVED RUN FOUND</h2>'
+      + '<p>Stage ' + profile.stage + ' · ' + n + ' upgrade' + (n === 1 ? '' : 's') + ' banked.<br>'
+      + 'Pick up where you left off, or start fresh?</p>'
+      + '<div class="fo-btns"><button type="button" id="ask-continue">Continue</button>'
+      + '<button type="button" id="ask-new">New game</button></div></div>';
+    document.body.appendChild(el);
+    const go = (use) => { useSave = use; refreshMenu(); closeAsk(); then(); };
+    el.querySelector("#ask-continue").addEventListener("click", () => go(true));
+    el.querySelector("#ask-new").addEventListener("click", () => go(false));
+    ask = { el, armed: 0.35 };          // a short arm so the launch press can't carry through
+    if (GAME.Menu) GAME.Menu.cursorReset();
+  }
+  // Keyboard and pad answers, so nobody has to reach for the mouse.
+  function askKeys(dt) {
+    if (!ask) return false;
+    if (ask.armed > 0) { ask.armed -= dt; return true; }
+    const sources = ["keyboard", ...GAME.Input.connectedGamepadIndices()];
+    for (const src of sources) {
+      if (GAME.Input.isKeyPressedEdge && src === "keyboard" && GAME.Input.isKeyPressedEdge("KeyN")) {
+        ask.el.querySelector("#ask-new").click(); return true;
+      }
+      if (GAME.Input.isDodgePressedEdge(src)) { ask.el.querySelector("#ask-new").click(); return true; }
+      if (GAME.Input.isJoinPressedEdge(src)) { ask.el.querySelector("#ask-continue").click(); return true; }
+    }
+    return true;
+  }
+
   GAME.Progress = {
-    refreshMenu, menuKeys, applySave, capture,
+    refreshMenu, menuKeys, applySave, capture, hasSave, askSave, closeAsk, askKeys,
+    isAsking: () => !!ask,
     // "New game" wipes the save at launch; returns true when a save should be applied.
     startRun() { if (!useSave) { profile = null; writeProfile(); } useSave = true; return !!profile; },
   };
@@ -13498,6 +13548,23 @@ GAME.CONFIG = {
     try { fn(); } catch (err) {
       if (!reported.has(name)) { reported.add(name); console.error("[" + name + "]", err); }
     }
+  }
+
+  function launchRun(who) {
+    GAME.Title.launch(() => {
+      resetWorld();
+      GAME.Score.reset();
+      GAME.Lives.reset();
+      const continuing = GAME.Progress.startRun();
+      for (const src of who) GAME.Players.join(src);
+      GAME.Bots.spawnWanted();
+      if (continuing) GAME.Progress.applySave();
+      runPlayers = who.length; runBots = GAME.Bots.count();
+      GAME.testRun = false; GAME.Cheats.invincible = false;
+      testBadge.hidden = true;
+      GAME.Title.hide();
+      state = "PLAYING";
+    });
   }
 
   // --- Bot picker (main menu) -------------------------------------------------
@@ -13685,7 +13752,10 @@ GAME.CONFIG = {
     }
 
     if (state === "MENU") {
-      if (enteredState) { GAME.Title.show(); lobbyHumans = []; GAME.Input.clearPair(); GAME.Menu.cursorReset(); GAME.Progress.refreshMenu(); }
+      if (enteredState) {
+        GAME.Title.show(); lobbyHumans = []; GAME.Input.clearPair();
+        GAME.Menu.cursorReset(); GAME.Progress.refreshMenu(); GAME.Progress.closeAsk();
+      }
       const viewingControls = controlsKeys(true);   // while the controls screen is up, nothing else reads input
       safe("menu-cursor", () => GAME.Menu.cursorUpdate(dt));
       if (!viewingControls) GAME.Progress.menuKeys();
@@ -13703,27 +13773,19 @@ GAME.CONFIG = {
       menuPromptEl.textContent = lobbyHumans.length
         ? lobbyHumans.length + " pilot" + (lobbyHumans.length > 1 ? "s" : "") + " ready — more players press A / Enter to join · press again to LAUNCH"
         : "Press A (gamepad) or Enter (keyboard) to join";
-      const rawStart = (GAME.Title.isLaunching() || viewingControls) ? null : GAME.Menu.checkStartPress();
+      const asking = GAME.Progress.askKeys(dt);
+      const rawStart = (GAME.Title.isLaunching() || viewingControls || asking) ? null : GAME.Menu.checkStartPress();
       const startSource = rawStart === null ? null : GAME.Input.ownerOf(rawStart);
       if (rawStart !== null) {
         if (GAME.Input.absorbJoin(rawStart, lobbyHumans)) {
           // Picking up the controller (or the phone) while already in the
           // lobby isn't a second player — it's the same person's other hand.
         } else if (lobbyHumans.includes(startSource)) {
-          GAME.Title.launch(() => {
-            resetWorld();
-            GAME.Score.reset();
-            GAME.Lives.reset();
-            const continuing = GAME.Progress.startRun();
-            for (const src of lobbyHumans) GAME.Players.join(src);
-            GAME.Bots.spawnWanted();
-            if (continuing) GAME.Progress.applySave();
-            runPlayers = lobbyHumans.length; runBots = GAME.Bots.count();
-            GAME.testRun = false; GAME.Cheats.invincible = false;
-            testBadge.hidden = true;
-            GAME.Title.hide();
-            state = "PLAYING";
-          });
+          // Everyone who wanted in is in, so now is the moment to ask about a
+          // saved run: on the title screen the choice read as a button that
+          // did nothing, because it only set a mode and still needed Start.
+          if (GAME.Progress.hasSave()) GAME.Progress.askSave(() => launchRun(lobbyHumans));
+          else launchRun(lobbyHumans);
         } else if (lobbyHumans.length < humansCap) {
           lobbyHumans.push(startSource);
         }
