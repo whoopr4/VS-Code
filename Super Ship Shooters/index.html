@@ -8526,6 +8526,7 @@ GAME.CONFIG = {
         if (enemy.health <= 0 && !(enemy.dying > 0) && !enemy.dead) {
           // Start the death sequence: a chain of explosions, then one big one.
           enemy.dying = 1.8; enemy.deathPop = 0; enemy.dead = true;
+          GAME.Stats.killed();
           clearAllEnemyBullets();
           cleanupBoss(enemy);
           GAME.Audio.explosion(true);
@@ -8546,6 +8547,7 @@ GAME.CONFIG = {
         if (!enemy.silent) killEffects(enemy);
         GAME.scene.remove(enemy.obj.mesh);
         if (!enemy.noScore) GAME.Score.add(enemy.score || (enemy.sizeCategory === "small" ? CONFIG.scoreSmall : CONFIG.scoreMedium));
+        GAME.Stats.killed();
         if (!enemy.parent && enemy.sizeCategory !== "boss") GAME.Tally.hit();
         return false;
       }
@@ -13265,10 +13267,11 @@ GAME.CONFIG = {
 // a run and the board is one shared result.
 // ===========================================================================
 (function () {
-  const blank = () => ({ shots: 0, hits: 0, damage: 0, healed: 0, specials: 0, dodged: 0 });
+  const blank = () => ({ shots: 0, hits: 0, damage: 0, healed: 0, specials: 0, dodged: 0, killed: 0 });
   let s = blank();
   GAME.Stats = {
     shot() { s.shots += 1; },
+    killed() { s.killed += 1; },
     hit(amount) { s.hits += 1; s.damage += amount || 0; },
     healed(amount) { s.healed += amount || 0; },
     special() { s.specials += 1; },
@@ -13524,6 +13527,7 @@ GAME.CONFIG = {
     const st = GAME.Stats.read();
     const acc = st.shots ? Math.round((st.hits / st.shots) * 100) : 0;
     const rows = [
+      ["Enemies destroyed", fmt(st.killed)],
       ["Damage dealt", fmtBars(st.damage)],
       ["Shot accuracy", acc + "%"],
       ["Shots fired", fmt(st.shots)],
