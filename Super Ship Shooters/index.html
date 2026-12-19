@@ -499,7 +499,14 @@
   .hs-empty { text-align: center; color: var(--text-dim); font-size: 12px; padding: 4px 0; }
   /* Stats sit on a board like the high scores rather than loose on the
      backdrop, where the lines ran into each other and into the stars. */
-  .stat-board .st-rows { display: grid; grid-template-columns: 1fr auto; gap: 2px 14px; }
+  .stat-board { width: min(760px, 94vw); }
+  .st-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(214px, 1fr)); gap: 8px; }
+  .st-card { padding: 6px 10px 8px; background: rgba(255,255,255,0.035); border-radius: 8px;
+    box-shadow: inset 2px 0 0 var(--pc, #5fd0ff); }
+  .st-who { font-size: 12px; font-weight: 900; letter-spacing: 0.16em; color: var(--pc, #bdf0ff);
+    margin-bottom: 3px; text-shadow: 0 0 8px var(--pc, #5fd0ff); }
+  .st-who i { font-style: normal; font-size: 10px; letter-spacing: 0.12em; color: var(--text-dim); }
+  .stat-board .st-rows { display: grid; grid-template-columns: 1fr auto; gap: 1px 10px; }
   .stat-board .st-rows span { font-size: 13px; padding: 3px 4px; }
   .stat-board .st-rows .k { color: var(--text-dim); letter-spacing: 0.04em; }
   .stat-board .st-rows .v { font-weight: 900; color: #bdf0ff; text-align: right; }
@@ -3313,7 +3320,8 @@ GAME.CONFIG = {
 
     scene.add(mesh);
     bullets.push({ mesh, kind: kind || "bolt", speedMul: (opts && opts.speedMul) || 1,
-      life: life || GAME.CONFIG.bulletLife, prev: { x, y }, dir: { x: dx, y: dy } });
+      life: life || GAME.CONFIG.bulletLife, prev: { x, y }, dir: { x: dx, y: dy },
+      owner: (opts && opts.owner) || null });
   }
 
   function updateBullets(dt) {
@@ -5206,6 +5214,7 @@ GAME.CONFIG = {
     players.push(player);
     joinedSources.add(source);
     refreshChip(player);
+    GAME.Stats.seed(player);
     return player;
   }
 
@@ -5297,7 +5306,7 @@ GAME.CONFIG = {
   // Grapple heal: returns false (refuses) if this would be a full heal from
   // critical and that charge is already used up this life. Otherwise adds
   // HP, clearing critical once topped off.
-  function healTick(player, amount) {
+  function healTick(player, amount, healer) {
     if (player.state !== "ALIVE") return false;
     if (player.hp <= 0) {
       if (player.healedFromCriticalThisLife) return false;
@@ -5305,7 +5314,7 @@ GAME.CONFIG = {
     }
     const before = player.hp;
     player.hp = Math.min(CONFIG.maxHealth, player.hp + amount);
-    GAME.Stats.healed(player.hp - before);
+    GAME.Stats.healed(healer || player, player.hp - before);
     if (player.hp > 0 && player.critical) {
       player.critical = false;
       player.obj.glowSprite.material.color.setHex(0xffffff);
@@ -5387,22 +5396,22 @@ GAME.CONFIG = {
       for (let i = 0; i < n; i++) {
         const a = base + (Math.random() - 0.5) * spread;
         GAME.fireBullet(pos.x, pos.y, player.color, Math.cos(a), Math.sin(a), CONFIG.shotgunRange[lvl] * (0.92 + Math.random() * 0.16),
-          { kind: "pellet", speedMul: 0.82 + Math.random() * 0.33, back: Math.random() * 0.3 });
+          { kind: "pellet", speedMul: 0.82 + Math.random() * 0.33, back: Math.random() * 0.3, owner: player });
       }
       GAME.Audio.shotgun();
-      GAME.Stats.shot();
+      GAME.Stats.shot(player);
       player.fireTimer = CONFIG.shotgunCooldown / powerMul;
     } else if (w === "minigun") {
       const a = base + (Math.random() - 0.5) * 2 * CONFIG.minigunInaccuracy;
-      GAME.fireBullet(pos.x, pos.y + (Math.random() - 0.5) * 0.08, player.color, Math.cos(a), Math.sin(a), undefined, { kind: "needle", speedMul: 1.15 });
+      GAME.fireBullet(pos.x, pos.y + (Math.random() - 0.5) * 0.08, player.color, Math.cos(a), Math.sin(a), undefined, { kind: "needle", speedMul: 1.15, owner: player });
       GAME.Audio.minigunShot(player.spin || 0);
-      GAME.Stats.shot();
+      GAME.Stats.shot(player);
       // Spin-up: fires right away at 60% rate and reaches full rate as the barrels spin.
       player.fireTimer = CONFIG.minigunCooldown[lvl] / powerMul / (0.6 + 0.4 * (player.spin || 0));
     } else {
-      GAME.fireBullet(pos.x, pos.y, player.color, dx, dy);
+      GAME.fireBullet(pos.x, pos.y, player.color, dx, dy, undefined, { owner: player });
       GAME.Audio.playerShot();
-      GAME.Stats.shot();
+      GAME.Stats.shot(player);
       player.fireTimer = CONFIG.energyCooldown[lvl] / powerMul;
     }
   }
@@ -8427,7 +8436,7 @@ GAME.CONFIG = {
       const out = b.mesh.position.x < bounds.minX - 2 || b.mesh.position.x > bounds.maxX + 6
         || b.mesh.position.y < bounds.minY - 2 || b.mesh.position.y > bounds.maxY + 2;
       if (b.life <= 0 || out) {
-        if (b.near && !b.touched) GAME.Stats.dodged();   // it came close and missed
+        if (b.near && !b.touched) GAME.Stats.dodged(b.nearTo);   // it came close and missed
         GAME.scene.remove(b.mesh);
         enemyBullets.splice(i, 1);
       }
@@ -8481,7 +8490,8 @@ GAME.CONFIG = {
         const hitC = segmentHit(enemy, bullet.prev.x, bullet.prev.y, bp.x, bp.y);
         if (hitC) {
           const applied = hurt(enemy, bullet.kind === "needle" ? CONFIG.minigunNeedleDamage : 1, hitC.tag);
-          GAME.Stats.hit(applied);
+          GAME.Stats.hit(bullet.owner, applied);
+          if (bullet.owner && applied > 0) enemy.lastHitBy = bullet.owner;
           if (enemy.onHit) enemy.onHit(enemy, hitC.tag);
           // Shotgun pellets blast regular ships backward (bosses/elites barely budge).
           if (bullet.kind === "pellet" && applied > 0) {
@@ -8526,7 +8536,7 @@ GAME.CONFIG = {
         if (enemy.health <= 0 && !(enemy.dying > 0) && !enemy.dead) {
           // Start the death sequence: a chain of explosions, then one big one.
           enemy.dying = 1.8; enemy.deathPop = 0; enemy.dead = true;
-          GAME.Stats.killed();
+          GAME.Stats.killed(enemy.lastHitBy);
           clearAllEnemyBullets();
           cleanupBoss(enemy);
           GAME.Audio.explosion(true);
@@ -8547,7 +8557,7 @@ GAME.CONFIG = {
         if (!enemy.silent) killEffects(enemy);
         GAME.scene.remove(enemy.obj.mesh);
         if (!enemy.noScore) GAME.Score.add(enemy.score || (enemy.sizeCategory === "small" ? CONFIG.scoreSmall : CONFIG.scoreMedium));
-        GAME.Stats.killed();
+        GAME.Stats.killed(enemy.lastHitBy);
         if (!enemy.parent && enemy.sizeCategory !== "boss") GAME.Tally.hit();
         return false;
       }
@@ -8574,7 +8584,7 @@ GAME.CONFIG = {
         }
         const reach = blocked ? CONFIG.shieldRadius : CONFIG.playerHitRadius * (p.hitScale || 1) + 0.05;
         const hitX = blocked ? pp.x + CONFIG.shieldOffsetX : pp.x;
-        if (nearSeg(bullet, hitX, pp.y) < CONFIG.nearMissRadius) bullet.near = true;
+        if (nearSeg(bullet, hitX, pp.y) < CONFIG.nearMissRadius) { bullet.near = true; bullet.nearTo = p; }
         if (Math.hypot(bp.x - hitX, bp.y - pp.y) < reach) {
           if (!blocked && GAME.Players.isInvulnerable(p)) continue; // rolled through it
           bullet.touched = true;
@@ -9258,7 +9268,7 @@ GAME.CONFIG = {
       hook.line.geometry.setFromPoints([shipPos.clone(), pos.clone()]);
       hook.tip.position.copy(pos);
       hook.tip.rotation.z = Math.atan2(pos.y - shipPos.y, pos.x - shipPos.x);
-      if (patient.hp < CONFIG.maxHealth && GAME.Players.healTick(patient, CONFIG.grappleHealRate * dt)) {
+      if (patient.hp < CONFIG.maxHealth && GAME.Players.healTick(patient, CONFIG.grappleHealRate * dt, player)) {
         const bar = healBarFor(patient.id);
         bar.style.display = "block";
         const scr = GAME.worldToScreen(pos);
@@ -9739,7 +9749,7 @@ GAME.CONFIG = {
       if (player.hp >= CONFIG.maxHealth) return false;          // leave it for someone who needs it
       const was = player.hp;
       player.hp = Math.min(CONFIG.maxHealth, player.hp + CONFIG.repairPickupHeal);
-      GAME.Stats.healed(player.hp - was);
+      GAME.Stats.healed(player, player.hp - was);
       player.critical = false;
       GAME.Players.refreshChip(player);
       GAME.Effects.spark(pk.root.position.clone(), REPAIR_HOLO);
@@ -10570,7 +10580,7 @@ GAME.CONFIG = {
 
   // --- Firing input + top-level update ---------------------------------------
   function consumeAmmo(player) {
-    GAME.Stats.special();
+    GAME.Stats.special(player);
     const slot = player.weapons[0];
     slot.ammo -= 1;
     if (slot.ammo <= 0) player.weapons.shift();
@@ -13268,17 +13278,41 @@ GAME.CONFIG = {
 // ===========================================================================
 (function () {
   const blank = () => ({ shots: 0, hits: 0, damage: 0, healed: 0, specials: 0, dodged: 0, killed: 0 });
-  let s = blank();
+  // One sheet per pilot, kept by the seat they flew (so a ship that dies and
+  // comes back keeps adding to the same sheet), plus the squad's totals.
+  let sheets = new Map(), order = [];
+  function sheet(player) {
+    if (!player) return null;
+    const key = player.source;
+    let sh = sheets.get(key);
+    if (!sh) {
+      sh = blank();
+      sh.id = player.id || sheets.size + 1;
+      sh.label = player.label || ("P" + sh.id);
+      sh.color = player.color;
+      sh.bot = !!GAME.isBot(player.source);
+      sheets.set(key, sh);
+      order.push(key);
+    }
+    sh.color = player.color;          // colours can change between runs
+    return sh;
+  }
+  const bump = (player, fn) => { const sh = sheet(player); if (sh) fn(sh); };
   GAME.Stats = {
-    shot() { s.shots += 1; },
-    killed() { s.killed += 1; },
-    hit(amount) { s.hits += 1; s.damage += amount || 0; },
-    healed(amount) { s.healed += amount || 0; },
-    special() { s.specials += 1; },
-    dodged() { s.dodged += 1; },
-    accuracy: () => (s.shots ? s.hits / s.shots : 0),
-    read: () => ({ ...s }),
-    reset() { s = blank(); },
+    seed(p) { sheet(p); },
+    shot(p) { bump(p, (s) => { s.shots += 1; }); },
+    killed(p) { bump(p, (s) => { s.killed += 1; }); },
+    hit(p, amount) { bump(p, (s) => { s.hits += 1; s.damage += amount || 0; }); },
+    healed(p, amount) { bump(p, (s) => { s.healed += amount || 0; }); },
+    special(p) { bump(p, (s) => { s.specials += 1; }); },
+    dodged(p) { bump(p, (s) => { s.dodged += 1; }); },
+    sheets: () => order.map((k) => ({ ...sheets.get(k) })).sort((a, b) => a.id - b.id),
+    total() {
+      const t = blank();
+      for (const k of order) { const s = sheets.get(k); for (const f in t) t[f] += s[f]; }
+      return t;
+    },
+    reset() { sheets = new Map(); order = []; },
   };
 })();
 
@@ -13522,22 +13556,32 @@ GAME.CONFIG = {
   }
   function fmt(n) { return Math.round(n).toLocaleString(); }
   function fmtBars(n) { return (Math.round(n * 10) % 10 === 0 ? Math.round(n) : n.toFixed(1)).toLocaleString(); }
-  function showRunStats() {
-    const el = document.getElementById("go-stats");
-    const st = GAME.Stats.read();
+  function statRows(st) {
     const acc = st.shots ? Math.round((st.hits / st.shots) * 100) : 0;
-    const rows = [
+    return [
       ["Enemies destroyed", fmt(st.killed)],
       ["Damage dealt", fmtBars(st.damage)],
       ["Shot accuracy", acc + "%"],
       ["Shots fired", fmt(st.shots)],
-      ["Projectiles dodged", fmt(st.dodged)],
+      ["Dodged", fmt(st.dodged)],
       ["Specials used", fmt(st.specials)],
-      ["Health repaired", fmtBars(st.healed) + " bars"],
+      ["Repaired", fmtBars(st.healed) + " bars"],
     ];
-    el.innerHTML = "<h2>THIS RUN</h2><div class=\"st-rows\">"
-      + rows.map(([k, v]) => '<span class="k">' + k + '</span><span class="v">' + v + "</span>").join("")
-      + "</div>";
+  }
+  function hex(c) { return "#" + (c === undefined ? 0xffffff : c).toString(16).padStart(6, "0"); }
+  function showRunStats() {
+    const el = document.getElementById("go-stats");
+    const sheets = GAME.Stats.sheets();
+    if (!sheets.length) { el.hidden = true; return; }
+    el.hidden = false;
+    // One card a pilot, laid out in as many columns as the screen allows, so
+    // a solo run reads as one panel and eight ships don't become a wall.
+    const card = (sh) => '<div class="st-card" style="--pc:' + hex(sh.color) + '">'
+      + '<div class="st-who">' + sh.label + (sh.bot ? ' <i>bot</i>' : '') + "</div>"
+      + '<div class="st-rows">'
+      + statRows(sh).map(([k, v]) => '<span class="k">' + k + '</span><span class="v">' + v + "</span>").join("")
+      + "</div></div>";
+    el.innerHTML = "<h2>THIS RUN</h2><div class=\"st-grid\">" + sheets.map(card).join("") + "</div>";
   }
   function showGameOverScores() {
     const r = recordRun();
