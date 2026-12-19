@@ -264,8 +264,10 @@
     text-shadow: 0 0 10px currentColor, 0 1px 2px #000; white-space: nowrap; transition: opacity 0.3s; }
   .title-tag small { display: block; font-size: 10px; letter-spacing: 0.16em; text-align: center; opacity: 0.8; }
   #menu-prompt { margin-bottom: 6px; padding: 8px 20px; font-size: 19px; font-weight: 800; letter-spacing: 0.04em;
-    color: #ffffff; background: rgba(8,4,20,0.62); border: 1px solid rgba(95,208,255,0.45); border-radius: 8px;
-    text-shadow: 0 0 10px rgba(95,208,255,0.9), 0 1px 2px #000; animation: prompt-pulse 1.6s ease-in-out infinite; }
+    color: #ffffff; background: rgba(4,2,12,0.82); border: 1px solid rgba(95,208,255,0.55); border-radius: 8px;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    text-shadow: 0 0 10px rgba(95,208,255,0.9), 0 2px 4px #000, 0 0 3px #000;
+    animation: prompt-pulse 1.6s ease-in-out infinite; }
   @keyframes prompt-pulse { 50% { opacity: 0.62; } }
   #menu-prompt.lobby { animation: none; }
   #menu-overlay .menu-spacer { min-height: 46vh; }
@@ -296,7 +298,9 @@
   }
   .menu-btn {
     font-family: inherit; font-size: 15px; font-weight: 700; color: #fff;
-    background: rgba(95,208,255,0.18); border: 1px solid var(--panel-border);
+    background: rgba(6,10,24,0.72); border: 1px solid var(--panel-border);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    text-shadow: 0 1px 3px #000;
     border-radius: 8px; padding: 10px 28px; cursor: pointer;
   }
   .menu-btn:hover { background: rgba(95,208,255,0.3); }
@@ -306,11 +310,11 @@
      phone is obviously registered. A controller moves a highlight (.cursor)
      between them, since there's no mouse pointer to show where you are. */
   .menu-btn, .save-btn, .bp-btn, .fo-btns button, #touch-btn-join {
-    transition: transform 0.08s ease, box-shadow 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+    transition: scale 0.08s ease, box-shadow 0.12s ease, background 0.12s ease, border-color 0.12s ease, opacity 0.2s ease;
   }
   .menu-btn:active, .save-btn:active, .bp-btn:active, .fo-btns button:active, #touch-btn-join:active,
   .menu-btn.pressed, .save-btn.pressed, .bp-btn.pressed, .fo-btns button.pressed, #touch-btn-join.pressed {
-    transform: scale(0.94);
+    scale: 0.94;                        /* not transform: it would wipe out a translate */
     box-shadow: 0 0 0 2px rgba(95,208,255,0.55), 0 0 18px rgba(95,208,255,0.5);
     filter: brightness(1.35);
   }
@@ -321,7 +325,7 @@
     color: #ffffff;
   }
   .save-btn.on.cursor { background: #7dffc6; }
-  @keyframes cursor-pop { from { transform: scale(1); } 50% { transform: scale(1.06); } to { transform: scale(1); } }
+  @keyframes cursor-pop { from { scale: 1; } 50% { scale: 1.06; } to { scale: 1; } }
   .cursor { animation: cursor-pop 0.9s ease-in-out infinite; }
   @media (prefers-reduced-motion: reduce) { .cursor { animation: none; } }
   .sound-toggles { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
@@ -589,7 +593,11 @@
   body.touch.padmode[data-state="PLAYING"] #gamepad-status { display: none; }
   body.touch.padmode[data-state="PLAYING"].touch-unjoined #touch-btn-join {
     top: auto; bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-    font-size: 11px; padding: 6px 12px; opacity: 0.5;
+    font-size: 11px; padding: 6px 12px; opacity: 0.16; background: rgba(8,4,20,0.35);
+  }
+  body.touch.padmode[data-state="PLAYING"].touch-unjoined #touch-btn-join:active,
+  body.touch.padmode[data-state="PLAYING"].touch-unjoined #touch-btn-join.pressed {
+    opacity: 1;                         /* a quick flash so a press still registers */
   }
   /* Only worth mentioning on a phone that hasn't seen a controller yet. */
   #pad-hint { display: none; }
@@ -1975,6 +1983,9 @@ GAME.CONFIG = {
   swordBossBounceLengths: 4.5,    // bosses throw you further, on a reflected angle
   swordAimArrowBase: 0.55,        // arrow length, grows with the upgrade level
   swordAimArrowPerLevel: 0.22,
+  repairPickupHeal: 2,                // health bars a repair pack restores
+  repairPickupChanceMin: 0.05,        // odds at full health
+  repairPickupChanceMax: 0.3,         // odds when someone is down to their last bar
   teleportMaxAmmo: 4,
   teleportRippleRadius: 0.95, // ~4 ship-lengths wide
   teleportXFraction: 0.1, // lands near the left edge, per the spec ("jumps far left")
@@ -2083,10 +2094,11 @@ GAME.CONFIG = {
   shotgunKnockback: 2.6,               // knockback speed per pellet on regular enemies (5 pellets ≈ 2 ship-lengths)
   minigunCooldown: [0.15, 0.135, 0.12],
   minigunInaccuracy: 0.13,
-  minigunHeatTime: [6.0, 7.0, 8.0],    // seconds of continuous fire before overheating
+  minigunHeatTime: [3.0, 4.0, 5.0],    // seconds of continuous fire before overheating
+  minigunNeedleDamage: 0.75,           // a needle bites less than a blaster bolt
   minigunSpinUp: 0.5,                  // seconds from half speed to full speed
   minigunSpinHold: 3.0,                // keeps spinning this long after you let go
-  minigunCoolRate: 0.45,
+  minigunCoolRate: 0.7,                // cools in about 1.4s with the trigger off
 
   // Dodge (barrel roll) and "find my ship" beacon
   dodgeDuration: 0.65,                // invulnerable for the whole loop
@@ -5396,8 +5408,8 @@ GAME.CONFIG = {
       player.overheated = true;
       GAME.Effects.floatText(player.obj.mesh.position.clone(), "OVERHEAT", "#ff7a3a");
       GAME.Audio.shieldDown();
-    } else if (player.overheated && player.heat <= 0.3) {
-      player.overheated = false;
+    } else if (player.overheated && player.heat <= 0) {
+      player.overheated = false;        // an overheat costs the whole bar, not a moment
     }
   }
 
@@ -8339,7 +8351,7 @@ GAME.CONFIG = {
         const bp = bullet.mesh.position;
         const hitC = segmentHit(enemy, bullet.prev.x, bullet.prev.y, bp.x, bp.y);
         if (hitC) {
-          const applied = hurt(enemy, 1, hitC.tag);
+          const applied = hurt(enemy, bullet.kind === "needle" ? CONFIG.minigunNeedleDamage : 1, hitC.tag);
           if (enemy.onHit) enemy.onHit(enemy, hitC.tag);
           // Shotgun pellets blast regular ships backward (bosses/elites barely budge).
           if (bullet.kind === "pellet" && applied > 0) {
@@ -9239,6 +9251,7 @@ GAME.CONFIG = {
   const NUKE_HOLO = 0x2f8cff;     // brighter neon blue
   const TELEPORT_HOLO = 0xb24dff; // neon purple
   const SWORD_HOLO = 0x7df9ff;    // neon cyan
+  const REPAIR_HOLO = 0x5dff8a;   // neon green
   const EMP_HOLO = 0xfff23d;      // neon yellow
   const MINE_HOLO = 0xff7a1f;     // neon orange
   const SHIELD_HOLO = 0x3dffb0;   // neon green
@@ -9327,6 +9340,14 @@ GAME.CONFIG = {
     return g;
   }
 
+  function buildRepairHologram(mats) {
+    const g = new THREE.Group();
+    addHoloPart(g, new THREE.BoxGeometry(0.78, 0.26, 0.02), mats, 0, 0, 0);
+    addHoloPart(g, new THREE.BoxGeometry(0.26, 0.78, 0.02), mats, 0, 0, 0);
+    addHoloPart(g, new THREE.BoxGeometry(0.9, 0.38, 0.012), mats, 0, 0, -0.03);   // soft glow behind
+    return g;
+  }
+
   function buildSwordHologram(mats) {
     const g = new THREE.Group();
     const blade = new THREE.BoxGeometry(0.72, 0.07, 0.02);
@@ -9384,10 +9405,11 @@ GAME.CONFIG = {
 
   const HOLOGRAM_BUILDERS = {
     laser: buildLaserHologram, nuke: buildNukeHologram, teleport: buildTeleportHologram, sword: buildSwordHologram,
+    repair: buildRepairHologram,
     emp: buildEmpHologram, mine: buildMineHologram, shield: buildShieldHologram,
   };
   const HOLOGRAM_COLORS = {
-    laser: LASER_HOLO, nuke: NUKE_HOLO, teleport: TELEPORT_HOLO, sword: SWORD_HOLO,
+    laser: LASER_HOLO, nuke: NUKE_HOLO, teleport: TELEPORT_HOLO, sword: SWORD_HOLO, repair: REPAIR_HOLO,
     emp: EMP_HOLO, mine: MINE_HOLO, shield: SHIELD_HOLO,
   };
   const MAX_AMMO = {
@@ -9398,10 +9420,22 @@ GAME.CONFIG = {
   // Drop odds: 65% attack (laser / nuke / mines), 35% defense (teleport / EMP / shield).
   const ATTACK_TYPES = ["laser", "nuke", "mine", "sword"], DEFENSE_TYPES = ["teleport", "emp", "shield"];
   function randomPickupType() {
+    // A repair pack is worth more to a ship that is hurt, so the odds follow
+    // the state of the squad: rare at full health, common when someone is on
+    // their last bar. It's one roll before the attack/defence split.
+    let worst = 1;
+    for (const p of GAME.Players.list()) {
+      if (p.state === "OUT") continue;
+      worst = Math.min(worst, (p.hp || 0) / CONFIG.maxHealth);
+    }
+    const chance = CONFIG.repairPickupChanceMin
+      + (CONFIG.repairPickupChanceMax - CONFIG.repairPickupChanceMin) * (1 - worst);
+    if (Math.random() < chance) return "repair";
     const pool = Math.random() < CONFIG.attackPickupChance ? ATTACK_TYPES : DEFENSE_TYPES;
     return pool[Math.floor(Math.random() * pool.length)];
   }
-  const PICKUP_NAMES = { laser: "LASER", nuke: "GUIDED NUKE", teleport: "TELEPORT", emp: "EMP", mine: "MINES", shield: "SHIELD", sword: "LIGHT SWORD" };
+  const PICKUP_NAMES = { laser: "LASER", nuke: "GUIDED NUKE", teleport: "TELEPORT", emp: "EMP", mine: "MINES", shield: "SHIELD",
+    sword: "LIGHT SWORD", repair: "REPAIR" };
 
   let pickups = [];
 
@@ -9547,6 +9581,17 @@ GAME.CONFIG = {
   // same way. Returns false (and leaves the pickup alone) if the player
   // can't take it (e.g. both weapon slots full of something else).
   function collectPickup(pk, player) {
+    if (pk.type === "repair") {
+      if (player.hp >= CONFIG.maxHealth) return false;          // leave it for someone who needs it
+      player.hp = Math.min(CONFIG.maxHealth, player.hp + CONFIG.repairPickupHeal);
+      player.critical = false;
+      GAME.Players.refreshChip(player);
+      GAME.Effects.spark(pk.root.position.clone(), REPAIR_HOLO);
+      GAME.Effects.floatText(player.obj.mesh.position, "+REPAIR", "#5dff8a");
+      GAME.Audio.pickup();
+      removePickup(pk);
+      return true;
+    }
     const ok = grantAmmo(player, pk.type);
     if (!ok) return false;
     shareAmmo(player);
@@ -9927,7 +9972,7 @@ GAME.CONFIG = {
     const edge = new THREE.Group();
     edge.add(blade, tip);
     // Sheathed: along the right-hand side, pointing back past the tail.
-    edge.rotation.z = Math.PI * 0.82;
+    edge.rotation.z = Math.PI * 0.75;        // sheathed at 135 degrees
     edge.position.set(0.1, -0.26, 0.02);
     const arrowLen = CONFIG.swordAimArrowBase + CONFIG.swordAimArrowPerLevel * swordLevel(player);
     const shaft = new THREE.Mesh(new THREE.BoxGeometry(arrowLen, 0.03, 0.01), swordMat());
@@ -9963,7 +10008,7 @@ GAME.CONFIG = {
       h.arrow.rotation.z = ang;
       h.group.rotation.z = 0;
       // the blade hums in the sheath, lined up with the strike to come
-      h.edge.rotation.z = ang + Math.PI * 0.82;
+      h.edge.rotation.z = ang + Math.PI * 0.75;
       const pulse = 0.72 + 0.28 * Math.sin(performance.now() * 0.012);
       h.edge.traverse((o) => { if (o.material) o.material.opacity = pulse; });
     }
@@ -9994,7 +10039,9 @@ GAME.CONFIG = {
       trail.rotation.z = Math.atan2(dy, dx);
       group.add(trail);
     }
-    const arc = new THREE.Mesh(new THREE.RingGeometry(radius * 0.72, radius, 28, 1, 0, Math.PI * 1.3), swordMat());
+    // The slash itself: a band swept through the front of the ship, from the
+    // sheath at 135 degrees round to 270, finishing on the far side.
+    const arc = new THREE.Mesh(new THREE.RingGeometry(radius * 0.74, radius, 26, 1, 0, Math.PI * 0.42), swordMat());
     arc.position.set(to.x, to.y, 0);
     group.add(arc);
     scene.add(group);
@@ -10006,7 +10053,7 @@ GAME.CONFIG = {
       const s = swordSweeps[i];
       s.life -= dt;
       const k = Math.max(0, s.life / s.maxLife);
-      s.arc.rotation.z = s.spin - Math.PI * 1.1 * (1 - k);   // sweeps round the ship
+      s.arc.rotation.z = s.spin + Math.PI * (0.75 + 0.75 * (1 - k));   // 135 -> 270 degrees
       s.group.traverse((o) => { if (o.material) o.material.opacity = 0.85 * k; });
       if (s.life <= 0) {
         scene.remove(s.group);
@@ -12276,6 +12323,15 @@ GAME.CONFIG = {
     } else if (phase === "STAGE_CLEAR") {
       timer -= dt;
       if (timer <= 0) {
+        // Repairs between stages: anyone still flying starts the next one
+        // whole, so a bad stage doesn't follow you for the rest of the run.
+        for (const p of GAME.Players.list()) {
+          if (p.state === "OUT" || p.hp >= CONFIG.maxHealth) continue;
+          p.hp = CONFIG.maxHealth;
+          p.critical = false;
+          GAME.Players.refreshChip(p);
+          GAME.Effects.floatText(p.obj.mesh.position.clone(), "REPAIRED", "#7dffc6");
+        }
         // The Forge is offered when the boss's artifacts land, not forced here.
         stage += 1; wave = 0; eliteDone = false;
         if (GAME.Progress) GAME.Progress.capture(stage, true);
