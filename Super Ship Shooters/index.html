@@ -8981,8 +8981,35 @@ GAME.CONFIG = {
     }
   }
 
+  // Guest side: the host's enemy fire. Same idea as the enemies themselves —
+  // spawn what is new, drop what is gone, place the rest.
+  function puppetBullets(list, listB, k) {
+    const want = new Map(list.map((q) => [q.i, q]));
+    for (let i = enemyBullets.length - 1; i >= 0; i--) {
+      if (!want.has(enemyBullets[i].id)) {
+        GAME.scene.remove(enemyBullets[i].mesh);
+        enemyBullets.splice(i, 1);
+      }
+    }
+    const have = new Map(enemyBullets.map((b) => [b.id, b]));
+    const later = new Map((listB || []).map((q) => [q.i, q]));
+    for (const snap of list) {
+      let b = have.get(snap.i);
+      if (!b) {
+        const before = enemyBullets.length;
+        fireEnemyBullet(snap.x, snap.y);
+        if (enemyBullets.length === before) continue;
+        b = enemyBullets[enemyBullets.length - 1];
+        b.id = snap.i;
+        b.vx = 0; b.vy = 0; b.life = 99;        // it moves only when told to
+      }
+      const nxt = later.get(snap.i) || snap;
+      b.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
+    }
+  }
+
   GAME.Enemies = {
-    puppetEnemies,
+    puppetEnemies, puppetBullets,
     byId: (id) => enemies.find((e) => e.id === id) || null,
     sliceCircle,
     // The first thing bigger than a fighter at this point — what a sword
@@ -13813,17 +13840,48 @@ GAME.CONFIG = {
       es.push({ i: e.id, k: e.sizeCategory, t: e.type || e.kind || "", x: +m.x.toFixed(2), y: +m.y.toFixed(2),
                 rz: +e.obj.mesh.rotation.z.toFixed(2), h: e.health, mh: e.maxHealth });
     }
-    const bs = [];
-    for (const b of GAME.Enemies.bullets()) bs.push({ i: b.id, x: +b.mesh.position.x.toFixed(2), y: +b.mesh.position.y.toFixed(2) });
-    for (const b of GAME.getBullets()) bs.push({ i: b.id, p: 1, x: +b.mesh.position.x.toFixed(2), y: +b.mesh.position.y.toFixed(2) });
+    const eb = [], pb = [];
+    for (const b of GAME.Enemies.bullets()) eb.push({ i: b.id, x: +b.mesh.position.x.toFixed(2), y: +b.mesh.position.y.toFixed(2) });
+    for (const b of GAME.getBullets()) {
+      pb.push({ i: b.id, c: b.mesh.material.color.getHex(), k: b.kind,
+                x: +b.mesh.position.x.toFixed(2), y: +b.mesh.position.y.toFixed(2),
+                dx: +b.dir.x.toFixed(2), dy: +b.dir.y.toFixed(2) });
+    }
     const pk = [];
     for (const q of GAME.Weapons.list()) pk.push({ i: q.id, t: q.type, x: +q.root.position.x.toFixed(2), y: +q.root.position.y.toFixed(2) });
     return {
       t: "snap", at: now(),
       ships: GAME.Players.list().map(shipState),
-      enemies: es, bullets: bs, pickups: pk,
+      enemies: es, eb, pb, pickups: pk,
       stage: GAME.Director.info().stage, score: GAME.Score.read ? GAME.Score.read() : 0,
     };
+  }
+
+  // Player fire on the guest. The bullets are made by the real factory so
+  // they look right, then frozen: on a guest nothing simulates, so each one
+  // simply sits where the host last said it was.
+  function puppetPlayerShots(list, listB, k) {
+    const bullets = GAME.getBullets();
+    const want = new Map(list.map((q) => [q.i, q]));
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      if (!want.has(bullets[i].id)) GAME.removeBullet(bullets[i]);
+    }
+    const have = new Map(bullets.map((b) => [b.id, b]));
+    const later = new Map((listB || []).map((q) => [q.i, q]));
+    for (const snap of list) {
+      let b = have.get(snap.i);
+      if (!b) {
+        const before = bullets.length;
+        GAME.fireBullet(snap.x, snap.y, snap.c, snap.dx || 1, snap.dy || 0, 99, { kind: snap.k });
+        if (bullets.length === before) continue;
+        b = bullets[bullets.length - 1];
+        b.id = snap.i;
+        b.speedMul = 0;                      // held still; the host says where
+      }
+      const nxt = later.get(snap.i) || snap;
+      b.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
+      b.prev.x = b.mesh.position.x; b.prev.y = b.mesh.position.y;
+    }
   }
 
   // --- host ---------------------------------------------------------------
@@ -13938,6 +13996,7 @@ GAME.CONFIG = {
     status: () => status,
     error: () => lastError,
     peerCount: () => peers.size,
+    puppetShots: puppetPlayerShots,
     bufferSize: () => buffer.length,
     lastSnapshot: () => (buffer.length ? buffer[buffer.length - 1] : null),
     isGuest: () => mode === "joined",
@@ -14468,6 +14527,8 @@ GAME.CONFIG = {
       const { a, b, k } = pair;
       safe("net-enemies", () => GAME.Enemies.puppetEnemies(a.enemies, b.enemies, k));
       safe("net-ships", () => GAME.Players.puppetShips(a.ships, b.ships, k));
+      safe("net-eb", () => GAME.Enemies.puppetBullets(a.eb || [], b.eb, k));
+      safe("net-pb", () => GAME.Net.puppetShots(a.pb || [], b.pb, k));
     },
   });
 
@@ -14667,9 +14728,6 @@ GAME.CONFIG = {
     GAME.Effects.update(dt);
     GAME.Gfx.update(dt);
     safe("net", () => GAME.Net.update(dt));
-    // A guest is a window onto someone else's game: it has no pause of its
-    // own to be stuck behind.
-    if (GAME.Net.isGuest()) paused = false;
 
     if (state === "PLAYING" && controlsOpen) {
       // Controls screen opened from the pause menu: it owns the input until closed.
