@@ -174,6 +174,18 @@
   .guest-live { bottom: auto; top: 10%; z-index: 60; font-size: 15px;
     border-color: rgba(255,120,120,0.65); background: rgba(40,6,10,0.88);
     animation: prompt-pulse 1.4s ease-in-out infinite; }
+  /* Fullscreen belongs where a window's own controls live. */
+  #fs-corner {
+    position: fixed; top: calc(8px + env(safe-area-inset-top, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px)); z-index: 55;
+    font-family: inherit; font-size: 12px; font-weight: 700; letter-spacing: 0.08em;
+    color: #cfe9ff; background: rgba(6,10,24,0.72); border: 1px solid var(--panel-border);
+    border-radius: 7px; padding: 5px 10px; cursor: pointer;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  }
+  #fs-corner:hover { filter: brightness(1.3); }
+  body[data-state="PLAYING"] #fs-corner { opacity: 0.25; }
+  body[data-state="PLAYING"] #fs-corner:hover { opacity: 1; }
   .net-panel { width: min(520px, 92vw); margin-top: 4px; padding: 10px 14px 12px;
     background: rgba(6,10,24,0.72); border: 1px solid var(--panel-border); border-radius: 10px;
     backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
@@ -181,6 +193,7 @@
   .net-status { font-size: 13px; color: #bdf0ff; margin-bottom: 8px; min-height: 18px; }
   .net-status b { font-size: 20px; letter-spacing: 0.3em; color: #fff; }
   .net-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .net-row button[disabled] { opacity: 0.35; cursor: default; }
   .net-row input { width: 92px; text-align: center; font-family: inherit; font-size: 18px;
     letter-spacing: 0.22em; text-transform: uppercase; color: #fff; background: rgba(0,0,0,0.45);
     border: 1px solid var(--panel-border); border-radius: 8px; padding: 6px 4px; }
@@ -800,7 +813,7 @@
   <div id="title-labels"></div>
   <div class="prompt-text" id="menu-prompt">Press A (gamepad) or Enter (keyboard) to join</div>
   <div id="pad-hint">Using a controller? Press <b>A</b> on it to join</div>
-  <div class="menu-extras"><button type="button" class="save-btn ctl-open" data-fullscreen hidden>Fullscreen</button></div>
+  <div class="menu-extras"></div>
   <div class="bot-picker" id="menu-bots">
     <span class="bp-label">Bot teammates</span>
     <button type="button" class="bp-btn" data-bots="-1" aria-label="Fewer bots">−</button>
@@ -947,9 +960,11 @@
     <button id="touch-btn-auto" class="touch-btn on">AUTO<br>FIRE</button>
     <button id="touch-btn-dodge" class="touch-btn">DODGE</button>
   </div>
+  <button id="fs-corner" type="button" data-fullscreen hidden>⛶ Fullscreen</button>
   <div id="heal-hint" class="screen-hint" hidden></div>
   <div id="host-paused" class="screen-hint host-paused" hidden>HOST PAUSED<small>your own pause button still works</small></div>
   <div id="guest-live" class="screen-hint guest-live" hidden>THE GAME IS STILL RUNNING<small>only the host can pause it — you are still in the fight</small></div>
+  <div id="host-forge" class="screen-hint host-paused" hidden>HOST IS AT THE FORGE<small>upgrading — the run picks up where it left off</small></div>
   <button id="touch-btn-join">TAP TO START</button>
 </div>
 
@@ -1942,8 +1957,10 @@ GAME.CONFIG = {
   // Dialed 1/4 of the way back toward the laggier/more-realistic values
   // from before the big responsiveness pass, per feedback.
   shipAcceleration: 22.75,
+  shipVerticalMul: 1.25,             // up and down answer a little harder than forward
   shipMaxSpeed: 5.5,
   shipDrag: 4.55,
+  shipDragPerLevel: 0.22,            // engine upgrades sharpen the stop too
 
   // Weapons — half speed, half fire rate from the previous pass so shots
   // are trackable and dodgeable.
@@ -5839,8 +5856,9 @@ GAME.CONFIG = {
       if (player.dodgeTimer <= 0) {
         // (mid-dodge, steering only bends the dodge path a little — see above)
         player.velocity.x += input.x * CONFIG.shipAcceleration * speedMul * eng * dt;
-        player.velocity.y += input.y * CONFIG.shipAcceleration * speedMul * eng * dt;
-        player.velocity.multiplyScalar(Math.max(0, 1 - CONFIG.shipDrag * dt));
+        player.velocity.y += input.y * CONFIG.shipAcceleration * CONFIG.shipVerticalMul * speedMul * eng * dt;
+        const drag = CONFIG.shipDrag * (1 + CONFIG.shipDragPerLevel * player.upg.engine);
+        player.velocity.multiplyScalar(Math.max(0, 1 - drag * dt));
       }
       speed = player.velocity.length();
       // During a roll the burst of speed is allowed past the normal cap.
@@ -6991,6 +7009,7 @@ GAME.CONFIG = {
   function spawnCustom(spec) {
     GAME.scene.add(spec.obj.mesh);
     const e = Object.assign({
+      id: GAME.eid(),
       sizeCategory: "small", health: 1, maxHealth: 1, speed: 1, fireMul: 1, fireTimer: 2,
       phase: "PATROL", engageTimer: 0, age: 0, stunned: 0, empHits: 0, flash: 0, wobblePhase: 0,
     }, spec);
@@ -9032,6 +9051,7 @@ GAME.CONFIG = {
     const byId = new Map(enemies.map((e) => [e.id, e]));
     const laterById = new Map((listB || []).map((e) => [e.i, e]));
     for (const snap of list) {
+      if (snap.i === undefined || snap.i === null) continue;
       let e = byId.get(snap.i);
       if (!e) {
         const obj = makeEnemyMesh(snap.k === "boss" ? "medium" : snap.k);
@@ -9063,7 +9083,7 @@ GAME.CONFIG = {
       let b = have.get(snap.i);
       if (!b) {
         const before = enemyBullets.length;
-        fireEnemyBullet(snap.x, snap.y);
+        fireEnemyBullet(snap.x, snap.y, -1, 0, undefined, { stinger: !!snap.s });
         if (enemyBullets.length === before) continue;
         b = enemyBullets[enemyBullets.length - 1];
         b.id = snap.i;
@@ -9418,7 +9438,32 @@ GAME.CONFIG = {
     return hazards[hazards.length - 1];
   }
 
-  GAME.Hazards = { updateAll, resetAll, damageRect, damageCircle, hitTest, list, spawnField, spawnRock, budget: () => dropBudget };
+  // Guest side: the host's asteroid field.
+  function puppetRocks(list, listB, k) {
+    const want = new Map(list.map((q) => [q.i, q]));
+    for (let i = hazards.length - 1; i >= 0; i--) {
+      if (!want.has(hazards[i].id)) { GAME.scene.remove(hazards[i].mesh); hazards.splice(i, 1); }
+    }
+    const have = new Map(hazards.map((h) => [h.id, h]));
+    const later = new Map((listB || []).map((q) => [q.i, q]));
+    for (const snap of list) {
+      let h = have.get(snap.i);
+      if (!h) {
+        const before = hazards.length;
+        spawnRock(snap.x, snap.y, { scale: snap.sc, piece: !!snap.pc, carry: snap.c ? "laser" : null, always: true });
+        if (hazards.length === before) continue;
+        h = hazards[hazards.length - 1];
+        h.id = snap.i;
+        h.velocity.set(0, 0);
+        h.spin = { x: 0, y: 0 };
+      }
+      const nxt = later.get(snap.i) || snap;
+      h.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
+      h.mesh.rotation.set(snap.rx, snap.ry, 0);
+    }
+  }
+
+  GAME.Hazards = { updateAll, resetAll, damageRect, damageCircle, hitTest, list, spawnField, spawnRock, puppetRocks, budget: () => dropBudget };
 })();
 
 
@@ -9802,7 +9847,39 @@ GAME.CONFIG = {
     hideAllHealBars();
   }
 
+  // The hooks other people have out: two ends and a colour is all it takes
+  // to draw someone else's line.
+  let lineGhosts = [];
+  function lineList() {
+    const out = [];
+    for (const p of GAME.Players.list()) {
+      if (!p.hook) continue;
+      const a = p.obj.mesh.position, b = p.hook.tip.position;
+      out.push({ c: p.color, x1: +a.x.toFixed(2), y1: +a.y.toFixed(2), x2: +b.x.toFixed(2), y2: +b.y.toFixed(2) });
+    }
+    return out;
+  }
+  function puppetLines(list) {
+    while (lineGhosts.length > list.length) {
+      const g = lineGhosts.pop();
+      GAME.scene.remove(g.line); GAME.scene.remove(g.tip);
+    }
+    while (lineGhosts.length < list.length) {
+      const { line, tip } = makeHookLine(0xffffff);
+      lineGhosts.push({ line, tip });
+    }
+    for (let i = 0; i < list.length; i++) {
+      const q = list[i], g = lineGhosts[i];
+      g.line.material.color.setHex(q.c);
+      g.tip.material.color.setHex(q.c);
+      g.line.geometry.setFromPoints([new THREE.Vector3(q.x1, q.y1, 0), new THREE.Vector3(q.x2, q.y2, 0)]);
+      g.tip.position.set(q.x2, q.y2, 0);
+      g.tip.rotation.z = Math.atan2(q.y2 - q.y1, q.x2 - q.x1);
+    }
+  }
+
   GAME.Grapple = {
+    lineList, puppetLines,
     healLinked, update, resetAll, cancelHookFor: cancelHook };
 })();
 
@@ -11211,6 +11288,29 @@ GAME.CONFIG = {
     prewarm,
     update, resetAll, list: () => pickups, collectPickup, spawnPickup,
     byId: (id) => pickups.find((q) => q.id === id) || null,
+    // Guest side: the weapons lying about the level.
+    puppetPickups(list, listB, k) {
+      const want = new Map(list.map((q) => [q.i, q]));
+      for (let i = pickups.length - 1; i >= 0; i--) {
+        if (!want.has(pickups[i].id)) removePickup(pickups[i]);
+      }
+      const have = new Map(pickups.map((q) => [q.id, q]));
+      const later = new Map((listB || []).map((q) => [q.i, q]));
+      for (const snap of list) {
+        let q = have.get(snap.i);
+        if (!q) {
+          const before = pickups.length;
+          spawnPickup(snap.t, snap.x, snap.y);
+          if (pickups.length === before) continue;
+          q = pickups[pickups.length - 1];
+          q.id = snap.i;
+        }
+        const nxt = later.get(snap.i) || snap;
+        q.root.position.x = snap.x + (nxt.x - snap.x) * k;
+        q.root.position.y = snap.y + (nxt.y - snap.y) * k;
+        q.baseY = q.root.position.y;
+      }
+    },
     swordHoldCount: () => swordHolds.size, swordSweepCount: () => swordSweeps.length,
     // Test tool: top up a player's specials (or give one type) to max.
     fill(player, type) {
@@ -12380,7 +12480,24 @@ GAME.CONFIG = {
     orbs = [];
   }
 
-  GAME.Shop = { award, updateWorld, open, close, update, resetAll, offerForge,
+  // Guest side: artifacts drifting towards the ships. They are drawn only —
+  // whether anyone has collected one is the host's business.
+  let orbGhosts = [];
+  function puppetOrbs(list) {
+    while (orbGhosts.length > list.length) {
+      const g = orbGhosts.pop();
+      GAME.scene.remove(g);
+    }
+    while (orbGhosts.length < list.length) {
+      const m = new THREE.Mesh(artGeo, artMat);
+      GAME.scene.add(m);
+      orbGhosts.push(m);
+    }
+    for (let i = 0; i < list.length; i++) orbGhosts[i].position.set(list[i].x, list[i].y, 0);
+  }
+
+  GAME.Shop = {
+    orbList: () => orbs, puppetOrbs, award, updateWorld, open, close, update, resetAll, offerForge,
     isOpen: () => !!forge || !!offer, isForgeUp: () => !!forge, items: ITEMS };
 })();
 
@@ -13834,6 +13951,7 @@ GAME.CONFIG = {
   let clockOffset = 0;                      // guest: their clock minus ours
   let lastError = "";
   let hostIsPaused = false;
+  let hostInShop = false, hostGameOver = false;
 
   const now = () => performance.now() / 1000;
   function makeCode() {
@@ -13931,7 +14049,9 @@ GAME.CONFIG = {
                 rz: +e.obj.mesh.rotation.z.toFixed(2), h: e.health, mh: e.maxHealth });
     }
     const eb = [], pb = [];
-    for (const b of GAME.Enemies.bullets()) eb.push({ i: b.id, x: +b.mesh.position.x.toFixed(2), y: +b.mesh.position.y.toFixed(2) });
+    for (const b of GAME.Enemies.bullets()) {
+      eb.push({ i: b.id, s: b.stinger ? 1 : 0, x: +b.mesh.position.x.toFixed(2), y: +b.mesh.position.y.toFixed(2) });
+    }
     for (const b of GAME.getBullets()) {
       pb.push({ i: b.id, c: b.mesh.material.color.getHex(), k: b.kind,
                 x: +b.mesh.position.x.toFixed(2), y: +b.mesh.position.y.toFixed(2),
@@ -13942,8 +14062,19 @@ GAME.CONFIG = {
     return {
       t: "snap", at: now(),
       ships: GAME.Players.list().map(shipState),
-      enemies: es, eb, pb, pickups: pk, paused: GAME.isPaused && GAME.isPaused() ? 1 : 0,
-      stage: GAME.Director.info().stage, score: GAME.Score.read ? GAME.Score.read() : 0,
+      enemies: es, eb, pb, pickups: pk,
+      rocks: GAME.Hazards.list().filter((h) => !h.dead).map((h) => ({
+        i: h.id, x: +h.mesh.position.x.toFixed(2), y: +h.mesh.position.y.toFixed(2),
+        sc: +h.scale.toFixed(2), pc: h.piece ? 1 : 0, c: h.carry ? 1 : 0,
+        rx: +h.mesh.rotation.x.toFixed(2), ry: +h.mesh.rotation.y.toFixed(2),
+      })),
+      orbs: GAME.Shop.orbList().map((o) => ({ x: +o.mesh.position.x.toFixed(2), y: +o.mesh.position.y.toFixed(2) })),
+      lines: GAME.Grapple.lineList(),
+      stage: GAME.Director.info().stage,
+      shop: GAME.Shop.isForgeUp() ? 1 : 0,
+      over: GAME.isGameOver && GAME.isGameOver() ? 1 : 0,
+      paused: GAME.isPaused && GAME.isPaused() ? 1 : 0,
+      score: GAME.Score.read ? GAME.Score.read() : 0,
     };
   }
 
@@ -14006,8 +14137,22 @@ GAME.CONFIG = {
       return;
     }
     if (body.t === "bye") { lastError = body.why || "The host closed the game."; stop(); return; }
+    if (body.t === "state") {
+      // Between runs: follow the host onto the score board and back again.
+      if (!!body.over !== hostGameOver) {
+        hostGameOver = !!body.over;
+        GAME.Net.hostGameOver(hostGameOver);
+      }
+      if (!body.over) { buffer = []; GAME.Net.hostAtMenu(); }
+      return;
+    }
     if (body.t === "snap") {
       hostIsPaused = !!body.paused;
+      hostInShop = !!body.shop;
+      if (!!body.over !== hostGameOver) {
+        hostGameOver = !!body.over;
+        GAME.Net.hostGameOver(hostGameOver);
+      }
       buffer.push(body);
       if (buffer.length > 40) buffer.shift();
     }
@@ -14032,7 +14177,9 @@ GAME.CONFIG = {
       snapAcc += dt;
       if (snapAcc >= 1 / SNAPSHOT_HZ) {
         snapAcc = 0;
-        if (link && GAME.isPlaying && GAME.isPlaying()) link.send(snapshot());
+        if (!link) return;
+        if (GAME.isPlaying()) link.send(snapshot());
+        else link.send({ t: "state", over: GAME.isGameOver() ? 1 : 0 });
       }
       // A guest that has gone quiet hands its ship to the bots.
       for (const [id, peer] of peers) {
@@ -14092,6 +14239,7 @@ GAME.CONFIG = {
     lastSnapshot: () => (buffer.length ? buffer[buffer.length - 1] : null),
     isGuest: () => mode === "joined",
     hostPaused: () => hostIsPaused,
+    hostShopping: () => hostInShop,
     isHost: () => mode === "hosting",
     protocol: PROTOCOL,
   });
@@ -14558,6 +14706,7 @@ GAME.CONFIG = {
     btnHost.hidden = m !== "off";
     btnJoin.hidden = m !== "off";
     netCodeEl.hidden = m !== "off";
+    btnJoin.disabled = netCodeEl.value.trim().length < 4;
     btnLeave.hidden = m === "off";
     const err = GAME.Net.error();
     if (m === "hosting") {
@@ -14573,6 +14722,10 @@ GAME.CONFIG = {
     GAME.Net.host().then(netRefresh).catch(netRefresh);
     netRefresh();
   });
+  netCodeEl.addEventListener("input", () => {
+    btnJoin.disabled = netCodeEl.value.trim().length < 4;
+  });
+  btnJoin.disabled = true;
   btnJoin.addEventListener("click", () => {
     const c = (netCodeEl.value || "").toUpperCase().trim();
     if (c.length < 4) { netStatusEl.textContent = "Type the host's four-character code."; return; }
@@ -14590,6 +14743,7 @@ GAME.CONFIG = {
   let guestSlot = null;
   GAME.isPlaying = () => state === "PLAYING";
   GAME.isPaused = () => paused;
+  GAME.isGameOver = () => state === "GAMEOVER";
   GAME.Net = Object.assign(GAME.Net || {}, {
     // Host: a guest has arrived, so put a ship on the board for them.
     addRemotePlayer(peerId) {
@@ -14614,6 +14768,29 @@ GAME.CONFIG = {
       paused = false;
     },
     leftGame() { guestSlot = null; },
+    // The run ends for everyone at once: a guest follows the host onto the
+    // score board and back to the menu, still connected, so the party stays
+    // together between runs.
+    // The host is back at the menu, so a guest waits there with them rather
+    // than sitting on a dead score board.
+    hostAtMenu() {
+      if (!GAME.Net.isGuest() || state === "MENU") return;
+      resetWorld();
+      showMenuScores();
+      GAME.Menu.cursorReset();
+      state = "MENU";
+    },
+    hostGameOver(over) {
+      if (!GAME.Net.isGuest()) return;
+      if (over) {
+        state = "GAMEOVER";
+        paused = false;
+        safe("highscores", showGameOverScores);
+      } else if (state === "GAMEOVER") {
+        resetWorld();
+        state = "PLAYING";
+      }
+    },
     // Guest: draw the world as the host last described it.
     drawSnapshot(pair) {
       if (!pair) return;
@@ -14622,6 +14799,10 @@ GAME.CONFIG = {
       safe("net-ships", () => GAME.Players.puppetShips(a.ships, b.ships, k));
       safe("net-eb", () => GAME.Enemies.puppetBullets(a.eb || [], b.eb, k));
       safe("net-pb", () => GAME.Net.puppetShots(a.pb || [], b.pb, k));
+      safe("net-rocks", () => GAME.Hazards.puppetRocks(a.rocks || [], b.rocks, k));
+      safe("net-pickups", () => GAME.Weapons.puppetPickups(a.pickups || [], b.pickups, k));
+      safe("net-orbs", () => GAME.Shop.puppetOrbs(a.orbs || []));
+      safe("net-lines", () => GAME.Grapple.puppetLines(a.lines || []));
     },
   });
 
@@ -14630,6 +14811,7 @@ GAME.CONFIG = {
   const healHintEl = document.getElementById("heal-hint");
   const hostPausedEl = document.getElementById("host-paused");
   const guestLiveEl = document.getElementById("guest-live");
+  const hostForgeEl = document.getElementById("host-forge");
   let healHintT = 0;
   GAME.showHealHint = (mateId) => {
     healHintEl.textContent = (GAME.isTouch ? "TAP HEAL" : "CLICK THE STICK") + " TO HEAL P" + mateId;
@@ -14643,6 +14825,7 @@ GAME.CONFIG = {
     // A guest's pause stops nothing but their own view of the menu — warn
     // them, because the fight is carrying on without them.
     guestLiveEl.hidden = !(GAME.Net.isGuest() && paused && !GAME.Net.hostPaused());
+    hostForgeEl.hidden = !(GAME.Net.isGuest() && GAME.Net.hostShopping() && !paused);
   }
 
   function launchRun(who) {
@@ -14958,7 +15141,11 @@ GAME.CONFIG = {
       safe("menu-cursor", () => GAME.Menu.cursorUpdate(dt));
       // Enter, A on any gamepad, the Return to menu button, or the on-screen
       // button on touch.
-      if (anyContinuePress() || goPressed) {
+      if (GAME.Net.isGuest()) {
+        // The host decides when the board comes down; until then this is a
+        // shared screen, and leaving it early would only desync the two.
+        goPressed = false;
+      } else if (anyContinuePress() || goPressed) {
         goPressed = false;
         GAME.Menu.cursorReset();
         resetWorld();
