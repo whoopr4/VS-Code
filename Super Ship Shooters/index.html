@@ -5365,13 +5365,27 @@ GAME.CONFIG = {
         p.puppet = true;
       }
       const nxt = laterById.get(snap.id) || snap;
-      p.obj.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
-      p.obj.mesh.rotation.z = snap.rz;
-      p.hp = snap.hp; p.lives = snap.lv; p.state = snap.st;
-      // Upgrades and artifacts too: the Forge on this machine reads them.
-      if (snap.ar !== undefined) p.artifacts = snap.ar;
-      if (snap.up) Object.assign(p.upg, snap.up);
-      if (snap.wp) { p.weapons.length = 0; for (const w of snap.wp) p.weapons.push({ type: w.t, ammo: w.a }); }
+      if (snap.id === GAME.Net.myShipId()) {
+        // Your own ship is drawn from the very newest word we have, with no
+        // smoothing delay: everyone else can be a little behind without it
+        // mattering, but your own ship being behind means steering into a
+        // wall that is not where you see it.
+        const fresh = GAME.Net.newestShip(snap.id) || nxt;
+        p.obj.mesh.position.set(fresh.x, fresh.y, 0);
+        p.obj.mesh.rotation.z = fresh.rz;
+      } else {
+        p.obj.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
+        p.obj.mesh.rotation.z = snap.rz;
+      }
+      // Positions are smoothed between two moments, but plain numbers are
+      // not positions: there is nothing to blend and no reason to show them
+      // late. Take them from the newest word we hold, so health, artifacts,
+      // upgrades and ammo are as current as the wire allows.
+      const cur = GAME.Net.newestShip(snap.id) || nxt;
+      p.hp = cur.hp; p.lives = cur.lv; p.state = cur.st;
+      if (cur.ar !== undefined) p.artifacts = cur.ar;
+      if (cur.up) Object.assign(p.upg, cur.up);
+      if (cur.wp) { p.weapons.length = 0; for (const w of cur.wp) p.weapons.push({ type: w.t, ammo: w.a }); }
       refreshChip(p);
     }
   }
@@ -12212,6 +12226,9 @@ GAME.CONFIG = {
     if (GAME.Net.isGuest()) {
       if (p.id !== GAME.Net.myShipId()) return;
       s.cursor = idx;
+      if (ROWS[idx] && ROWS[idx].pick && pickIdx !== undefined) s.pick = pickIdx;
+      if (ROWS[idx] && ROWS[idx].ready) s.ready = !s.ready;
+      render(s);
       GAME.Net.sendBuy(idx, pickIdx);
       return;
     }
@@ -12454,6 +12471,24 @@ GAME.CONFIG = {
       return;
     }
     if (!forge || forge.closing) return;
+    // On a guest the panels are drawn from numbers that arrive over the wire,
+    // and nothing on this machine ever calls render for them: buying happens
+    // on the host. So watch the numbers and redraw a panel when they move.
+    // Without this the Forge opens and then sits there, unchanging, however
+    // much you press — which is what it did.
+    if (GAME.Net.isGuest()) {
+      for (const s of forge.sessions.values()) {
+        // The ships on a guest are rebuilt from the wire and can be replaced
+        // wholesale. A panel holding the old object shows the numbers that
+        // object had when the Forge opened, for ever: find this seat's ship
+        // again each time.
+        const live = GAME.Players.list().find((q) => q.id === s.player.id);
+        if (live && live !== s.player) s.player = live;
+        const p = s.player;
+        const mark = p.artifacts + "|" + JSON.stringify(p.upg) + "|" + s.cursor + "|" + s.pick + "|" + (s.ready ? 1 : 0);
+        if (mark !== s.netMark) { s.netMark = mark; render(s); }
+      }
+    }
     for (const s of forge.sessions.values()) {
       const src = s.player.source;
       if (GAME.isBot(src)) continue;
@@ -13545,7 +13580,16 @@ GAME.CONFIG = {
     if (launching) {
       launching += dt;
       if (launching > LAUNCH_TIME - 0.3) { flashEl.style.transition = "opacity 0.25s ease"; flashEl.style.opacity = 1; }
-      if (launching > LAUNCH_TIME && onLaunched) { const cb = onLaunched; onLaunched = null; cb(); }
+      if (launching > LAUNCH_TIME && onLaunched) {
+        const cb = onLaunched; onLaunched = null;
+        // The launch is over: say so. This used to keep counting up and was
+        // only ever cleared by rebuilding the title screen, so coming back to
+        // the menu any other way left the game thinking it was still taking
+        // off — and the Start button, which stands down during a launch, did
+        // nothing at all.
+        launching = 0;
+        cb();
+      }
     }
     camera.updateProjectionMatrix();
   }
@@ -13963,11 +14007,13 @@ GAME.CONFIG = {
   const PROTOCOL = 1;                       // bump on any change to the messages
   const PREFIX = "superships-v1-";
   const CODE_CHARS = "ACDEFGHJKMNPQRTUVWXY349";   // no look-alikes
-  const SNAPSHOT_HZ = 20;
+  const SNAPSHOT_HZ = 30;
   const INPUT_HZ = 30;
   // Enough to smooth over uneven arrivals, no more: everything a guest sees
   // is already this far behind the host, where the hits are decided.
-  const INTERP_DELAY = 0.07;
+  // A little over one snapshot apart, so there is always a pair to blend
+  // between even when one arrives late.
+  const INTERP_DELAY = 0.05;
 
   let mode = "off";                         // off | hosting | joined
   let link = null;                          // the transport
@@ -13977,11 +14023,12 @@ GAME.CONFIG = {
   let snapAcc = 0, inputAcc = 0;
   let buffer = [];                          // guest: snapshots waiting to be drawn
   let clockOffset = 0;                      // guest: their clock minus ours
+  let renderAt = 0;                         // guest: the moment we are drawing
   let lastError = "";
   let hostIsPaused = false;
   let waiting = false;
   let hostInShop = false, hostGameOver = false, hostBoard = null;
-  let myShip = 0, hostParty = 1;
+  let myShip = 0, hostParty = 1, mySlot = "";
 
   const now = () => performance.now() / 1000;
   const r2 = (v) => Math.round(v * 100) / 100;      // same precision, no strings
@@ -14069,7 +14116,7 @@ GAME.CONFIG = {
   // --- what goes over the wire -------------------------------------------
   function shipState(p) {
     const m = p.obj.mesh.position;
-    return { id: p.id, x: r3(m.x), y: r3(m.y), hp: p.hp, st: p.state,
+    return { id: p.id, sr: p.source, x: r3(m.x), y: r3(m.y), hp: p.hp, st: p.state,
              c: p.color, rz: r2(p.obj.mesh.rotation.z), lv: p.lives,
              ar: p.artifacts || 0, up: p.upg, wp: (p.weapons || []).map((w) => ({ t: w.type, a: w.ammo })) };
   }
@@ -14149,14 +14196,14 @@ GAME.CONFIG = {
       waiting = false;                     // someone's here: let the world go
       const slot = GAME.Net.addRemotePlayer(from);
       const mine = GAME.Players.list().find((q) => q.source === slot);
-      peers.set(from, { slot, shipId: mine ? mine.id : 0, lastSeen: now() });
+      peers.set(from, { slot, lastSeen: now() });
       link.send({ t: "welcome", slot, shipId: mine ? mine.id : 0, protocol: PROTOCOL, at: now() });
       status = peers.size + " joined";
       return;
     }
     if (body.t === "buy") {
       const peer = peers.get(from);
-      if (peer) GAME.Shop.remoteBuy(peer.shipId, body.i, body.p);
+      if (peer) GAME.Shop.remoteBuy(shipIdOf(peer.slot), body.i, body.p);
       return;
     }
     if (body.t === "input") {
@@ -14173,6 +14220,7 @@ GAME.CONFIG = {
     if (body.t === "welcome") {
       myShip = body.shipId || 0;
       clockOffset = body.at - now();
+      mySlot = body.slot || "";
       status = "connected";
       GAME.Net.becomeGuest(body.slot);
       return;
@@ -14190,6 +14238,11 @@ GAME.CONFIG = {
       return;
     }
     if (body.t === "snap") {
+      // Snapshots mean the host is playing. Coming back from the menu this is
+      // the only sign of it: the game-over flag was already clear, so nothing
+      // else here would have moved us into the run and we would have sat at
+      // the menu watching our friend play.
+      GAME.Net.hostPlaying();
       hostIsPaused = !!body.paused;
       if (!!body.shop !== hostInShop) {
         hostInShop = !!body.shop;
@@ -14210,20 +14263,50 @@ GAME.CONFIG = {
   // is deliberately a little in the past so there is always something to
   // blend between.
   //
-  // The moment is measured from the NEWEST snapshot we hold, not from a
-  // guess at the host's clock. The old way compared two machines' clocks
-  // using an offset taken at the handshake, which ignored how long that
-  // message took to arrive — so the picture could sit a quarter second
-  // further behind than intended, and things hit you before you saw them.
+  // The moment runs on a clock of our own that ticks every frame, so the
+  // picture moves as often as the screen draws. It is steered by the
+  // snapshots rather than set by them: each frame it eases towards where the
+  // newest snapshot says it should be.
+  //
+  // Setting it straight from the newest snapshot, as it briefly did, holds
+  // the whole picture still between arrivals and jumps it on each one —
+  // twenty updates a second however fast the screen draws, which looks like
+  // a terrible frame rate even though the game is running fine.
+  // Which ship belongs to a given seat, as things stand now.
+  function shipIdOf(slot) {
+    const p = GAME.Players.list().find((q) => q.source === slot);
+    return p ? p.id : 0;
+  }
+
   function framePair() {
     if (!buffer.length) return null;
-    const want = buffer[buffer.length - 1].at - INTERP_DELAY;
-    let a = buffer[0], b = buffer[buffer.length - 1];
+    const want = renderAt;
+    // Default to the two newest, not the two ends of the buffer: when our
+    // clock has run just past the newest snapshot the search below finds
+    // nothing, and falling back to the oldest meant everything that is not
+    // interpolated — health, artifacts, upgrades — came from a world several
+    // snapshots stale.
+    let a = buffer[Math.max(0, buffer.length - 2)], b = buffer[buffer.length - 1];
     for (let i = 0; i < buffer.length - 1; i++) {
       if (buffer[i].at <= want && buffer[i + 1].at >= want) { a = buffer[i]; b = buffer[i + 1]; break; }
     }
     const span = Math.max(0.0001, b.at - a.at);
     return { a, b, k: Math.max(0, Math.min(1, (want - a.at) / span)) };
+  }
+
+  // Advance our render clock and nudge it towards the stream. A small
+  // difference is eased away over about a third of a second, which is slow
+  // enough not to be seen as a speed change; a large one (a stall, a tab
+  // coming back) is taken at once, because easing a second of error would
+  // take an age.
+  function advanceRenderClock(dt) {
+    if (!buffer.length) return;
+    const target = buffer[buffer.length - 1].at - INTERP_DELAY;
+    if (!renderAt) { renderAt = target; return; }
+    renderAt += dt;
+    const err = target - renderAt;
+    if (Math.abs(err) > 0.3) renderAt = target;
+    else renderAt += err * Math.min(1, dt * 3);
   }
 
   function update(dt) {
@@ -14246,6 +14329,7 @@ GAME.CONFIG = {
         inputAcc = 0;
         if (link) link.send({ t: "input", in: GAME.Input.sampleLocal() });
       }
+      advanceRenderClock(dt);
       GAME.Net.drawSnapshot(framePair());
     }
   }
@@ -14254,6 +14338,7 @@ GAME.CONFIG = {
     if (link) link.close();
     waiting = false;
     link = null; mode = "off"; peers = new Map(); buffer = []; code = ""; status = "";
+    renderAt = 0;
     GAME.Net.leftGame();
   }
 
@@ -14293,18 +14378,36 @@ GAME.CONFIG = {
     peerCount: () => peers.size,
     // Pilots in the party who are not sitting at this machine: the people
     // connected to us as host, or the host themselves if we joined.
+    remoteSeats: () => (mode === "hosting" ? [...peers.values()].map((q) => q.slot) : []),
     partySize: () => (mode === "hosting" ? peers.size : mode === "joined" ? Math.max(1, hostParty) : 0),
     puppetShots: puppetPlayerShots,
     bufferSize: () => buffer.length,
     lastSnapshot: () => (buffer.length ? buffer[buffer.length - 1] : null),
     isGuest: () => mode === "joined",
+    mySeat: () => mySlot,
+    newestShip(id) {
+      const newest = buffer[buffer.length - 1];
+      return newest && newest.ships ? newest.ships.find((q) => q.id === id) : null;
+    },
     // Hosting with the door open and nobody through it yet.
     waitingForParty: () => mode === "hosting" && waiting && peers.size === 0,
     startAnyway() { waiting = false; },
     hostPaused: () => hostIsPaused,
     hostShopping: () => hostInShop,
     board: () => hostBoard,
-    myShipId: () => myShip,
+    // Our own ship, found by seat in the newest snapshot. The id from the
+    // welcome message is only a starting guess: the host hands out fresh ids
+    // every run, so after returning to the menu and starting again the old id
+    // belongs to nobody, and we would lose our ship, our Forge panel and our
+    // steering along with it.
+    myShipId() {
+      const newest = buffer[buffer.length - 1];
+      if (newest && newest.ships && mySlot) {
+        const mine = newest.ships.find((q) => q.sr === mySlot);
+        if (mine) { myShip = mine.id; return mine.id; }
+      }
+      return myShip;
+    },
     sendBuy(i, p) { if (link) link.send({ t: "buy", i, p }); },
     isHost: () => mode === "hosting",
     protocol: PROTOCOL,
@@ -14871,6 +14974,14 @@ GAME.CONFIG = {
       GAME.Menu.cursorReset();
       state = "MENU";
     },
+    hostPlaying() {
+      if (!GAME.Net.isGuest()) return;
+      if (state === "MENU" || state === "GAMEOVER") {
+        resetWorld();
+        state = "PLAYING";
+        paused = false;
+      }
+    },
     hostGameOver(over) {
       if (!GAME.Net.isGuest()) return;
       if (over) {
@@ -14934,6 +15045,13 @@ GAME.CONFIG = {
       GAME.Lives.reset();
       const continuing = GAME.Progress.startRun();
       for (const src of who) GAME.Players.join(src);
+      // Everyone still connected gets a ship in the new run. Without this the
+      // party survived the trip back to the menu — they were listed, they
+      // could see the lobby — but starting again left them with no ship to
+      // fly, watching from the outside.
+      for (const seat of GAME.Net.remoteSeats()) {
+        if (!GAME.Players.list().some((q) => q.source === seat)) GAME.Players.join(seat);
+      }
       GAME.Bots.spawnWanted();
       if (continuing) GAME.Progress.applySave();
       runPlayers = who.length; runBots = GAME.Bots.count();
