@@ -170,6 +170,10 @@
     letter-spacing: 0.08em; color: var(--text-dim); }
   .host-paused { bottom: auto; top: 42%; font-size: 17px; letter-spacing: 0.2em;
     animation: prompt-pulse 1.8s ease-in-out infinite; }
+  /* Sits above a guest's own pause menu: their game has not stopped. */
+  .guest-live { bottom: auto; top: 10%; z-index: 60; font-size: 15px;
+    border-color: rgba(255,120,120,0.65); background: rgba(40,6,10,0.88);
+    animation: prompt-pulse 1.4s ease-in-out infinite; }
   .net-panel { width: min(520px, 92vw); margin-top: 4px; padding: 10px 14px 12px;
     background: rgba(6,10,24,0.72); border: 1px solid var(--panel-border); border-radius: 10px;
     backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
@@ -180,6 +184,9 @@
   .net-row input { width: 92px; text-align: center; font-family: inherit; font-size: 18px;
     letter-spacing: 0.22em; text-transform: uppercase; color: #fff; background: rgba(0,0,0,0.45);
     border: 1px solid var(--panel-border); border-radius: 8px; padding: 6px 4px; }
+  /* Out of lives and asking for one. */
+  .pcard.asking { animation: pcard-find 0.7s ease-in-out infinite; }
+  .pcard.asking .pc-lives::after { content: " NEEDS A LIFE"; font-size: 9px; letter-spacing: 0.1em; color: #ffd166; }
   .pcard.finding {
     animation: pcard-find 0.4s ease-in-out 4;
   }
@@ -942,6 +949,7 @@
   </div>
   <div id="heal-hint" class="screen-hint" hidden></div>
   <div id="host-paused" class="screen-hint host-paused" hidden>HOST PAUSED<small>your own pause button still works</small></div>
+  <div id="guest-live" class="screen-hint guest-live" hidden>THE GAME IS STILL RUNNING<small>only the host can pause it — you are still in the fight</small></div>
   <button id="touch-btn-join">TAP TO START</button>
 </div>
 
@@ -5287,6 +5295,8 @@ GAME.CONFIG = {
       for (let i = 0; i < CONFIG.maxHealth; i++) { const pip = document.createElement("i"); pip.className = "pip"; hp.appendChild(pip); }
       playerBarEl().appendChild(chip);
     }
+    chip.classList.toggle("asking", !!player.asking);
+    chip.style.setProperty("--find", "#" + player.color.toString(16).padStart(6, "0"));
     const colorCss = "#" + player.color.toString(16).padStart(6, "0");
     chip.style.setProperty("--pc", colorCss);
     chip.querySelector(".pc-id").innerHTML = "P" + player.id + (GAME.isBot(player.source) ? "<small>BOT</small>" : "");
@@ -5464,24 +5474,6 @@ GAME.CONFIG = {
     player.obj.glowSprite.material.color.setHex(0xffffff);
     resetShipTint(player);
     player.lives -= 1;
-    // Nobody drops out of the run while a squadmate is carrying spares: the
-    // first to run dry takes a life from whoever has the most, as long as it
-    // doesn't strand them on their last one.
-    if (player.lives <= 0) {
-      let donor = null;
-      for (const mate of players) {
-        if (mate === player || mate.state === "OUT" || mate.lives < 2) continue;
-        if (!donor || mate.lives > donor.lives) donor = mate;
-      }
-      if (donor) {
-        donor.lives -= 1;
-        player.lives = 1;
-        refreshChip(donor);
-        GAME.Effects.floatText(donor.obj.mesh.position.clone(), "-1 LIFE", "#ffd166");
-        GAME.banner("LIFE SHARED", "P" + donor.id + " gave P" + player.id + " a life", "clear");
-        GAME.Audio.extraLife();
-      }
-    }
     player.dodgeTimer = 0;
     endDodgeLoop(player);
     player.spin = 0; player.spinHold = 0;
@@ -5528,6 +5520,38 @@ GAME.CONFIG = {
   // shoot and ram, so protection never runs out with an enemy already lined
   // up on you. A returning player (a connection that dropped and came back)
   // gets exactly the same window.
+  // --- Asking for a life ----------------------------------------------------
+  //
+  // Out of lives, you can put your hand up: your card starts flashing and
+  // anyone carrying a spare can hand one over with the heal button. It is a
+  // choice on both sides — nobody is taxed for being good at staying alive,
+  // and nobody is dropped from the run while a friend has one to give.
+  function requestLife(player) {
+    if (player.lives > 0 || player.asking) return;
+    player.asking = true;
+    refreshChip(player);
+    GAME.banner("P" + player.id + " NEEDS A LIFE", "a squadmate can send one with the heal button", "warn");
+  }
+  function canGiveLife(player) {
+    if (player.lives < 2 || player.state === "OUT") return false;
+    return players.some((q) => q.asking && q !== player);
+  }
+  function giveLife(player) {
+    if (!canGiveLife(player)) return false;
+    let want = null;
+    for (const q of players) if (q.asking && q !== player && (!want || q.id < want.id)) want = q;
+    if (!want) return false;
+    player.lives -= 1;
+    want.lives = 1;
+    want.asking = false;
+    want.state = "WAITING_RESPAWN";
+    refreshChip(player); refreshChip(want);
+    GAME.Effects.floatText(player.obj.mesh.position.clone(), "-1 LIFE", "#ffd166");
+    GAME.banner("LIFE SHARED", "P" + player.id + " sent P" + want.id + " a life", "clear");
+    GAME.Audio.extraLife();
+    return true;
+  }
+
   function isArmed(player) {
     if (player.state === "ALIVE") return true;
     return player.state === "RESPAWNING" && player.respawnTimer <= CONFIG.respawnBlinkDuration * 0.5;
@@ -5675,7 +5699,16 @@ GAME.CONFIG = {
   }
 
   function updatePlayer(player, dt, bounds) {
-    if (player.state === "OUT") return;
+    if (player.state === "OUT") {
+      // Out of lives: any press is a request for one.
+      const asking = GAME.Input.isFireHeld(player.source, true) || GAME.Input.isJoinPressedEdge(player.source)
+        || GAME.Input.isSpecialPressedEdge(player.source) || GAME.Input.isReelPressedEdge(player.source);
+      if (asking) requestLife(player);
+      return;
+    }
+
+    // The heal button with no hook out is how you answer that request.
+    if (!player.hook && GAME.Input.isReelPressedEdge(player.source) && canGiveLife(player)) giveLife(player);
 
     if (player.state === "WAITING_RESPAWN") {
       const pressed = GAME.Input.isFireHeld(player.source, true) || GAME.Input.isJoinPressedEdge(player.source)
@@ -5939,6 +5972,7 @@ GAME.CONFIG = {
 
   GAME.Players = {
     puppetShips,
+    requestLife, canGiveLife, giveLife,
     updateAll, allOut, resetAll, takeDamage, crash, kill, join, refreshChip, healTick, isInvulnerable, isArmed, tryFrontShield, removePlayer,
     list: () => players,
   };
@@ -9606,9 +9640,10 @@ GAME.CONFIG = {
     // --- healing a teammate: stays linked until it's dismissed ------------
     if (player.hook && player.hook.state === "HEALING") {
       const hook = player.hook;
-      const dismissed = GAME.Input.isReelPressedEdge(player.source)
+      if (hook.armed > 0) hook.armed -= dt;
+      const dismissed = hook.armed <= 0 && (GAME.Input.isReelPressedEdge(player.source)
         || GAME.Input.isGrapplePressedEdge(player.source)
-        || (autoGrab && !held);
+        || (autoGrab && !held));
       const patient = hook.target.ref;
       if (dismissed || !targetStillValid(hook.target)
           || patient.obj.mesh.position.distanceTo(shipPos) > reach * 1.4) {
@@ -9691,27 +9726,39 @@ GAME.CONFIG = {
     const tipPos = new THREE.Vector3(shipPos.x + hook.off.x, shipPos.y + hook.off.y, 0);
 
     if (hook.state === "OUT") {
-      const candidate = findTarget(player, tipPos, autoGrab);
+      // The hook catches a squadmate the same way it catches anything else —
+      // drag the tip over them and it takes hold. What it does NOT do is
+      // start healing: that is a second, deliberate press, so a tether by
+      // accident costs nothing.
+      const candidate = findTarget(player, tipPos, true);
       if (candidate) {
         hook.target = candidate;
         if (candidate.kind === "pickup") { hook.state = "RETRIEVING"; candidate.ref.beingRetrieved = true; }
-        else if (candidate.kind === "player") hook.state = "HEALING";
+        else if (candidate.kind === "player") hook.state = "LINKED";
         else hook.state = "CARRY";
-      } else {
-        // Linking to a teammate is a deliberate press, so nobody is snagged
-        // by accident — which means it has to be said out loud when the tip
-        // is over someone, or nobody discovers it exists.
-        const mate = findPlayerTarget(player, tipPos);
-        if (mate && !autoGrab && GAME.Input.isReelPressedEdge(player.source)) {
-          hook.target = mate; hook.state = "HEALING";
-        } else if (mate) {
-          GAME.showHealHint(mate.ref.id);
-        }
       }
       if (hook.state === "OUT") {
         hook.line.geometry.setFromPoints([shipPos.clone(), tipPos]);
         hook.tip.position.copy(tipPos);
         hook.tip.rotation.z = Math.atan2(hook.off.y, hook.off.x);
+      }
+      return;
+    }
+
+    if (hook.state === "LINKED") {
+      if (!targetStillValid(hook.target)) { cancelHook(player); return; }
+      const mate = hook.target.ref;
+      const pos = mate.obj.mesh.position;
+      hook.line.geometry.setFromPoints([shipPos.clone(), pos.clone()]);
+      hook.tip.position.copy(pos);
+      GAME.showHealHint(mate.id);
+      if (GAME.Input.isReelPressedEdge(player.source)) {
+        hook.state = "HEALING";
+        // The world steps several times a frame, so the press that starts a
+        // heal can still be "down" when the heal's own dismiss check runs.
+        // Arm it briefly so one press cannot both start and end the link.
+        hook.armed = 0.25;
+        GAME.Audio.beacon();
       }
       return;
     }
@@ -14582,6 +14629,7 @@ GAME.CONFIG = {
   // and cleared a moment after it stops being true.
   const healHintEl = document.getElementById("heal-hint");
   const hostPausedEl = document.getElementById("host-paused");
+  const guestLiveEl = document.getElementById("guest-live");
   let healHintT = 0;
   GAME.showHealHint = (mateId) => {
     healHintEl.textContent = (GAME.isTouch ? "TAP HEAL" : "CLICK THE STICK") + " TO HEAL P" + mateId;
@@ -14592,6 +14640,9 @@ GAME.CONFIG = {
     // A guest's screen is the host's world, so when the host pauses, it stops
     // dead. Say so, rather than leaving them wondering if it crashed.
     hostPausedEl.hidden = !(GAME.Net.isGuest() && GAME.Net.hostPaused() && !paused);
+    // A guest's pause stops nothing but their own view of the menu — warn
+    // them, because the fight is carrying on without them.
+    guestLiveEl.hidden = !(GAME.Net.isGuest() && paused && !GAME.Net.hostPaused());
   }
 
   function launchRun(who) {
