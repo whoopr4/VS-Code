@@ -2145,9 +2145,20 @@ GAME.CONFIG = {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
   // Sharper image: desktops render at least 1.5x (light supersampling), phones
   // use their native density capped at 2x to keep the frame rate up.
+  //
+  // Both are then held under a pixel budget of roughly a 4K screen's worth.
+  // Without it a 4K display asks for 5760x3240 — 19 million pixels, through
+  // multisampling and bloom — and the frame rate pays for detail finer than
+  // the panel can show. At 4K this lands on 1:1, which is already sharp.
   const coarse = (window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
-  const dpr = window.devicePixelRatio || 1;
-  renderer.setPixelRatio(coarse ? Math.min(dpr, 2) : Math.min(2, Math.max(1.5, dpr)));
+  const PIXEL_BUDGET = 8800000;
+  function pixelRatioFor(w, h) {
+    const dpr = window.devicePixelRatio || 1;
+    const want = coarse ? Math.min(dpr, 2) : Math.min(2, Math.max(1.5, dpr));
+    const fits = Math.sqrt(PIXEL_BUDGET / Math.max(1, w * h));
+    return Math.max(1, Math.min(want, fits));
+  }
+  renderer.setPixelRatio(pixelRatioFor(window.innerWidth, window.innerHeight));
   GAME.maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
   renderer.outputEncoding = THREE.sRGBEncoding;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -2267,6 +2278,7 @@ GAME.CONFIG = {
       document.documentElement.style.setProperty("--game-h", h + "px");
       document.documentElement.style.setProperty("--panel-h", (H - h) + "px");
     }
+    renderer.setPixelRatio(pixelRatioFor(w, h));
     renderer.setSize(w, h);
     camera.aspect = w / h;
 
@@ -2287,8 +2299,14 @@ GAME.CONFIG = {
     camera.updateProjectionMatrix();
     computePlayBounds();
     if (composer) {
+      // EffectComposer keeps its own pixel ratio, and it starts at 1. Left
+      // alone it renders the scene at CSS size and the canvas stretches that
+      // up to device size — which is why everything looked soft, and why a
+      // 4K screen looked worst of all. Keep it in step with the renderer.
+      const ratio = renderer.getPixelRatio();
+      composer.setPixelRatio(ratio);
       composer.setSize(w, h);
-      bloomPass.resolution.set(w / 2, h / 2);
+      bloomPass.resolution.set((w * ratio) / 2, (h * ratio) / 2);
     }
 
     // Landscape touch: keep ships out of the bottom strip where thumbs sit.
@@ -2397,10 +2415,14 @@ GAME.CONFIG = {
       rt = new THREE.WebGLRenderTarget(rtW, rtH, rtOpts);
     }
     composer = new THREE.EffectComposer(renderer, rt);
+    composer.setPixelRatio(renderer.getPixelRatio());
     renderPass = new THREE.RenderPass(scene, camera);
     composer.addPass(renderPass);
-    bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.65, 0.35, 0.86);
+    bloomPass = new THREE.UnrealBloomPass(
+      new THREE.Vector2((size.x * renderer.getPixelRatio()) / 2, (size.y * renderer.getPixelRatio()) / 2),
+      0.65, 0.35, 0.86);
     composer.addPass(bloomPass);
+    composer.setSize(size.x, size.y);
   }
   GAME.bloomEnabled = !!composer;
   GAME.composer = composer;
