@@ -13951,7 +13951,7 @@ GAME.CONFIG = {
   let clockOffset = 0;                      // guest: their clock minus ours
   let lastError = "";
   let hostIsPaused = false;
-  let hostInShop = false, hostGameOver = false;
+  let hostInShop = false, hostGameOver = false, hostBoard = null;
 
   const now = () => performance.now() / 1000;
   function makeCode() {
@@ -14139,6 +14139,7 @@ GAME.CONFIG = {
     if (body.t === "bye") { lastError = body.why || "The host closed the game."; stop(); return; }
     if (body.t === "state") {
       // Between runs: follow the host onto the score board and back again.
+      if (body.board) hostBoard = body.board;
       if (!!body.over !== hostGameOver) {
         hostGameOver = !!body.over;
         GAME.Net.hostGameOver(hostGameOver);
@@ -14179,7 +14180,7 @@ GAME.CONFIG = {
         snapAcc = 0;
         if (!link) return;
         if (GAME.isPlaying()) link.send(snapshot());
-        else link.send({ t: "state", over: GAME.isGameOver() ? 1 : 0 });
+        else link.send({ t: "state", over: GAME.isGameOver() ? 1 : 0, board: GAME.runBoard ? GAME.runBoard() : null });
       }
       // A guest that has gone quiet hands its ship to the bots.
       for (const [id, peer] of peers) {
@@ -14240,6 +14241,7 @@ GAME.CONFIG = {
     isGuest: () => mode === "joined",
     hostPaused: () => hostIsPaused,
     hostShopping: () => hostInShop,
+    board: () => hostBoard,
     isHost: () => mode === "hosting",
     protocol: PROTOCOL,
   });
@@ -14580,9 +14582,9 @@ GAME.CONFIG = {
     ];
   }
   function hex(c) { return "#" + (c === undefined ? 0xffffff : c).toString(16).padStart(6, "0"); }
-  function showRunStats() {
+  function showRunStats(fromHost) {
     const el = document.getElementById("go-stats");
-    const sheets = GAME.Stats.sheets();
+    const sheets = fromHost || GAME.Stats.sheets();
     if (!sheets.length) { el.hidden = true; return; }
     el.hidden = false;
     // One card a pilot, laid out in as many columns as the screen allows, so
@@ -14594,7 +14596,19 @@ GAME.CONFIG = {
       + "</div></div>";
     el.innerHTML = "<h2>THIS RUN</h2><div class=\"st-grid\">" + sheets.map(card).join("") + "</div>";
   }
+  GAME.runBoard = () => ({ score, stage: GAME.Director.info().stage, sheets: GAME.Stats.sheets() });
+
   function showGameOverScores() {
+    if (GAME.Net.isGuest()) {
+      const bd = GAME.Net.board();
+      const sum = document.getElementById("go-summary");
+      if (!bd) { sum.textContent = "Waiting for the host's results…"; return; }
+      showRunStats(bd.sheets);
+      sum.innerHTML = "Score <b>" + (bd.score || 0).toLocaleString() + "</b> · reached stage <b>" + bd.stage + "</b>";
+      document.getElementById("go-scores").innerHTML =
+        '<h2>HIGH SCORES</h2><p class="go-keep">The host keeps the squad\'s score table.</p>';
+      return;
+    }
     const r = recordRun();
     showRunStats();
     const sum = document.getElementById("go-summary");
@@ -14737,7 +14751,8 @@ GAME.CONFIG = {
   setInterval(netRefresh, 500);
 
   let goPressed = false;
-  document.getElementById("go-continue").addEventListener("click", () => { goPressed = true; });
+  const goContinueEl = document.getElementById("go-continue");
+  goContinueEl.addEventListener("click", () => { goPressed = true; });
 
   // --- what the net module reaches into ------------------------------------
   let guestSlot = null;
@@ -15138,13 +15153,23 @@ GAME.CONFIG = {
       }
     } else if (state === "GAMEOVER") {
       GAME.Menu.showGameOver(true);
+      goContinueEl.textContent = GAME.Net.isGuest()
+        ? "Leave the party" : "Return to menu";
       safe("menu-cursor", () => GAME.Menu.cursorUpdate(dt));
       // Enter, A on any gamepad, the Return to menu button, or the on-screen
       // button on touch.
       if (GAME.Net.isGuest()) {
-        // The host decides when the board comes down; until then this is a
-        // shared screen, and leaving it early would only desync the two.
-        goPressed = false;
+        // The host decides when the board comes down, so this button is the
+        // guest's way OUT of the party rather than on to the next run. Doing
+        // nothing waits for the host and keeps everyone together.
+        if (goPressed) {
+          goPressed = false;
+          GAME.Net.stop();
+          resetWorld();
+          showMenuScores();
+          GAME.Menu.cursorReset();
+          state = "MENU";
+        }
       } else if (anyContinuePress() || goPressed) {
         goPressed = false;
         GAME.Menu.cursorReset();
