@@ -158,6 +158,14 @@
     z-index: 10; pointer-events: none;
   }
   @keyframes chip-warn { 50% { border-color: #ff9a9a; } }
+  /* Pressing "find my ship" lights the ship and this card together. */
+  .pcard.finding {
+    animation: pcard-find 0.4s ease-in-out 4;
+  }
+  @keyframes pcard-find {
+    0%, 100% { box-shadow: 0 0 0 0 transparent; filter: none; }
+    50% { box-shadow: 0 0 0 2px var(--find, #5fd0ff), 0 0 22px var(--find, #5fd0ff); filter: brightness(1.5); }
+  }
   .pcard {
     --pc: #5fd0ff; --dodge: 1;
     position: relative;
@@ -815,7 +823,7 @@
 </g>
 <g font-weight="900" font-size="14" text-anchor="middle" fill="#0c111c"><text x="524" y="137">Y</text><text x="497" y="165">X</text><text x="551" y="165">B</text><text x="524" y="193">A</text></g>
 <g font-size="10" font-weight="800" text-anchor="middle" fill="#9fb0d0"><text x="293" y="74">LT</text><text x="507" y="74">RT</text><text x="294" y="98">LB</text><text x="506" y="98">RB</text></g>
-<polyline points="158,36 270,66" fill="none" stroke="#ff5fa0" stroke-width="1.5" opacity="0.75"/><circle cx="270" cy="66" r="3" fill="#ff5fa0"/><text x="8" y="40" text-anchor="start"><tspan class="cb">LT · Special weapon</tspan><tspan class="ca" x="8" dy="15">fire the selected special</tspan></text><polyline points="158,88 250,94" fill="none" stroke="#7dffb0" stroke-width="1.5" opacity="0.75"/><circle cx="250" cy="94" r="3" fill="#7dffb0"/><text x="8" y="92" text-anchor="start"><tspan class="cb">LB · Dodge</tspan><tspan class="ca" x="8" dy="15">hold out, release to throw</tspan></text><polyline points="158,146 262,160" fill="none" stroke="#5fd0ff" stroke-width="1.5" opacity="0.75"/><circle cx="262" cy="160" r="3" fill="#5fd0ff"/><text x="8" y="150" text-anchor="start"><tspan class="cb">Left stick · Move</tspan><tspan class="ca" x="8" dy="15">also picks dodge direction</tspan></text><polyline points="352,36 372,150" fill="none" stroke="#9fb0d0" stroke-width="1.5" opacity="0.75"/><circle cx="372" cy="150" r="3" fill="#9fb0d0"/><text x="352" y="14" text-anchor="end"><tspan class="cb">Back · This screen</tspan><tspan class="ca" x="352" dy="15">(on the title screen)</tspan></text><polyline points="448,36 428,150" fill="none" stroke="#9fb0d0" stroke-width="1.5" opacity="0.75"/><circle cx="428" cy="150" r="3" fill="#9fb0d0"/><text x="448" y="14" text-anchor="start"><tspan class="cb">Start · Pause</tspan><tspan class="ca" x="448" dy="15">resume, graphics, music</tspan></text><polyline points="642,36 530,66" fill="none" stroke="#ff8a5f" stroke-width="1.5" opacity="0.75"/><circle cx="530" cy="66" r="3" fill="#ff8a5f"/><text x="792" y="40" text-anchor="end"><tspan class="cb">RT · Fire</tspan><tspan class="ca" x="792" dy="15">hold to keep shooting</tspan></text><polyline points="642,84 550,94" fill="none" stroke="#7dffb0" stroke-width="1.5" opacity="0.75"/><circle cx="550" cy="94" r="3" fill="#7dffb0"/><text x="792" y="88" text-anchor="end"><tspan class="cb">RB · Grapple</tspan><tspan class="ca" x="792" dy="15">with the hook tip on them</tspan></text><polyline points="642,132 536,126" fill="none" stroke="#e8c62a" stroke-width="1.5" opacity="0.75"/><circle cx="536" cy="126" r="3" fill="#e8c62a"/><text x="792" y="136" text-anchor="end"><tspan class="cb">Y · Find my ship</tspan><tspan class="ca" x="792" dy="15">beacon + your P number</tspan></text><polyline points="642,180 563,164" fill="none" stroke="#e0383a" stroke-width="1.5" opacity="0.75"/><circle cx="563" cy="164" r="3" fill="#e0383a"/><text x="792" y="184" text-anchor="end"><tspan class="cb">R3 · Heal teammate</tspan><tspan class="ca" x="792" dy="15">roll or flip, shakes off bugs</tspan></text><polyline points="642,228 536,194" fill="none" stroke="#3fbf55" stroke-width="1.5" opacity="0.75"/><circle cx="536" cy="194" r="3" fill="#3fbf55"/><text x="792" y="232" text-anchor="end"><tspan class="cb">A · Join / Link ships</tspan><tspan class="ca" x="792" dy="15">press to join, hold to link</tspan></text><polyline points="642,276 497,262 497,176" fill="none" stroke="#2f7bea" stroke-width="1.5" opacity="0.75"/><circle cx="497" cy="176" r="3" fill="#2f7bea"/><text x="792" y="280" text-anchor="end"><tspan class="cb">X · Swap special</tspan><tspan class="ca" x="792" dy="15">switch between your two</tspan></text><polyline points="642,332 478,240" fill="none" stroke="#5fd0ff" stroke-width="1.5" opacity="0.75"/><circle cx="478" cy="240" r="3" fill="#5fd0ff"/><text x="792" y="336" text-anchor="end"><tspan class="cb">Right stick · Aim</tspan><tspan class="ca" x="792" dy="15">moves the hook, gunner, nuke</tspan></text></svg>
+<polyline points="158,36 270,66" fill="none" stroke="#ff5fa0" stroke-width="1.5" opacity="0.75"/><circle cx="270" cy="66" r="3" fill="#ff5fa0"/><text x="8" y="40" text-anchor="start"><tspan class="cb">LT · Special weapon</tspan><tspan class="ca" x="8" dy="15">fire the selected special</tspan></text><polyline points="158,88 250,94" fill="none" stroke="#7dffb0" stroke-width="1.5" opacity="0.75"/><circle cx="250" cy="94" r="3" fill="#7dffb0"/><text x="8" y="92" text-anchor="start"><tspan class="cb">LB · Dodge</tspan><tspan class="ca" x="8" dy="15">hold out, release to throw</tspan></text><polyline points="158,146 262,160" fill="none" stroke="#5fd0ff" stroke-width="1.5" opacity="0.75"/><circle cx="262" cy="160" r="3" fill="#5fd0ff"/><text x="8" y="150" text-anchor="start"><tspan class="cb">Left stick · Move</tspan><tspan class="ca" x="8" dy="15">also picks dodge direction</tspan></text><polyline points="352,36 372,150" fill="none" stroke="#9fb0d0" stroke-width="1.5" opacity="0.75"/><circle cx="372" cy="150" r="3" fill="#9fb0d0"/><text x="352" y="14" text-anchor="end"><tspan class="cb">Back · This screen</tspan><tspan class="ca" x="352" dy="15">(on the title screen)</tspan></text><polyline points="448,36 428,150" fill="none" stroke="#9fb0d0" stroke-width="1.5" opacity="0.75"/><circle cx="428" cy="150" r="3" fill="#9fb0d0"/><text x="448" y="14" text-anchor="start"><tspan class="cb">Start · Pause</tspan><tspan class="ca" x="448" dy="15">resume, graphics, music</tspan></text><polyline points="642,36 530,66" fill="none" stroke="#ff8a5f" stroke-width="1.5" opacity="0.75"/><circle cx="530" cy="66" r="3" fill="#ff8a5f"/><text x="792" y="40" text-anchor="end"><tspan class="cb">RT · Fire</tspan><tspan class="ca" x="792" dy="15">hold to keep shooting</tspan></text><polyline points="642,84 550,94" fill="none" stroke="#7dffb0" stroke-width="1.5" opacity="0.75"/><circle cx="550" cy="94" r="3" fill="#7dffb0"/><text x="792" y="88" text-anchor="end"><tspan class="cb">RB · Grapple</tspan><tspan class="ca" x="792" dy="15">with the hook tip on them</tspan></text><polyline points="642,132 536,126" fill="none" stroke="#e8c62a" stroke-width="1.5" opacity="0.75"/><circle cx="536" cy="126" r="3" fill="#e8c62a"/><text x="792" y="136" text-anchor="end"><tspan class="cb">Y · Swap special</tspan><tspan class="ca" x="792" dy="15">beacon + your P number</tspan></text><polyline points="642,180 563,164" fill="none" stroke="#e0383a" stroke-width="1.5" opacity="0.75"/><circle cx="563" cy="164" r="3" fill="#e0383a"/><text x="792" y="184" text-anchor="end"><tspan class="cb">R3 · Heal teammate</tspan><tspan class="ca" x="792" dy="15">roll or flip, shakes off bugs</tspan></text><polyline points="642,228 536,194" fill="none" stroke="#3fbf55" stroke-width="1.5" opacity="0.75"/><circle cx="536" cy="194" r="3" fill="#3fbf55"/><text x="792" y="232" text-anchor="end"><tspan class="cb">A · Join / Link ships</tspan><tspan class="ca" x="792" dy="15">press to join, hold to link</tspan></text><polyline points="642,276 497,262 497,176" fill="none" stroke="#2f7bea" stroke-width="1.5" opacity="0.75"/><circle cx="497" cy="176" r="3" fill="#2f7bea"/><text x="792" y="280" text-anchor="end"><tspan class="cb">X · Find my ship</tspan><tspan class="ca" x="792" dy="15">switch between your two</tspan></text><polyline points="642,332 478,240" fill="none" stroke="#5fd0ff" stroke-width="1.5" opacity="0.75"/><circle cx="478" cy="240" r="3" fill="#5fd0ff"/><text x="792" y="336" text-anchor="end"><tspan class="cb">Right stick · Aim</tspan><tspan class="ca" x="792" dy="15">moves the hook, gunner, nuke</tspan></text></svg>
       </section>
       <section class="ctl-keys">
         <h3>Keyboard</h3>
@@ -2116,7 +2124,16 @@ GAME.CONFIG = {
   shotgunPellets: [8, 10, 12],
   shotgunSpread: [0.28, 0.34, 0.4],    // total fan angle (radians) — tight so close shots land together
   shotgunRange: [0.85, 0.95, 1.1],     // bullet life in seconds (~half the screen)
-  shotgunKnockback: 2.6,               // knockback speed per pellet on regular enemies (5 pellets ≈ 2 ship-lengths)
+  shotgunKnockback: 3.2,               // knockback speed per pellet on regular enemies
+  // Pellets lose their bite with distance: point blank is lethal, the far
+  // edge of the spread is a nuisance. Knockback outlasts the damage, so the
+  // band just past the killing range is where ships get shoved rather than
+  // destroyed — which is where the shove is worth seeing.
+  shotgunDamageNear: 1.0,
+  shotgunDamageFar: 0.2,
+  shotgunDamageCurve: 1.5,             // >1 keeps full damage close in, then drops away
+  shotgunKnockFull: 0.55,              // full shove within this much of a pellet's flight
+  shotgunKnockGone: 0.95,              // nothing left by here
   minigunCooldown: [0.15, 0.135, 0.12],
   minigunInaccuracy: 0.13,
   minigunHeatTime: [3.0, 4.0, 5.0],    // seconds of continuous fire before overheating
@@ -3346,7 +3363,8 @@ GAME.CONFIG = {
 
     scene.add(mesh);
     bullets.push({ id: GAME.eid(), mesh, kind: kind || "bolt", speedMul: (opts && opts.speedMul) || 1,
-      life: life || GAME.CONFIG.bulletLife, prev: { x, y }, dir: { x: dx, y: dy },
+      life: life || GAME.CONFIG.bulletLife, life0: life || GAME.CONFIG.bulletLife,
+      prev: { x, y }, dir: { x: dx, y: dy },
       owner: (opts && opts.owner) || null });
   }
 
@@ -4459,16 +4477,14 @@ GAME.CONFIG = {
     return held && !was;
   }
 
-  // Swap the two special-weapon slots. Keyboard: Q. Gamepad: X (button 2,
-  // standard mapping) — this wasn't assigned in the original control list,
-  // so it's my pick; easy to move if you'd rather use a different button.
+  // Swap the two special-weapon slots. Keyboard: Q. Gamepad: Y (button 3).
   function isSwapHeldRaw(source) {
     if (source === "keyboard") return !!keys["KeyQ"];
     if (GAME.isBot(source)) return !!BS(source).swap;
     if (source === "touch") return !!GAME.TouchState.swap;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     const pad = pads && pads[source];
-    return !!(pad && pad.buttons[2] && pad.buttons[2].pressed);
+    return !!(pad && pad.buttons[3] && pad.buttons[3].pressed);
   }
   const prevSwapState = Object.create(null);
   function isSwapPressedEdge(source) {
@@ -4542,7 +4558,7 @@ GAME.CONFIG = {
   }
 
   // Dodge roll: left bumper (button 4), Shift on keyboard, DODGE on touch.
-  // Find-my-ship beacon: Y on gamepad (button 3), Y key on keyboard.
+  // Find-my-ship beacon: X on gamepad (button 2), Y key on keyboard.
   function makeEdge(rawFn) {
     const prev = Object.create(null);
     return (source) => { const held = rawFn(source); const was = !!prev[source]; prev[source] = held; return held && !was; };
@@ -4563,7 +4579,7 @@ GAME.CONFIG = {
     if (source === "keyboard") return !!keys["KeyY"];
     if (GAME.isBot(source)) return false;
     if (source === "touch") return false;
-    return padButton(source, 3);
+    return padButton(source, 2);
   });
 
   // ---- one phone, one player ----------------------------------------------
@@ -5576,9 +5592,19 @@ GAME.CONFIG = {
     const mesh = player.obj.mesh;
     let speed = player.velocity.length();
 
-    // Y / Y-key: flash a beacon so you can find your ship in the chaos.
+    // X / Y-key: flash a beacon so you can find your ship in the chaos, and
+    // light up that pilot's card along the bottom at the same time — the
+    // point is to join the ship to its gear, so both ends have to flash.
     if (GAME.Input.isFindPressedEdge(player.source)) {
       GAME.Effects.beacon(() => player.obj.mesh.position, player.color, "P" + player.id);
+      const chip = document.getElementById("chip-" + player.id);
+      if (chip) {
+        chip.style.setProperty("--find", "#" + player.color.toString(16).padStart(6, "0"));
+        chip.classList.remove("finding");
+        void chip.offsetWidth;                 // restart the animation on a repeat press
+        chip.classList.add("finding");
+        setTimeout(() => chip.classList.remove("finding"), 1600);
+      }
       GAME.Audio.beacon();
     }
 
@@ -8400,7 +8426,12 @@ GAME.CONFIG = {
     enemy.age += dt;
 
     // Shotgun knockback: slide back and tumble, easing off quickly.
+    //
+    // The lane has to move with it. A sine flier works out its height from
+    // baseY every frame, so a ship shoved upward used to snap back the
+    // instant the shove wore off — it looked like the push was undone.
     if (enemy.knockVx || enemy.knockVy) {
+      enemy.baseY = (enemy.baseY === undefined ? mesh.position.y : enemy.baseY) + (enemy.knockVy || 0) * dt;
       mesh.position.x += (enemy.knockVx || 0) * dt;
       mesh.position.y += (enemy.knockVy || 0) * dt;
       mesh.rotation.x += (enemy.knockVx || 0) * 1.5 * dt;
@@ -8558,17 +8589,28 @@ GAME.CONFIG = {
         const bp = bullet.mesh.position;
         const hitC = segmentHit(enemy, bullet.prev.x, bullet.prev.y, bp.x, bp.y);
         if (hitC) {
-          const applied = hurt(enemy, bullet.kind === "needle" ? CONFIG.minigunNeedleDamage : 1, hitC.tag);
+          // How much of its flight a pellet has already used up: 0 at the
+          // muzzle, 1 as it winks out.
+          const spent = bullet.life0 ? Math.max(0, Math.min(1, 1 - bullet.life / bullet.life0)) : 0;
+          let dmg = 1;
+          if (bullet.kind === "needle") dmg = CONFIG.minigunNeedleDamage;
+          else if (bullet.kind === "pellet") {
+            const fade = Math.pow(spent, CONFIG.shotgunDamageCurve);
+            dmg = CONFIG.shotgunDamageNear + (CONFIG.shotgunDamageFar - CONFIG.shotgunDamageNear) * fade;
+          }
+          const applied = hurt(enemy, dmg, hitC.tag);
           GAME.Stats.hit(bullet.owner, applied);
           if (bullet.owner && applied > 0) enemy.lastHitBy = bullet.owner;
           if (enemy.onHit) enemy.onHit(enemy, hitC.tag);
           // Shotgun pellets blast regular ships backward (bosses/elites barely budge).
           if (bullet.kind === "pellet" && applied > 0) {
+            const push = 1 - Math.max(0, Math.min(1,
+              (spent - CONFIG.shotgunKnockFull) / Math.max(0.001, CONFIG.shotgunKnockGone - CONFIG.shotgunKnockFull)));
             if (enemy.sizeCategory === "boss" || enemy.customUpdate || enemy.parent) {
               enemy.obj.mesh.position.x += bullet.dir.x * 0.02; // bosses/turrets barely budge
-            } else {
-              enemy.knockVx = (enemy.knockVx || 0) + bullet.dir.x * CONFIG.shotgunKnockback;
-              enemy.knockVy = (enemy.knockVy || 0) + bullet.dir.y * CONFIG.shotgunKnockback * 0.5;
+            } else if (push > 0) {
+              enemy.knockVx = (enemy.knockVx || 0) + bullet.dir.x * CONFIG.shotgunKnockback * push;
+              enemy.knockVy = (enemy.knockVy || 0) + bullet.dir.y * CONFIG.shotgunKnockback * 0.5 * push;
             }
           }
           GAME.Effects.spark(bp.clone(), applied > 0 ? 0xffe9a8 : 0x8fe6ff);
@@ -9239,9 +9281,12 @@ GAME.CONFIG = {
       if (d < bestDist) { bestDist = d; best = { kind: "player", ref: p }; }
     }
     for (const e of GAME.Enemies.list()) {
-      // Bosses are far too heavy to grab, and a boss's turrets are bolted to
-      // it — being able to pull one off and throw it was free damage.
-      if (e.health <= 0 || e.sizeCategory === "boss" || e.kind === "turret" || e.parent) continue;
+      // Bosses are far too heavy to grab, and a boss's turrets and pods are
+      // bolted to it — pulling one off and throwing it was free damage.
+      // Swarm bees are fair game: they're loose, and anyone with the presence
+      // of mind to grab one while being swarmed has earned it.
+      if (e.health <= 0 || e.sizeCategory === "boss") continue;
+      if (e.kind === "turret" || (e.parent && e.kind !== "bee")) continue;
       const d = tipPos.distanceTo(e.obj.mesh.position);
       if (d < bestDist) { bestDist = d; best = { kind: "enemy", ref: e }; }
     }
