@@ -4491,6 +4491,23 @@ GAME.CONFIG = {
   const R = (source) => remoteInput.get(source);
   function setRemote(source, inp) { remoteInput.set(source, inp || {}); }
   function clearRemote(source) { remoteInput.delete(source); }
+  // Everything this machine can be driven with, rolled into one. A guest
+  // sends this: it has no idea whether the person at the other end is on a
+  // keyboard, a phone's thumbsticks or a pad, and it shouldn't need to.
+  function sampleLocal() {
+    const sources = ["keyboard"];
+    if (GAME.isTouch) sources.push("touch");
+    for (const i of connectedGamepadIndices()) sources.push(i);
+    const out = { mx: 0, my: 0, ax: 0, ay: 0, f: 0, sp: 0, g: 0, r: 0, d: 0, c: 0, w: 0, y: 0 };
+    for (const src of sources) {
+      const one = sampleInput(src);
+      if (Math.hypot(one.mx, one.my) > Math.hypot(out.mx, out.my)) { out.mx = one.mx; out.my = one.my; }
+      if (Math.hypot(one.ax, one.ay) > Math.hypot(out.ax, out.ay)) { out.ax = one.ax; out.ay = one.ay; }
+      for (const k of ["f", "sp", "g", "r", "d", "c", "w", "y"]) if (one[k]) out[k] = 1;
+    }
+    return out;
+  }
+
   function sampleInput(source) {
     const mv = getMovement(source), aim = getAim(source);
     return {
@@ -4703,7 +4720,7 @@ GAME.CONFIG = {
     isJoinPressedEdge, connectedGamepadIndices, isKeyPressedEdge,
     getAim: bothVector(getAim), isSpecialPressedEdge: bothBool(isSpecialPressedEdge),
     isSpecialHeld: bothBool(isSpecialHeldRaw),
-    setRemote, clearRemote, sample: sampleInput, isRemote: (src) => remoteInput.has(src),
+    setRemote, clearRemote, sample: sampleInput, sampleLocal, isRemote: (src) => remoteInput.has(src),
     isSwapPressedEdge: bothBool(isSwapPressedEdge), isConnectPressedEdge: bothBool(isConnectPressedEdge),
     isPausePressedEdge,
     isGrappleHeld: bothBool(isGrappleHeld), isReelHeld: bothBool(isReelHeld),
@@ -13876,7 +13893,7 @@ GAME.CONFIG = {
       inputAcc += dt;
       if (inputAcc >= 1 / INPUT_HZ) {
         inputAcc = 0;
-        if (link) link.send({ t: "input", in: GAME.Input.sample("keyboard") });
+        if (link) link.send({ t: "input", in: GAME.Input.sampleLocal() });
       }
       GAME.Net.drawSnapshot(framePair());
     }
@@ -14594,7 +14611,7 @@ GAME.CONFIG = {
     const stateChanged = document.body.dataset.state !== state;
     document.body.dataset.state = state;
     if (stateChanged) GAME.relayout(); // the title screen uses the whole window
-    document.body.classList.toggle("touch-unjoined", !touchJoined);
+    document.body.classList.toggle("touch-unjoined", !touchJoined && !GAME.Net.isGuest());
     joinBtn.textContent = state === "MENU" ? "TAP TO START" : state === "GAMEOVER" ? "TAP TO CONTINUE" : "TAP TO JOIN";
   }
 
@@ -14649,6 +14666,10 @@ GAME.CONFIG = {
     GAME.updateBackground(dt);
     GAME.Effects.update(dt);
     GAME.Gfx.update(dt);
+    safe("net", () => GAME.Net.update(dt));
+    // A guest is a window onto someone else's game: it has no pause of its
+    // own to be stuck behind.
+    if (GAME.Net.isGuest()) paused = false;
 
     if (state === "PLAYING" && controlsOpen) {
       // Controls screen opened from the pause menu: it owns the input until closed.
@@ -14743,16 +14764,13 @@ GAME.CONFIG = {
       // same number of times land in the same place, which is what online
       // play needs; it also means a long frame no longer stretches every
       // movement in the game. Drawing stays on its own clock above.
-      if (GAME.Net.isGuest()) {
-        // Everything here is decided on the host; this machine only draws it.
-        safe("net", () => GAME.Net.update(dt));
-      } else {
+      if (!GAME.Net.isGuest()) {
+        // A guest decides nothing: its world arrives over the wire.
         stepAcc = Math.min(stepAcc + dt, STEP * MAX_STEPS);
         while (stepAcc >= STEP) {
           stepAcc -= STEP;
           stepWorld(STEP);
         }
-        safe("net", () => GAME.Net.update(dt));
       }
       const ps = GAME.Players.list();
       runPlayers = Math.max(runPlayers, ps.filter((q) => !GAME.isBot(q.source)).length);
