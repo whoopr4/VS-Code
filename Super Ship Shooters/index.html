@@ -159,6 +159,16 @@
   }
   @keyframes chip-warn { 50% { border-color: #ff9a9a; } }
   /* Pressing "find my ship" lights the ship and this card together. */
+  .net-panel { width: min(520px, 92vw); margin-top: 4px; padding: 10px 14px 12px;
+    background: rgba(6,10,24,0.72); border: 1px solid var(--panel-border); border-radius: 10px;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  .net-panel h2 { margin: 0 0 6px; font-size: 12px; letter-spacing: 0.22em; color: var(--text-dim); }
+  .net-status { font-size: 13px; color: #bdf0ff; margin-bottom: 8px; min-height: 18px; }
+  .net-status b { font-size: 20px; letter-spacing: 0.3em; color: #fff; }
+  .net-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .net-row input { width: 92px; text-align: center; font-family: inherit; font-size: 18px;
+    letter-spacing: 0.22em; text-transform: uppercase; color: #fff; background: rgba(0,0,0,0.45);
+    border: 1px solid var(--panel-border); border-radius: 8px; padding: 6px 4px; }
   .pcard.finding {
     animation: pcard-find 0.4s ease-in-out 4;
   }
@@ -854,6 +864,16 @@
   <div class="sound-toggles"><button id="btn-gfx" class="menu-btn sound-btn" type="button">Graphics</button><button id="btn-music" class="menu-btn sound-btn" type="button">Music: ON</button><button id="btn-voice" class="menu-btn sound-btn" type="button" hidden>Voice: ON</button></div>
   <button class="menu-btn sound-btn" type="button" data-controls>Controls</button>
   <button class="menu-btn sound-btn" type="button" data-fullscreen hidden>Fullscreen</button>
+  <section id="net-panel" class="net-panel">
+    <h2>ONLINE</h2>
+    <div id="net-status" class="net-status">Not connected</div>
+    <div class="net-row">
+      <button id="btn-host" class="menu-btn sound-btn" type="button">Host a game</button>
+      <input id="net-code" maxlength="4" placeholder="CODE" autocomplete="off" spellcheck="false">
+      <button id="btn-join" class="menu-btn sound-btn" type="button">Join</button>
+      <button id="btn-leave" class="menu-btn sound-btn" type="button" hidden>Leave</button>
+    </div>
+  </section>
   <button id="btn-quit" class="menu-btn menu-btn-danger">Quit to Menu</button>
   <div class="prompt-text">Esc or Start to resume</div>
   <section id="test-panel" class="test-panel" aria-label="Test tools">
@@ -2132,6 +2152,7 @@ GAME.CONFIG = {
   shotgunDamageNear: 1.0,
   shotgunDamageFar: 0.2,
   shotgunDamageCurve: 1.5,             // >1 keeps full damage close in, then drops away
+  shotgunKnockMediumMul: 0.3,          // heavier ships barely give ground
   shotgunKnockFull: 0.55,              // full shove within this much of a pellet's flight
   shotgunKnockGone: 0.95,              // nothing left by here
   minigunCooldown: [0.15, 0.135, 0.12],
@@ -4373,6 +4394,7 @@ GAME.CONFIG = {
 
   // source is either the string "keyboard" or a gamepad index (number)
   function getMovement(source) {
+    const r = R(source); if (r) return { x: r.mx || 0, y: r.my || 0 };
     let x = 0, y = 0;
     if (GAME.isBot(source)) {
       x = BS(source).x || 0; y = BS(source).y || 0;
@@ -4403,6 +4425,7 @@ GAME.CONFIG = {
   // `raw` = the physical button only (ignores touch auto-fire), used where
   // "did they press something" matters, like respawning.
   function isFireHeld(source, raw) {
+    const r = R(source); if (r) return !!r.f;
     if (source === "keyboard") return !!keys["Space"];
     if (GAME.isBot(source)) return !!BS(source).fire;
     if (source === "touch") return !!GAME.TouchState.fire || (!raw && GAME.TouchState.autoFire);
@@ -4441,6 +4464,7 @@ GAME.CONFIG = {
   // Steers the mini-nuke in flight: arrow keys on keyboard, right stick on
   // gamepad (keyboard has no analog stick, so this is just a fixed direction).
   function getAim(source) {
+    const r = R(source); if (r) return { x: r.ax || 0, y: r.ay || 0 };
     if (source === "keyboard") {
       let x = 0, y = 0;
       if (keys["ArrowLeft"]) x -= 1;
@@ -4460,7 +4484,26 @@ GAME.CONFIG = {
     return { x: Math.abs(ax) > dz ? ax : 0, y: Math.abs(ay) > dz ? -ay : 0 };
   }
 
+  // A player on the other end of a connection. Their buttons arrive as a
+  // small object; everything that reads input checks here first, so the rest
+  // of the game never needs to know whether a ship is local or remote.
+  const remoteInput = new Map();
+  const R = (source) => remoteInput.get(source);
+  function setRemote(source, inp) { remoteInput.set(source, inp || {}); }
+  function clearRemote(source) { remoteInput.delete(source); }
+  function sampleInput(source) {
+    const mv = getMovement(source), aim = getAim(source);
+    return {
+      mx: +mv.x.toFixed(2), my: +mv.y.toFixed(2), ax: +aim.x.toFixed(2), ay: +aim.y.toFixed(2),
+      f: isFireHeld(source) ? 1 : 0, sp: isSpecialHeldRaw(source) ? 1 : 0,
+      g: isGrappleHeld(source) ? 1 : 0, r: isReelHeld(source) ? 1 : 0,
+      d: isDodgePressedEdge(source) ? 1 : 0, c: isConnectHeldRaw(source) ? 1 : 0,
+      w: isSwapHeldRaw(source) ? 1 : 0, y: isFindPressedEdge(source) ? 1 : 0,
+    };
+  }
+
   function isSpecialHeldRaw(source) {
+    const r = R(source); if (r) return !!r.sp;
     if (source === "keyboard") return !!(keys["AltLeft"] || keys["AltRight"] || keys["KeyF"] || keys["MouseRight"]);
     if (GAME.isBot(source)) return !!BS(source).special;
     if (source === "touch") return !!GAME.TouchState.special;
@@ -4479,6 +4522,7 @@ GAME.CONFIG = {
 
   // Swap the two special-weapon slots. Keyboard: Q. Gamepad: Y (button 3).
   function isSwapHeldRaw(source) {
+    const r = R(source); if (r) return !!r.w;
     if (source === "keyboard") return !!keys["KeyQ"];
     if (GAME.isBot(source)) return !!BS(source).swap;
     if (source === "touch") return !!GAME.TouchState.swap;
@@ -4499,6 +4543,7 @@ GAME.CONFIG = {
   // reuse since join is already consumed once a player has joined), and a
   // dedicated on-screen button on touch.
   function isConnectHeldRaw(source) {
+    const r = R(source); if (r) return !!r.c;
     if (source === "keyboard") return !!keys["KeyE"];
     if (GAME.isBot(source)) return false;
     if (source === "touch") return !!GAME.TouchState.connect;
@@ -4533,6 +4578,7 @@ GAME.CONFIG = {
   // the deliberate "link to that teammate and heal them" press: one tap
   // starts it, and it runs until the link breaks or the juice runs out.
   function isGrappleHeld(source) {
+    const r = R(source); if (r) return !!r.g;
     if (source === "keyboard") return !!keys["ControlLeft"] || !!keys["ControlRight"];
     if (GAME.isBot(source)) return !!BS(source).grapple;
     if (source === "touch") return !!GAME.TouchState.grapple;
@@ -4541,6 +4587,7 @@ GAME.CONFIG = {
     return !!(pad && pad.buttons[5] && pad.buttons[5].pressed);
   }
   function isReelHeld(source) {
+    const r = R(source); if (r) return !!r.r;
     if (source === "keyboard") return !!keys["KeyR"];
     if (GAME.isBot(source)) return !!BS(source).reel;
     if (source === "touch") return !!GAME.TouchState.reel;
@@ -4570,12 +4617,14 @@ GAME.CONFIG = {
   }
   const isGrapplePressedEdge = makeEdge(isGrappleHeld);
   const isDodgePressedEdge = makeEdge((source) => {
+    const r = R(source); if (r) return !!r.d;
     if (source === "keyboard") return !!(keys["ShiftLeft"] || keys["ShiftRight"]);
     if (GAME.isBot(source)) return !!BS(source).dodge;
     if (source === "touch") return !!GAME.TouchState.dodge;
     return padButton(source, 4);
   });
   const isFindPressedEdge = makeEdge((source) => {
+    const r = R(source); if (r) return !!r.y;
     if (source === "keyboard") return !!keys["KeyY"];
     if (GAME.isBot(source)) return false;
     if (source === "touch") return false;
@@ -4654,6 +4703,7 @@ GAME.CONFIG = {
     isJoinPressedEdge, connectedGamepadIndices, isKeyPressedEdge,
     getAim: bothVector(getAim), isSpecialPressedEdge: bothBool(isSpecialPressedEdge),
     isSpecialHeld: bothBool(isSpecialHeldRaw),
+    setRemote, clearRemote, sample: sampleInput, isRemote: (src) => remoteInput.has(src),
     isSwapPressedEdge: bothBool(isSwapPressedEdge), isConnectPressedEdge: bothBool(isConnectPressedEdge),
     isPausePressedEdge,
     isGrappleHeld: bothBool(isGrappleHeld), isReelHeld: bothBool(isReelHeld),
@@ -5240,6 +5290,29 @@ GAME.CONFIG = {
     player.velocity.set(0, 0);
   }
 
+  // Guest side: the host's roster, made real here as ships that only ever
+  // get placed — they run no input, no physics and no rules.
+  function puppetShips(list, listB, k) {
+    const want = new Map(list.map((q) => [q.id, q]));
+    for (let i = players.length - 1; i >= 0; i--) {
+      if (!want.has(players[i].id)) removePlayer(players[i]);
+    }
+    const laterById = new Map((listB || []).map((q) => [q.id, q]));
+    for (const snap of list) {
+      let p = players.find((q) => q.id === snap.id);
+      if (!p) {
+        p = createPlayer("net-view:" + snap.id);
+        p.id = snap.id;
+        p.puppet = true;
+      }
+      const nxt = laterById.get(snap.id) || snap;
+      p.obj.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
+      p.obj.mesh.rotation.z = snap.rz;
+      p.hp = snap.hp; p.lives = snap.lv; p.state = snap.st;
+      refreshChip(p);
+    }
+  }
+
   function createPlayer(source) {
     let id = 1;
     while (players.some((p) => p.id === id)) id++;
@@ -5816,6 +5889,7 @@ GAME.CONFIG = {
   }
 
   GAME.Players = {
+    puppetShips,
     updateAll, allOut, resetAll, takeDamage, crash, kill, join, refreshChip, healTick, isInvulnerable, isArmed, tryFrontShield, removePlayer,
     list: () => players,
   };
@@ -8609,8 +8683,11 @@ GAME.CONFIG = {
             if (enemy.sizeCategory === "boss" || enemy.customUpdate || enemy.parent) {
               enemy.obj.mesh.position.x += bullet.dir.x * 0.02; // bosses/turrets barely budge
             } else if (push > 0) {
-              enemy.knockVx = (enemy.knockVx || 0) + bullet.dir.x * CONFIG.shotgunKnockback * push;
-              enemy.knockVy = (enemy.knockVy || 0) + bullet.dir.y * CONFIG.shotgunKnockback * 0.5 * push;
+              // Weight tells: a fighter gets thrown, a heavier ship gives a
+              // little ground and keeps coming.
+              const mass = enemy.sizeCategory === "small" ? 1 : CONFIG.shotgunKnockMediumMul;
+              enemy.knockVx = (enemy.knockVx || 0) + bullet.dir.x * CONFIG.shotgunKnockback * push * mass;
+              enemy.knockVy = (enemy.knockVy || 0) + bullet.dir.y * CONFIG.shotgunKnockback * 0.5 * push * mass;
             }
           }
           GAME.Effects.spark(bp.clone(), applied > 0 ? 0xffe9a8 : 0x8fe6ff);
@@ -8857,7 +8934,38 @@ GAME.CONFIG = {
     }
   }
 
+  // Guest side: the host's enemy list, made real here. Anything new gets a
+  // mesh, anything missing is taken away, and the rest are simply placed.
+  // Nothing thinks for itself — every decision was made on the host.
+  function puppetEnemies(list, listB, k) {
+    const want = new Map();
+    for (const e of list) want.set(e.i, e);
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      if (!want.has(enemies[i].id)) {
+        GAME.scene.remove(enemies[i].obj.mesh);
+        enemies.splice(i, 1);
+      }
+    }
+    const byId = new Map(enemies.map((e) => [e.id, e]));
+    const laterById = new Map((listB || []).map((e) => [e.i, e]));
+    for (const snap of list) {
+      let e = byId.get(snap.i);
+      if (!e) {
+        const obj = makeEnemyMesh(snap.k === "boss" ? "medium" : snap.k);
+        GAME.scene.add(obj.mesh);
+        e = { id: snap.i, obj, sizeCategory: snap.k, health: snap.h, maxHealth: snap.mh,
+              puppet: true, age: 0, flash: 0, baseY: snap.y, speed: 0, pattern: "straight" };
+        enemies.push(e);
+      }
+      const nxt = laterById.get(snap.i) || snap;
+      e.health = snap.h; e.maxHealth = snap.mh;
+      e.obj.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
+      e.obj.mesh.rotation.z = snap.rz;
+    }
+  }
+
   GAME.Enemies = {
+    puppetEnemies,
     byId: (id) => enemies.find((e) => e.id === id) || null,
     sliceCircle,
     // The first thing bigger than a fighter at this point — what a sword
@@ -13555,6 +13663,272 @@ GAME.CONFIG = {
 })();
 
 
+
+// ===========================================================================
+// NET — two browsers, one match.
+//
+// The shape is the one both of my brother's games settled on, for the same
+// reasons: ONE machine owns the match (the host), everyone else sends what
+// they are holding and draws what they are told. Nothing is ever decided in
+// two places, so there is nothing to disagree about.
+//
+// Transport is swappable. "peer" is WebRTC through PeerJS, which introduces
+// the two browsers and then gets out of the way — no server of ours, no
+// hosting bill. "local" is a BroadcastChannel between two tabs of the same
+// browser, which is how this gets tested without two machines.
+//
+// Guests do not simulate the world at all in this first version. They send
+// input and render the snapshot they are given, a fixed delay behind, so the
+// picture is smooth even when packets arrive unevenly. Prediction — making
+// your own ship answer the stick instantly — comes next, and is the thing
+// that will make a long-distance game feel good rather than merely work.
+// ===========================================================================
+(function () {
+  const PROTOCOL = 1;                       // bump on any change to the messages
+  const PREFIX = "superships-v1-";
+  const CODE_CHARS = "ACDEFGHJKMNPQRTUVWXY349";   // no look-alikes
+  const SNAPSHOT_HZ = 20;
+  const INPUT_HZ = 30;
+  const INTERP_DELAY = 0.12;                // draw other ships this far in the past
+
+  let mode = "off";                         // off | hosting | joined
+  let link = null;                          // the transport
+  let code = "";
+  let status = "";
+  let peers = new Map();                    // host: id -> { send, lastSeen, slot }
+  let snapAcc = 0, inputAcc = 0;
+  let buffer = [];                          // guest: snapshots waiting to be drawn
+  let clockOffset = 0;                      // guest: their clock minus ours
+  let lastError = "";
+
+  const now = () => performance.now() / 1000;
+  function makeCode() {
+    let out = "";
+    for (let i = 0; i < 4; i++) out += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+    return out;
+  }
+
+  // --- transports ---------------------------------------------------------
+  // Both expose the same three things: send(obj), onMessage(fn), close().
+  function localLink(room, isHost) {
+    const ch = new BroadcastChannel(PREFIX + room);
+    const tag = isHost ? "host" : "guest";
+    let handler = null;
+    ch.onmessage = (ev) => {
+      const m = ev.data;
+      if (!m || m.from === tag) return;      // ignore our own
+      if (handler) handler(m.body, m.from);
+    };
+    return {
+      kind: "local",
+      send(body) { ch.postMessage({ from: tag, body }); },
+      onMessage(fn) { handler = fn; },
+      close() { try { ch.close(); } catch (e) {} },
+    };
+  }
+
+  function loadPeerJs() {
+    if (window.Peer) return Promise.resolve();
+    if (loadPeerJs.pending) return loadPeerJs.pending;
+    loadPeerJs.pending = new Promise((res, rej) => {
+      const el = document.createElement("script");
+      el.src = "https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js";
+      el.onload = () => res();
+      el.onerror = () => rej(new Error("could not load PeerJS"));
+      document.head.appendChild(el);
+    });
+    return loadPeerJs.pending;
+  }
+
+  // The host registers itself under the room code so the guest can find it.
+  function peerHost(room) {
+    return loadPeerJs().then(() => new Promise((res, rej) => {
+      const peer = new window.Peer(PREFIX + room);
+      let handler = null;
+      const conns = new Set();
+      peer.on("open", () => res({
+        kind: "peer",
+        send(body) { for (const c of conns) if (c.open) c.send(body); },
+        onMessage(fn) { handler = fn; },
+        close() { try { peer.destroy(); } catch (e) {} },
+      }));
+      peer.on("connection", (c) => {
+        conns.add(c);
+        c.on("data", (d) => handler && handler(d, c.peer));
+        c.on("close", () => conns.delete(c));
+      });
+      peer.on("error", (e) => rej(e));
+    }));
+  }
+
+  function peerJoin(room) {
+    return loadPeerJs().then(() => new Promise((res, rej) => {
+      const peer = new window.Peer();
+      let handler = null;
+      peer.on("open", () => {
+        const c = peer.connect(PREFIX + room, { reliable: false });
+        c.on("open", () => res({
+          kind: "peer",
+          send(body) { if (c.open) c.send(body); },
+          onMessage(fn) { handler = fn; },
+          close() { try { peer.destroy(); } catch (e) {} },
+        }));
+        c.on("data", (d) => handler && handler(d, "host"));
+        c.on("error", (e) => rej(e));
+      });
+      peer.on("error", (e) => rej(e));
+    }));
+  }
+
+  const useLocal = () => new URLSearchParams(location.search).get("net") === "local";
+
+  // --- what goes over the wire -------------------------------------------
+  function shipState(p) {
+    const m = p.obj.mesh.position;
+    return { id: p.id, x: +m.x.toFixed(3), y: +m.y.toFixed(3), hp: p.hp, st: p.state,
+             c: p.color, rz: +p.obj.mesh.rotation.z.toFixed(2), lv: p.lives };
+  }
+  function snapshot() {
+    const es = [];
+    for (const e of GAME.Enemies.list()) {
+      if (e.health <= 0) continue;
+      const m = e.obj.mesh.position;
+      es.push({ i: e.id, k: e.sizeCategory, t: e.type || e.kind || "", x: +m.x.toFixed(2), y: +m.y.toFixed(2),
+                rz: +e.obj.mesh.rotation.z.toFixed(2), h: e.health, mh: e.maxHealth });
+    }
+    const bs = [];
+    for (const b of GAME.Enemies.bullets()) bs.push({ i: b.id, x: +b.mesh.position.x.toFixed(2), y: +b.mesh.position.y.toFixed(2) });
+    for (const b of GAME.getBullets()) bs.push({ i: b.id, p: 1, x: +b.mesh.position.x.toFixed(2), y: +b.mesh.position.y.toFixed(2) });
+    const pk = [];
+    for (const q of GAME.Weapons.list()) pk.push({ i: q.id, t: q.type, x: +q.root.position.x.toFixed(2), y: +q.root.position.y.toFixed(2) });
+    return {
+      t: "snap", at: now(),
+      ships: GAME.Players.list().map(shipState),
+      enemies: es, bullets: bs, pickups: pk,
+      stage: GAME.Director.info().stage, score: GAME.Score.read ? GAME.Score.read() : 0,
+    };
+  }
+
+  // --- host ---------------------------------------------------------------
+  function onGuestMessage(body, from) {
+    if (!body) return;
+    if (body.t === "hello") {
+      if (body.protocol !== PROTOCOL) {
+        link.send({ t: "bye", why: "This build is a different version from the host's." });
+        return;
+      }
+      const slot = GAME.Net.addRemotePlayer(from);
+      peers.set(from, { slot, lastSeen: now() });
+      link.send({ t: "welcome", slot, protocol: PROTOCOL, at: now() });
+      status = peers.size + " joined";
+      return;
+    }
+    if (body.t === "input") {
+      const peer = peers.get(from);
+      if (!peer) return;
+      peer.lastSeen = now();
+      GAME.Input.setRemote(peer.slot, body.in);
+    }
+  }
+
+  // --- guest --------------------------------------------------------------
+  function onHostMessage(body) {
+    if (!body) return;
+    if (body.t === "welcome") {
+      clockOffset = body.at - now();
+      status = "connected";
+      GAME.Net.becomeGuest(body.slot);
+      return;
+    }
+    if (body.t === "bye") { lastError = body.why || "The host closed the game."; stop(); return; }
+    if (body.t === "snap") {
+      buffer.push(body);
+      if (buffer.length > 40) buffer.shift();
+    }
+  }
+
+  // The pair of snapshots either side of the moment we want to draw, which
+  // is deliberately a little in the past so there is always something to
+  // blend between.
+  function framePair() {
+    if (!buffer.length) return null;
+    const want = now() + clockOffset - INTERP_DELAY;
+    let a = buffer[0], b = buffer[buffer.length - 1];
+    for (let i = 0; i < buffer.length - 1; i++) {
+      if (buffer[i].at <= want && buffer[i + 1].at >= want) { a = buffer[i]; b = buffer[i + 1]; break; }
+    }
+    const span = Math.max(0.0001, b.at - a.at);
+    return { a, b, k: Math.max(0, Math.min(1, (want - a.at) / span)) };
+  }
+
+  function update(dt) {
+    if (mode === "hosting") {
+      snapAcc += dt;
+      if (snapAcc >= 1 / SNAPSHOT_HZ) {
+        snapAcc = 0;
+        if (link && GAME.isPlaying && GAME.isPlaying()) link.send(snapshot());
+      }
+      // A guest that has gone quiet hands its ship to the bots.
+      for (const [id, peer] of peers) {
+        if (now() - peer.lastSeen > 1.5) { GAME.Net.remoteAway(peer.slot, true); }
+      }
+    } else if (mode === "joined") {
+      inputAcc += dt;
+      if (inputAcc >= 1 / INPUT_HZ) {
+        inputAcc = 0;
+        if (link) link.send({ t: "input", in: GAME.Input.sample("keyboard") });
+      }
+      GAME.Net.drawSnapshot(framePair());
+    }
+  }
+
+  function stop() {
+    if (link) link.close();
+    link = null; mode = "off"; peers = new Map(); buffer = []; code = ""; status = "";
+    GAME.Net.leftGame();
+  }
+
+  function host() {
+    stop();
+    code = makeCode();
+    status = "starting…";
+    const make = useLocal() ? Promise.resolve(localLink(code, true)) : peerHost(code);
+    return make.then((l) => {
+      link = l; mode = "hosting";
+      status = "waiting for a friend";
+      l.onMessage(onGuestMessage);
+      return code;
+    }).catch((e) => { lastError = String(e && e.message || e); status = "failed"; throw e; });
+  }
+
+  function join(room) {
+    stop();
+    code = (room || "").toUpperCase().trim();
+    status = "connecting…";
+    const make = useLocal() ? Promise.resolve(localLink(code, false)) : peerJoin(code);
+    return make.then((l) => {
+      link = l; mode = "joined";
+      l.onMessage(onHostMessage);
+      l.send({ t: "hello", protocol: PROTOCOL });
+      return code;
+    }).catch((e) => { lastError = String(e && e.message || e); status = "failed"; throw e; });
+  }
+
+  GAME.Net = Object.assign(GAME.Net || {}, {
+    host, join, stop, update,
+    mode: () => mode,
+    code: () => code,
+    status: () => status,
+    error: () => lastError,
+    peerCount: () => peers.size,
+    bufferSize: () => buffer.length,
+    lastSnapshot: () => (buffer.length ? buffer[buffer.length - 1] : null),
+    isGuest: () => mode === "joined",
+    isHost: () => mode === "hosting",
+    protocol: PROTOCOL,
+  });
+})();
+
 // ===========================================================================
 // RAND — repeatable dice.
 //
@@ -14005,8 +14379,80 @@ GAME.CONFIG = {
     }
   }
 
+  // --- Online panel ---------------------------------------------------------
+  const netStatusEl = document.getElementById("net-status");
+  const netCodeEl = document.getElementById("net-code");
+  const btnHost = document.getElementById("btn-host");
+  const btnJoin = document.getElementById("btn-join");
+  const btnLeave = document.getElementById("btn-leave");
+  function netRefresh() {
+    const m = GAME.Net.mode();
+    btnHost.hidden = m !== "off";
+    btnJoin.hidden = m !== "off";
+    netCodeEl.hidden = m !== "off";
+    btnLeave.hidden = m === "off";
+    const err = GAME.Net.error();
+    if (m === "hosting") {
+      netStatusEl.innerHTML = "Your code: <b>" + GAME.Net.code() + "</b><br>" + GAME.Net.status();
+    } else if (m === "joined") {
+      netStatusEl.textContent = "Joined " + GAME.Net.code() + " — " + GAME.Net.status();
+    } else {
+      netStatusEl.textContent = err ? ("Not connected · " + err) : "Not connected";
+    }
+  }
+  btnHost.addEventListener("click", () => {
+    netStatusEl.textContent = "Starting…";
+    GAME.Net.host().then(netRefresh).catch(netRefresh);
+    netRefresh();
+  });
+  btnJoin.addEventListener("click", () => {
+    const c = (netCodeEl.value || "").toUpperCase().trim();
+    if (c.length < 4) { netStatusEl.textContent = "Type the host's four-character code."; return; }
+    netStatusEl.textContent = "Connecting…";
+    GAME.Net.join(c).then(netRefresh).catch(netRefresh);
+    netRefresh();
+  });
+  btnLeave.addEventListener("click", () => { GAME.Net.stop(); netRefresh(); });
+  setInterval(netRefresh, 500);
+
   let goPressed = false;
   document.getElementById("go-continue").addEventListener("click", () => { goPressed = true; });
+
+  // --- what the net module reaches into ------------------------------------
+  let guestSlot = null;
+  GAME.isPlaying = () => state === "PLAYING";
+  GAME.Net = Object.assign(GAME.Net || {}, {
+    // Host: a guest has arrived, so put a ship on the board for them.
+    addRemotePlayer(peerId) {
+      const src = "net:" + peerId;
+      GAME.Input.setRemote(src, {});
+      GAME.Players.join(src);
+      return src;
+    },
+    remoteAway(src, away) {
+      const p = GAME.Players.list().find((q) => q.source === src);
+      if (p) p.netAway = !!away;
+    },
+    // Guest: stop simulating, start mirroring. No ship is joined here — the
+    // host owns the roster, and one of the ships on it is ours.
+    becomeGuest(slot) {
+      guestSlot = slot;
+      resetWorld();
+      GAME.Title.hide();
+      runPlayers = 1; runBots = 0;
+      GAME.testRun = false;
+      state = "PLAYING";
+      paused = false;
+    },
+    leftGame() { guestSlot = null; },
+    // Guest: draw the world as the host last described it.
+    drawSnapshot(pair) {
+      if (!pair) return;
+      const { a, b, k } = pair;
+      safe("net-enemies", () => GAME.Enemies.puppetEnemies(a.enemies, b.enemies, k));
+      safe("net-ships", () => GAME.Players.puppetShips(a.ships, b.ships, k));
+    },
+  });
 
   function launchRun(who) {
     GAME.Title.launch(() => {
@@ -14297,10 +14743,16 @@ GAME.CONFIG = {
       // same number of times land in the same place, which is what online
       // play needs; it also means a long frame no longer stretches every
       // movement in the game. Drawing stays on its own clock above.
-      stepAcc = Math.min(stepAcc + dt, STEP * MAX_STEPS);
-      while (stepAcc >= STEP) {
-        stepAcc -= STEP;
-        stepWorld(STEP);
+      if (GAME.Net.isGuest()) {
+        // Everything here is decided on the host; this machine only draws it.
+        safe("net", () => GAME.Net.update(dt));
+      } else {
+        stepAcc = Math.min(stepAcc + dt, STEP * MAX_STEPS);
+        while (stepAcc >= STEP) {
+          stepAcc -= STEP;
+          stepWorld(STEP);
+        }
+        safe("net", () => GAME.Net.update(dt));
       }
       const ps = GAME.Players.list();
       runPlayers = Math.max(runPlayers, ps.filter((q) => !GAME.isBot(q.source)).length);
