@@ -5367,6 +5367,10 @@ GAME.CONFIG = {
       p.obj.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
       p.obj.mesh.rotation.z = snap.rz;
       p.hp = snap.hp; p.lives = snap.lv; p.state = snap.st;
+      // Upgrades and artifacts too: the Forge on this machine reads them.
+      if (snap.ar !== undefined) p.artifacts = snap.ar;
+      if (snap.up) Object.assign(p.upg, snap.up);
+      if (snap.wp) { p.weapons.length = 0; for (const w of snap.wp) p.weapons.push({ type: w.t, ammo: w.a }); }
       refreshChip(p);
     }
   }
@@ -12201,6 +12205,15 @@ GAME.CONFIG = {
 
   function activate(s, idx, pickIdx) {
     const p = s.player;
+    // On a guest nothing is actually bought here. Only your own panel
+    // answers, and what it does is ask the host — which is also what stops
+    // one player spending another's artifacts.
+    if (GAME.Net.isGuest()) {
+      if (p.id !== GAME.Net.myShipId()) return;
+      s.cursor = idx;
+      GAME.Net.sendBuy(idx, pickIdx);
+      return;
+    }
     s.cursor = idx;
     const row = ROWS[idx];
     if (row.ready) { s.ready = !s.ready; GAME.Audio.waveStart(); render(s); checkDone(); return; }
@@ -12497,7 +12510,19 @@ GAME.CONFIG = {
   }
 
   GAME.Shop = {
-    orbList: () => orbs, puppetOrbs, award, updateWorld, open, close, update, resetAll, offerForge,
+    orbList: () => orbs, puppetOrbs, closeNow: close,
+    // A guest asked for something in the Forge: do it on their panel.
+    remoteBuy(playerId, idx, pickIdx) {
+      if (!forge) return;
+      for (const s of forge.sessions.values()) {
+        if (s.player.id === playerId) { activate(s, idx, pickIdx); return; }
+      }
+    },
+    cursorFor(playerId) {
+      if (!forge) return -1;
+      for (const s of forge.sessions.values()) if (s.player.id === playerId) return s.cursor;
+      return -1;
+    }, award, updateWorld, open, close, update, resetAll, offerForge,
     isOpen: () => !!forge || !!offer, isForgeUp: () => !!forge, items: ITEMS };
 })();
 
@@ -13436,7 +13461,7 @@ GAME.CONFIG = {
       const e = lobby[i];
       const was = s.joined;
       s.joined = !!e; s.slot = e ? i : -1;
-      s.label = e ? "P" + (i + 1) + (e.bot ? "<small>BOT</small>" : "") : "";
+      s.label = e ? "P" + (i + 1) + (e.bot ? "<small>BOT</small>" : e.remote ? "<small>ONLINE</small>" : "") : "";
       if (s.joined && !was) GAME.Effects && GAME.Audio.pickup && GAME.Audio.pickup();
     });
   }
@@ -13952,6 +13977,7 @@ GAME.CONFIG = {
   let lastError = "";
   let hostIsPaused = false;
   let hostInShop = false, hostGameOver = false, hostBoard = null;
+  let myShip = 0, hostParty = 1;
 
   const now = () => performance.now() / 1000;
   function makeCode() {
@@ -14038,7 +14064,8 @@ GAME.CONFIG = {
   function shipState(p) {
     const m = p.obj.mesh.position;
     return { id: p.id, x: +m.x.toFixed(3), y: +m.y.toFixed(3), hp: p.hp, st: p.state,
-             c: p.color, rz: +p.obj.mesh.rotation.z.toFixed(2), lv: p.lives };
+             c: p.color, rz: +p.obj.mesh.rotation.z.toFixed(2), lv: p.lives,
+             ar: p.artifacts || 0, up: p.upg, wp: (p.weapons || []).map((w) => ({ t: w.type, a: w.ammo })) };
   }
   function snapshot() {
     const es = [];
@@ -14114,9 +14141,15 @@ GAME.CONFIG = {
         return;
       }
       const slot = GAME.Net.addRemotePlayer(from);
-      peers.set(from, { slot, lastSeen: now() });
-      link.send({ t: "welcome", slot, protocol: PROTOCOL, at: now() });
+      const mine = GAME.Players.list().find((q) => q.source === slot);
+      peers.set(from, { slot, shipId: mine ? mine.id : 0, lastSeen: now() });
+      link.send({ t: "welcome", slot, shipId: mine ? mine.id : 0, protocol: PROTOCOL, at: now() });
       status = peers.size + " joined";
+      return;
+    }
+    if (body.t === "buy") {
+      const peer = peers.get(from);
+      if (peer) GAME.Shop.remoteBuy(peer.shipId, body.i, body.p);
       return;
     }
     if (body.t === "input") {
@@ -14131,6 +14164,7 @@ GAME.CONFIG = {
   function onHostMessage(body) {
     if (!body) return;
     if (body.t === "welcome") {
+      myShip = body.shipId || 0;
       clockOffset = body.at - now();
       status = "connected";
       GAME.Net.becomeGuest(body.slot);
@@ -14144,18 +14178,24 @@ GAME.CONFIG = {
         hostGameOver = !!body.over;
         GAME.Net.hostGameOver(hostGameOver);
       }
+      hostParty = body.party || 1;
       if (!body.over) { buffer = []; GAME.Net.hostAtMenu(); }
       return;
     }
     if (body.t === "snap") {
       hostIsPaused = !!body.paused;
-      hostInShop = !!body.shop;
+      if (!!body.shop !== hostInShop) {
+        hostInShop = !!body.shop;
+        GAME.Net.shopChanged(hostInShop);
+      }
       if (!!body.over !== hostGameOver) {
         hostGameOver = !!body.over;
         GAME.Net.hostGameOver(hostGameOver);
       }
       buffer.push(body);
-      if (buffer.length > 40) buffer.shift();
+      // Half a second of history is plenty to interpolate across; more only
+      // means a guest could end up drawing a world that is seconds old.
+      while (buffer.length > 10) buffer.shift();
     }
   }
 
@@ -14180,7 +14220,8 @@ GAME.CONFIG = {
         snapAcc = 0;
         if (!link) return;
         if (GAME.isPlaying()) link.send(snapshot());
-        else link.send({ t: "state", over: GAME.isGameOver() ? 1 : 0, board: GAME.runBoard ? GAME.runBoard() : null });
+        else link.send({ t: "state", over: GAME.isGameOver() ? 1 : 0, party: 1 + peers.size,
+                         board: GAME.runBoard ? GAME.runBoard() : null });
       }
       // A guest that has gone quiet hands its ship to the bots.
       for (const [id, peer] of peers) {
@@ -14235,6 +14276,9 @@ GAME.CONFIG = {
     status: () => status,
     error: () => lastError,
     peerCount: () => peers.size,
+    // Pilots in the party who are not sitting at this machine: the people
+    // connected to us as host, or the host themselves if we joined.
+    partySize: () => (mode === "hosting" ? peers.size : mode === "joined" ? Math.max(1, hostParty) : 0),
     puppetShots: puppetPlayerShots,
     bufferSize: () => buffer.length,
     lastSnapshot: () => (buffer.length ? buffer[buffer.length - 1] : null),
@@ -14242,6 +14286,8 @@ GAME.CONFIG = {
     hostPaused: () => hostIsPaused,
     hostShopping: () => hostInShop,
     board: () => hostBoard,
+    myShipId: () => myShip,
+    sendBuy(i, p) { if (link) link.send({ t: "buy", i, p }); },
     isHost: () => mode === "hosting",
     protocol: PROTOCOL,
   });
@@ -14788,6 +14834,18 @@ GAME.CONFIG = {
     // together between runs.
     // The host is back at the menu, so a guest waits there with them rather
     // than sitting on a dead score board.
+    // The Forge opens on both machines at once. A guest's panel is live —
+    // their own artifacts, their own choices — but every purchase is carried
+    // out on the host, which keeps one ledger instead of two.
+    shopChanged(open) {
+      if (!GAME.Net.isGuest()) return;
+      if (open) {
+        // The snapshot that announced it also carried the artifact counts.
+        safe("net-forge", () => GAME.Shop.open(() => {}));
+      } else {
+        safe("net-forge", () => GAME.Shop.closeNow());
+      }
+    },
     hostAtMenu() {
       if (!GAME.Net.isGuest() || state === "MENU") return;
       resetWorld();
@@ -15078,7 +15136,12 @@ GAME.CONFIG = {
 
     if (state === "MENU") {
       if (enteredState) {
-        GAME.Title.show(); lobbyHumans = []; GAME.Input.clearPair();
+        GAME.Title.show();
+        // Hosting a party? Keep your own seat between runs, so the title
+        // screen shows the whole squad rather than making you re-join while
+        // your friend's ship sits there alone.
+        if (!(GAME.Net.isHost() && GAME.Net.peerCount() > 0)) lobbyHumans = [];
+        GAME.Input.clearPair();
         GAME.Menu.cursorReset(); GAME.Progress.refreshMenu(); GAME.Progress.closeAsk();
       }
       const viewingControls = controlsKeys(true);   // while the controls screen is up, nothing else reads input
@@ -15092,14 +15155,22 @@ GAME.CONFIG = {
       const humansCap = 8;
       const bots = Math.max(0, Math.min(GAME.Bots.wanted(), 8 - Math.max(1, lobbyHumans.length)));
       const entries = lobbyHumans.map((src) => ({ source: src, bot: false }));
+      // Everyone connected is already in the party, whichever machine they
+      // are on, so their ship belongs on the title screen too.
+      const away = GAME.Net.partySize();
+      for (let i = 0; i < away; i++) entries.push({ source: "net", bot: false, remote: true });
       for (let i = 0; i < bots; i++) entries.push({ bot: true }); // chosen bots come up too
       GAME.Title.setLobby(entries);
-      menuPromptEl.classList.toggle("lobby", lobbyHumans.length > 0);
-      menuPromptEl.textContent = lobbyHumans.length
-        ? lobbyHumans.length + " pilot" + (lobbyHumans.length > 1 ? "s" : "") + " ready — more players press A / Enter to join · press again to LAUNCH"
-        : "Press A (gamepad) or Enter (keyboard) to join";
+      const ready = lobbyHumans.length + away;
+      menuPromptEl.classList.toggle("lobby", ready > 0);
+      menuPromptEl.textContent = GAME.Net.isGuest()
+        ? "Connected — waiting for the host to launch"
+        : ready
+          ? ready + " pilot" + (ready > 1 ? "s" : "") + " ready — more players press A / Enter to join · press again to LAUNCH"
+          : "Press A (gamepad) or Enter (keyboard) to join";
       const asking = GAME.Progress.askKeys(dt);
-      const rawStart = (GAME.Title.isLaunching() || viewingControls || asking) ? null : GAME.Menu.checkStartPress();
+      const rawStart = (GAME.Title.isLaunching() || viewingControls || asking || GAME.Net.isGuest())
+        ? null : GAME.Menu.checkStartPress();
       const startSource = rawStart === null ? null : GAME.Input.ownerOf(rawStart);
       if (rawStart !== null) {
         if (GAME.Input.absorbJoin(rawStart, lobbyHumans)) {
