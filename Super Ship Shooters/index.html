@@ -159,6 +159,17 @@
   }
   @keyframes chip-warn { 50% { border-color: #ff9a9a; } }
   /* Pressing "find my ship" lights the ship and this card together. */
+  .screen-hint {
+    position: fixed; left: 50%; transform: translateX(-50%); z-index: 40;
+    bottom: 16%; padding: 7px 14px; border-radius: 9px; pointer-events: none;
+    font-size: 13px; font-weight: 800; letter-spacing: 0.14em; color: #eaf6ff;
+    background: rgba(4,8,20,0.78); border: 1px solid rgba(95,208,255,0.5);
+    text-shadow: 0 0 10px rgba(95,208,255,0.8), 0 2px 4px #000;
+  }
+  .screen-hint small { display: block; margin-top: 3px; font-size: 10px; font-weight: 600;
+    letter-spacing: 0.08em; color: var(--text-dim); }
+  .host-paused { bottom: auto; top: 42%; font-size: 17px; letter-spacing: 0.2em;
+    animation: prompt-pulse 1.8s ease-in-out infinite; }
   .net-panel { width: min(520px, 92vw); margin-top: 4px; padding: 10px 14px 12px;
     background: rgba(6,10,24,0.72); border: 1px solid var(--panel-border); border-radius: 10px;
     backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
@@ -929,6 +940,8 @@
     <button id="touch-btn-auto" class="touch-btn on">AUTO<br>FIRE</button>
     <button id="touch-btn-dodge" class="touch-btn">DODGE</button>
   </div>
+  <div id="heal-hint" class="screen-hint" hidden></div>
+  <div id="host-paused" class="screen-hint host-paused" hidden>HOST PAUSED<small>your own pause button still works</small></div>
   <button id="touch-btn-join">TAP TO START</button>
 </div>
 
@@ -2078,6 +2091,7 @@ GAME.CONFIG = {
   grappleRange: 4.5,
   grappleExtendSpeed: 11,
   grappleLatchRadius: 0.4,
+  grapplePlayerLatchMul: 2.4,        // teammates are easier to catch than cargo
   grappleHealRate: 1.0,              // HP bars per second — 4 bars = ~4s, per spec
   grappleHealFuel: 6.0,              // bars a ship can give away before the tank is dry
   grappleHealRefill: 2.0,            // bars a second the tank refills once the link is let go
@@ -5450,6 +5464,24 @@ GAME.CONFIG = {
     player.obj.glowSprite.material.color.setHex(0xffffff);
     resetShipTint(player);
     player.lives -= 1;
+    // Nobody drops out of the run while a squadmate is carrying spares: the
+    // first to run dry takes a life from whoever has the most, as long as it
+    // doesn't strand them on their last one.
+    if (player.lives <= 0) {
+      let donor = null;
+      for (const mate of players) {
+        if (mate === player || mate.state === "OUT" || mate.lives < 2) continue;
+        if (!donor || mate.lives > donor.lives) donor = mate;
+      }
+      if (donor) {
+        donor.lives -= 1;
+        player.lives = 1;
+        refreshChip(donor);
+        GAME.Effects.floatText(donor.obj.mesh.position.clone(), "-1 LIFE", "#ffd166");
+        GAME.banner("LIFE SHARED", "P" + donor.id + " gave P" + player.id + " a life", "clear");
+        GAME.Audio.extraLife();
+      }
+    }
     player.dodgeTimer = 0;
     endDodgeLoop(player);
     player.spin = 0; player.spinHold = 0;
@@ -9438,7 +9470,10 @@ GAME.CONFIG = {
       // Swarm bees are fair game: they're loose, and anyone with the presence
       // of mind to grab one while being swarmed has earned it.
       if (e.health <= 0 || e.sizeCategory === "boss") continue;
-      if (e.kind === "turret" || (e.parent && e.kind !== "bee")) continue;
+      // Only a boss's own hardware is bolted on. The little wall turrets in
+      // the tight squeeze are loose, and pulling one off its mount is the
+      // sane answer to a curved corridor you can't shoot down.
+      if (e.parent && e.kind !== "bee") continue;
       const d = tipPos.distanceTo(e.obj.mesh.position);
       if (d < bestDist) { bestDist = d; best = { kind: "enemy", ref: e }; }
     }
@@ -9469,7 +9504,7 @@ GAME.CONFIG = {
   }
 
   function findPlayerTarget(owner, tipPos) {
-    let best = null, bestDist = CONFIG.grappleLatchRadius * 1.6;   // a little forgiving, since you ask for it
+    let best = null, bestDist = CONFIG.grappleLatchRadius * CONFIG.grapplePlayerLatchMul;
     for (const p of GAME.Players.list()) {
       if (p === owner || p.state !== "ALIVE") continue;
       const d = tipPos.distanceTo(p.obj.mesh.position);
@@ -9662,10 +9697,16 @@ GAME.CONFIG = {
         if (candidate.kind === "pickup") { hook.state = "RETRIEVING"; candidate.ref.beingRetrieved = true; }
         else if (candidate.kind === "player") hook.state = "HEALING";
         else hook.state = "CARRY";
-      } else if (!autoGrab && GAME.Input.isReelPressedEdge(player.source)) {
-        // Deliberate link-up with a teammate, so nobody gets snagged by accident.
+      } else {
+        // Linking to a teammate is a deliberate press, so nobody is snagged
+        // by accident — which means it has to be said out loud when the tip
+        // is over someone, or nobody discovers it exists.
         const mate = findPlayerTarget(player, tipPos);
-        if (mate) { hook.target = mate; hook.state = "HEALING"; }
+        if (mate && !autoGrab && GAME.Input.isReelPressedEdge(player.source)) {
+          hook.target = mate; hook.state = "HEALING";
+        } else if (mate) {
+          GAME.showHealHint(mate.ref.id);
+        }
       }
       if (hook.state === "OUT") {
         hook.line.geometry.setFromPoints([shipPos.clone(), tipPos]);
@@ -12659,6 +12700,7 @@ GAME.CONFIG = {
   const bossBar = document.getElementById("boss-bar");
   const bossFill = document.getElementById("boss-bar-fill");
 
+  GAME.banner = (title, sub, kind) => banner(title, sub, kind);
   function banner(title, sub, kind) {
     bannerTitle.textContent = title;
     bannerSub.textContent = sub || "";
@@ -13744,6 +13786,7 @@ GAME.CONFIG = {
   let buffer = [];                          // guest: snapshots waiting to be drawn
   let clockOffset = 0;                      // guest: their clock minus ours
   let lastError = "";
+  let hostIsPaused = false;
 
   const now = () => performance.now() / 1000;
   function makeCode() {
@@ -13852,7 +13895,7 @@ GAME.CONFIG = {
     return {
       t: "snap", at: now(),
       ships: GAME.Players.list().map(shipState),
-      enemies: es, eb, pb, pickups: pk,
+      enemies: es, eb, pb, pickups: pk, paused: GAME.isPaused && GAME.isPaused() ? 1 : 0,
       stage: GAME.Director.info().stage, score: GAME.Score.read ? GAME.Score.read() : 0,
     };
   }
@@ -13917,6 +13960,7 @@ GAME.CONFIG = {
     }
     if (body.t === "bye") { lastError = body.why || "The host closed the game."; stop(); return; }
     if (body.t === "snap") {
+      hostIsPaused = !!body.paused;
       buffer.push(body);
       if (buffer.length > 40) buffer.shift();
     }
@@ -14000,6 +14044,7 @@ GAME.CONFIG = {
     bufferSize: () => buffer.length,
     lastSnapshot: () => (buffer.length ? buffer[buffer.length - 1] : null),
     isGuest: () => mode === "joined",
+    hostPaused: () => hostIsPaused,
     isHost: () => mode === "hosting",
     protocol: PROTOCOL,
   });
@@ -14497,6 +14542,7 @@ GAME.CONFIG = {
   // --- what the net module reaches into ------------------------------------
   let guestSlot = null;
   GAME.isPlaying = () => state === "PLAYING";
+  GAME.isPaused = () => paused;
   GAME.Net = Object.assign(GAME.Net || {}, {
     // Host: a guest has arrived, so put a ship on the board for them.
     addRemotePlayer(peerId) {
@@ -14531,6 +14577,22 @@ GAME.CONFIG = {
       safe("net-pb", () => GAME.Net.puppetShots(a.pb || [], b.pb, k));
     },
   });
+
+  // "Click the stick to heal" — shown while a hook tip is over a squadmate,
+  // and cleared a moment after it stops being true.
+  const healHintEl = document.getElementById("heal-hint");
+  const hostPausedEl = document.getElementById("host-paused");
+  let healHintT = 0;
+  GAME.showHealHint = (mateId) => {
+    healHintEl.textContent = (GAME.isTouch ? "TAP HEAL" : "CLICK THE STICK") + " TO HEAL P" + mateId;
+    healHintT = 0.25;
+  };
+  function updateHints(dt) {
+    if (healHintT > 0) { healHintT -= dt; healHintEl.hidden = false; } else healHintEl.hidden = true;
+    // A guest's screen is the host's world, so when the host pauses, it stops
+    // dead. Say so, rather than leaving them wondering if it crashed.
+    hostPausedEl.hidden = !(GAME.Net.isGuest() && GAME.Net.hostPaused() && !paused);
+  }
 
   function launchRun(who) {
     GAME.Title.launch(() => {
@@ -14728,6 +14790,7 @@ GAME.CONFIG = {
     GAME.Effects.update(dt);
     GAME.Gfx.update(dt);
     safe("net", () => GAME.Net.update(dt));
+    safe("hints", () => updateHints(dt));
 
     if (state === "PLAYING" && controlsOpen) {
       // Controls screen opened from the pause menu: it owns the input until closed.
