@@ -1946,6 +1946,7 @@ GAME.CONFIG = {
   mediumEngageDuration: 3.0,
   spawnIntervalSmall: 1.8,
   spawnIntervalMedium: 5.0,
+  swordSliceDelay: 0.5,               // how long a cut enemy hangs before it bursts
   nearMissRadius: 0.45,               // an enemy shot this close that misses counts as dodged
   scoreRock: 15,                      // breaking a whole rock
   scoreRockPiece: 10,                 // and each piece of it afterwards
@@ -1997,7 +1998,7 @@ GAME.CONFIG = {
   swordBladePerLevel: 1.0,        // +1 ship-length an upgrade
   swordDashLengths: 6.0,          // how far the dash travels
   swordDashPerLevel: 0.6,
-  swordDashTime: 0.18,            // travel time, s (the teleport is instant)
+  swordDashTime: 0.42,            // travel time, s — a dash you can watch, not a teleport
   swordLinkedArcMul: 1.35,        // linked ships sweep in place, a little wider
   swordBossDamage: 40,            // a mini-nuke's worth
   swordBumpLengths: 1.0,          // bump back off a wall or the map edge
@@ -6503,6 +6504,7 @@ GAME.CONFIG = {
   }
   function bossTypeInfo(type) { const T = BOSS_TYPES[type] || CRUISER; return { name: T.name, warning: T.warning, mini: !!T.mini }; }
   function cleanupBoss(b) {
+    dropArenaWalls(b);
     for (const x of b.extras || []) GAME.scene.remove(x);
     b.extras = [];
     for (const e of enemies) if (e.parent === b && e.health > 0) { e.health = 0; e.noScore = true; }
@@ -7001,28 +7003,18 @@ GAME.CONFIG = {
   // boss fight nobody has attention to spare for the scenery — they just hold
   // ships out of the band, and shove anyone riding the edge inward as they
   // arrive so the push is the warning.
-  const WALL_THICK = 0.55;
+  const WALL_THICK = 0.8;
   function buildArenaWalls(boss) {
     const b = GAME.getPlayBounds();
-    const w = b.maxX - b.minX + 6;
-    const mat = new THREE.MeshPhysicalMaterial({
-      color: 0x2a3550, metalness: 0.6, roughness: 0.42, emissive: 0xff6a2a, emissiveIntensity: 0.12,
-    });
+    const w = b.maxX - b.minX + 8;
+    const x = (b.minX + b.maxX) / 2;
     const slabs = [];
     for (const side of [1, -1]) {
-      const g = new THREE.Group();
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(w, WALL_THICK, 0.9), mat);
-      g.add(slab);
-      // A lit strip along the inner face, so the edge of the arena reads at a glance.
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(w, 0.05, 0.05),
-        new THREE.MeshBasicMaterial({ color: 0xff8a3a, transparent: true, opacity: 0.85 }));
-      strip.position.y = -side * (WALL_THICK / 2);
-      g.add(strip);
-      const inner = side > 0 ? b.maxY + WALL_THICK / 2 : b.minY - WALL_THICK / 2;
-      g.position.set((b.minX + b.maxX) / 2, inner + side * 4, 0.1);   // starts off screen
-      GAME.scene.add(g);
-      boss.extras.push(g);
-      slabs.push({ group: g, side, restY: inner });
+      // The same plating, rivets and caution stripe as the tight-squeeze
+      // walls, with the stripe on the face that points into the arena.
+      const rest = side > 0 ? b.maxY + WALL_THICK / 2 : b.minY - WALL_THICK / 2;
+      const solid = GAME.Terrain.addStaticWall(x, rest + side * 5, w, WALL_THICK, [side > 0 ? "bottom" : "top"]);
+      slabs.push({ solid, side, restY: rest, x });
     }
     return { slabs, slide: 0 };
   }
@@ -7032,17 +7024,14 @@ GAME.CONFIG = {
     w.slide = Math.min(1, w.slide + dt / 1.1);
     const ease = 1 - Math.pow(1 - w.slide, 3);
     for (const sl of w.slabs) {
-      sl.group.position.y = THREE.MathUtils.lerp(sl.restY + sl.side * 4, sl.restY, ease);
-      const face = sl.group.position.y - sl.side * (WALL_THICK / 2);
-      for (const pl of alivePlayers()) {
-        const pp = pl.obj.mesh.position;
-        const past = sl.side > 0 ? pp.y > face - 0.18 : pp.y < face + 0.18;
-        if (!past) continue;
-        // While they're still sliding this is a shove; once home it's a floor.
-        pp.y = face - sl.side * 0.18;
-        if (pl.velocity && ((sl.side > 0 && pl.velocity.y > 0) || (sl.side < 0 && pl.velocity.y < 0))) pl.velocity.y = 0;
-      }
+      const y = THREE.MathUtils.lerp(sl.restY + sl.side * 5, sl.restY, ease);
+      GAME.Terrain.moveStaticWall(sl.solid, sl.x, y);
     }
+  }
+  function dropArenaWalls(boss) {
+    if (!boss.walls) return;
+    for (const sl of boss.walls.slabs) GAME.Terrain.dropStaticWall(sl.solid);
+    boss.walls = null;
   }
 
   // Quadratic curve through a control point, for the Ram's arcing slam.
@@ -7232,16 +7221,19 @@ GAME.CONFIG = {
         m.rotation.z = lerpAngle(m.rotation.z, noseAngle(b.dir.x, b.dir.y), 0.2);
         const c = b.curve;
         const blink = 0.3 + 0.35 * (Math.sin(b.age * 30) > 0 ? 1 : 0);
-        for (let i = 0; i < b.lines.length; i++) {
-          const a = bez(c.p0, c.p1, c.p2, i / b.lines.length);
-          const z = bez(c.p0, c.p1, c.p2, (i + 1) / b.lines.length);
+        // Each piece reaches a little past the next so the bend reads as one
+        // line instead of a dashed one.
+        const segs = b.lines.length, over = 0.6 / segs;
+        for (let i = 0; i < segs; i++) {
+          const a = bez(c.p0, c.p1, c.p2, Math.max(0, i / segs - over));
+          const z = bez(c.p0, c.p1, c.p2, Math.min(1, (i + 1) / segs + over));
           placeLine(b.lines[i], a.x, a.y, z.x, z.y, 0.75);
           b.lines[i].material.opacity = blink;
         }
         if (b.timer <= 0) {
           b.state = "CHARGE";
           for (const l of b.lines) l.visible = false;
-          b.speed = 15 * (1 + 0.06 * (b.stage - 1));
+          b.speed = 15 * (1 + 0.06 * (b.stage - 1)) * (b.curve ? 2 : 1);
           GAME.Audio.nukeLaunch();
         }
       } else if (b.state === "CHARGE") {
@@ -8350,6 +8342,19 @@ GAME.CONFIG = {
     if (enemy.flash > 0) enemy.flash -= dt;
     enemy.obj.bodyMat.emissiveIntensity = enemy.flash > 0 ? 0.55 : 0;
     if (enemy.sizeCategory === "boss") { updateBoss(enemy, dt); return; }
+    // Cut by the light sword: it stops dead, wearing the slash, and comes
+    // apart a moment later — so the reach of the strike is plain to see.
+    if (enemy.sliced) {
+      enemy.sliced.t -= dt;
+      if (enemy.sliced.mark) {
+        const k = Math.max(0, enemy.sliced.t / enemy.sliced.max);
+        enemy.sliced.mark.scale.x = 1 + (1 - k) * 0.5;
+        enemy.sliced.mark.material.opacity = 0.35 + 0.65 * k;
+      }
+      mesh.rotation.z += dt * 0.6;
+      if (enemy.sliced.t <= 0) enemy.health = 0;
+      return;
+    }
     enemy.age += dt;
 
     // Shotgun knockback: slide back and tumble, easing off quickly.
@@ -8644,6 +8649,25 @@ GAME.CONFIG = {
       }
     }
   }
+  // Cut by the light sword. Nothing dies on the spot: each one stops where it
+  // is wearing the slash, and comes apart half a second later, so the reach
+  // of the strike is there to be read.
+  function sliceCircle(x, y, radius, angle) {
+    for (const e of enemies) {
+      if (e.health <= 0 || e.sliced || e.sizeCategory === "boss") continue;
+      if (!touchesCircle(e, x, y, radius)) continue;
+      const mark = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.5, 0.07),
+        new THREE.MeshBasicMaterial({ color: 0xeafeff, transparent: true, opacity: 1,
+          blending: THREE.AdditiveBlending, depthWrite: false }));
+      mark.rotation.z = angle + Math.PI / 2;
+      mark.position.z = 0.35;
+      e.obj.mesh.add(mark);
+      e.sliced = { t: CONFIG.swordSliceDelay, max: CONFIG.swordSliceDelay, mark };
+      e.vx = 0; e.vy = 0; e.knockVx = 0; e.knockVy = 0;
+    }
+  }
+
   function damageCircle(x, y, radius, amount, tag, opts) {
     for (const e of enemies) {
       if (e.health <= 0 || !touchesCircle(e, x, y, radius)) continue;
@@ -8751,6 +8775,7 @@ GAME.CONFIG = {
 
   GAME.Enemies = {
     byId: (id) => enemies.find((e) => e.id === id) || null,
+    sliceCircle,
     bulletById: (id) => enemyBullets.find((b) => b.id === id) || null,
     updateAll, resetAll, damageRect, damageCircle, hitTest, stunAt, chainKill, clearBulletsInRadius, list,
     bullets: () => enemyBullets, bolaList: () => bolas,
@@ -10139,10 +10164,48 @@ GAME.CONFIG = {
   let swordHolds = new Map();   // player -> { group, blade, arrow, dir }
   let swordSweeps = [];         // the strike itself, drawn as it plays out
 
-  const swordMat = () => new THREE.MeshBasicMaterial({
-    color: SWORD_HOLO, transparent: true, opacity: 0.9,
+  const swordMat = (opacity) => new THREE.MeshBasicMaterial({
+    color: SWORD_HOLO, transparent: true, opacity: opacity === undefined ? 0.9 : opacity,
     blending: THREE.AdditiveBlending, depthWrite: false,
   });
+  const swordCore = () => new THREE.MeshBasicMaterial({
+    color: 0xd6fbff, transparent: true, opacity: 0.7,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+
+  // A tapered energy blade: a bright core inside a wider glow, both built
+  // from the same outline so the edge stays crisp as it grows with upgrades.
+  // Swelling out of the hilt, a notch along the back, then a long taper to
+  // the point — the silhouette of the reference blade rather than a spike.
+  function bladeGeo(len, halfWidth) {
+    const w = halfWidth;
+    const sh = new THREE.Shape();
+    sh.moveTo(-len * 0.05, 0);
+    sh.lineTo(len * 0.06, -w * 0.5);
+    sh.lineTo(len * 0.3, -w);
+    sh.lineTo(len * 0.56, -w * 0.78);
+    sh.lineTo(len * 0.72, -w * 0.86);
+    sh.lineTo(len, 0);
+    sh.lineTo(len * 0.7, w * 0.5);
+    sh.lineTo(len * 0.34, w * 0.72);
+    sh.lineTo(len * 0.06, w * 0.42);
+    sh.closePath();
+    return new THREE.ShapeGeometry(sh);
+  }
+  function buildBlade(len) {
+    const g = new THREE.Group();
+    const glow = new THREE.Mesh(bladeGeo(len, 0.26), swordMat(0.75));
+    const core = new THREE.Mesh(bladeGeo(len * 0.94, 0.13), swordCore());
+    core.position.z = 0.01;
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.3, 0.04),
+      new THREE.MeshBasicMaterial({ color: 0x9fe8ff }));
+    guard.position.set(-0.02, 0, 0);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.05, 0.04),
+      new THREE.MeshBasicMaterial({ color: 0x33506a }));
+    grip.position.set(-0.11, 0, 0);
+    g.add(glow, core, guard, grip);
+    return g;
+  }
 
   function swordLevel(player) { return player.upg.sword || 0; }
   function swordBlade(player) {
@@ -10155,20 +10218,18 @@ GAME.CONFIG = {
   function buildSwordHold(player) {
     const group = new THREE.Group();
     const len = swordBlade(player);
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(len, 0.055, 0.02), swordMat());
-    blade.position.set(len * 0.5, 0, 0);
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.18, 6), swordMat());
-    tip.rotation.z = -Math.PI / 2; tip.position.set(len + 0.07, 0, 0);
     const edge = new THREE.Group();
-    edge.add(blade, tip);
-    // Sheathed: along the right-hand side, pointing back past the tail.
-    edge.rotation.z = Math.PI * 0.75;        // sheathed at 135 degrees
-    edge.position.set(0.1, -0.26, 0.02);
+    edge.add(buildBlade(len));
+    // Drawn but not swung: slung under the ship pointing back past the tail,
+    // the way a rider carries a blade before the pass. The ship faces right,
+    // so "back" is straight behind it.
+    edge.rotation.z = Math.PI;
+    edge.position.set(-0.05, -0.24, 0.02);
     const arrowLen = CONFIG.swordAimArrowBase + CONFIG.swordAimArrowPerLevel * swordLevel(player);
-    const shaft = new THREE.Mesh(new THREE.BoxGeometry(arrowLen, 0.03, 0.01), swordMat());
-    shaft.position.set(arrowLen * 0.5 + 0.3, 0, 0);
-    const head = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.2, 4), swordMat());
-    head.rotation.z = -Math.PI / 2; head.position.set(arrowLen + 0.42, 0, 0);
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(arrowLen, 0.025, 0.01), swordMat(0.75));
+    shaft.position.set(arrowLen * 0.5 + 0.45, 0, 0);
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.18, 4), swordMat(0.75));
+    head.rotation.z = -Math.PI / 2; head.position.set(arrowLen + 0.56, 0, 0);
     const arrow = new THREE.Group();
     arrow.add(shaft, head);
     group.add(edge, arrow);
@@ -10184,6 +10245,29 @@ GAME.CONFIG = {
     swordHolds.delete(player);
   }
 
+  function updateSwordDashes(dt) {
+    for (const player of GAME.Players.list()) {
+      const d = player.swordDash;
+      if (!d) continue;
+      if (player.state !== "ALIVE") { player.swordDash = null; continue; }
+      d.t = Math.min(d.dur, d.t + dt);
+      const k = d.t / d.dur;
+      // Quick off the mark, easing out at the end of the pass.
+      const e = 1 - Math.pow(1 - k, 2);
+      const x = d.from.x + (d.to.x - d.from.x) * e;
+      const y = d.from.y + (d.to.y - d.from.y) * e;
+      player.obj.mesh.position.set(x, y, 0);
+      player.velocity.set(0, 0);
+      swordCut(x, y, d.radius, d.powerMul, d.angle);
+      spawnSwordTrail(d.last, { x, y });
+      d.last = { x, y };
+      if (d.t >= d.dur) {
+        GAME.Effects.spark(new THREE.Vector3(x, y, 0), SWORD_HOLO);
+        player.swordDash = null;
+      }
+    }
+  }
+
   function updateSwordHolds(dt) {
     for (const [player, h] of swordHolds) {
       if (player.state !== "ALIVE") { dropSwordHold(player); continue; }
@@ -10197,10 +10281,7 @@ GAME.CONFIG = {
       const ang = Math.atan2(h.dir.y, h.dir.x);
       h.arrow.rotation.z = ang;
       h.group.rotation.z = 0;
-      // the blade hums in the sheath, lined up with the strike to come
-      h.edge.rotation.z = ang + Math.PI * 0.75;
-      const pulse = 0.72 + 0.28 * Math.sin(performance.now() * 0.012);
-      h.edge.traverse((o) => { if (o.material) o.material.opacity = pulse; });
+      h.edge.scale.setScalar(0.94 + 0.06 * Math.sin(performance.now() * 0.012));   // it hums
     }
   }
 
@@ -10212,30 +10293,38 @@ GAME.CONFIG = {
     return null;
   }
 
-  function swordCut(x, y, radius, powerMul) {
-    GAME.Enemies.damageCircle(x, y, radius, 999, null, { excludeBoss: true });
+  function swordCut(x, y, radius, powerMul, angle) {
+    GAME.Enemies.sliceCircle(x, y, radius, angle === undefined ? 0 : angle);
     GAME.Enemies.clearBulletsInRadius(x, y, radius);
     GAME.Hazards.damageCircle(x, y, radius);
   }
 
-  function spawnSwordSweep(player, from, to, radius) {
+  // A skinny jet stream down the line the ship took, with sparks coming off
+  // it — not the slab of light that was flashing across the screen.
+  function spawnSwordTrail(from, to) {
     const dx = to.x - from.x, dy = to.y - from.y;
     const len = Math.hypot(dx, dy);
+    if (len < 0.02) return;
+    const ang = Math.atan2(dy, dx);
     const group = new THREE.Group();
-    if (len > 0.01) {
-      const trail = new THREE.Mesh(new THREE.PlaneGeometry(len, radius * 1.1), swordMat());
-      trail.material.opacity = 0.42;
-      trail.position.set((from.x + to.x) / 2, (from.y + to.y) / 2, -0.02);
-      trail.rotation.z = Math.atan2(dy, dx);
-      group.add(trail);
-    }
-    // The slash itself: a band swept through the front of the ship, from the
-    // sheath at 135 degrees round to 270, finishing on the far side.
-    const arc = new THREE.Mesh(new THREE.RingGeometry(radius * 0.74, radius, 26, 1, 0, Math.PI * 0.42), swordMat());
-    arc.position.set(to.x, to.y, 0);
-    group.add(arc);
+    const stream = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.07), swordCore());
+    stream.position.set((from.x + to.x) / 2, (from.y + to.y) / 2, -0.02);
+    stream.rotation.z = ang;
+    const halo = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.22), swordMat(0.28));
+    halo.position.set(stream.position.x, stream.position.y, -0.03);
+    halo.rotation.z = ang;
+    group.add(stream, halo);
     scene.add(group);
-    swordSweeps.push({ group, arc, life: 0.34, maxLife: 0.34, spin: Math.atan2(dy, dx) });
+    swordSweeps.push({ group, life: 0.45, maxLife: 0.45 });
+    GAME.Effects.spark(new THREE.Vector3(from.x + dx * Math.random(), from.y + dy * Math.random(), 0), SWORD_HOLO);
+  }
+
+  // The swing itself: a crescent swept through the front of the ship.
+  function spawnSwordArc(at, angle, radius) {
+    const arc = new THREE.Mesh(new THREE.RingGeometry(radius * 0.78, radius, 24, 1, 0, Math.PI * 0.5), swordMat(0.8));
+    arc.position.set(at.x, at.y, 0.02);
+    scene.add(arc);
+    swordSweeps.push({ group: arc, arc, life: 0.32, maxLife: 0.32, spin: angle, swing: true });
   }
 
   function updateSwordSweeps(dt) {
@@ -10243,8 +10332,14 @@ GAME.CONFIG = {
       const s = swordSweeps[i];
       s.life -= dt;
       const k = Math.max(0, s.life / s.maxLife);
-      s.arc.rotation.z = s.spin + Math.PI * (0.75 + 0.75 * (1 - k));   // 135 -> 270 degrees
-      s.group.traverse((o) => { if (o.material) o.material.opacity = 0.85 * k; });
+      // The swing travels from behind the ship round to the far side; a jet
+      // trail just thins and fades where it lies.
+      if (s.swing) s.arc.rotation.z = s.spin + Math.PI * (0.75 + 0.75 * (1 - k));
+      s.group.traverse((o) => {
+        if (!o.material) return;
+        o.material.opacity = 0.85 * k;
+        if (!s.swing) o.scale.y = 0.35 + 0.65 * k;
+      });
       if (s.life <= 0) {
         scene.remove(s.group);
         s.group.traverse((o) => { if (o.material) o.material.dispose(); if (o.geometry) o.geometry.dispose(); });
@@ -10256,10 +10351,10 @@ GAME.CONFIG = {
   function swingInPlace(player, powerMul) {
     const pos = player.obj.mesh.position;
     const radius = swordBlade(player) * CONFIG.swordLinkedArcMul;
-    swordCut(pos.x, pos.y, radius, powerMul);
+    swordCut(pos.x, pos.y, radius, powerMul, 0);
     const boss = GAME.Enemies.getBoss();
     if (bossContact(pos, boss)) GAME.Enemies.damageCircle(pos.x, pos.y, radius, CONFIG.swordBossDamage * powerMul);
-    spawnSwordSweep(player, { x: pos.x, y: pos.y }, { x: pos.x, y: pos.y }, radius);
+    spawnSwordArc({ x: pos.x, y: pos.y }, 0, radius);
     player.swordT = Math.max(player.swordT || 0, CONFIG.swordDashTime);
     GAME.Audio.swordSwing();
   }
@@ -10308,19 +10403,17 @@ GAME.CONFIG = {
     end.x = THREE.MathUtils.clamp(end.x, bounds.minX, bounds.maxX);
     end.y = THREE.MathUtils.clamp(end.y, bounds.minY, bounds.maxY);
 
-    // Cut along the line travelled, then round where the ship comes to rest.
+    // The pass is flown, not teleported: the ship covers the line over a
+    // fifth of a second, cutting what it goes past as it gets there.
     const cutLen = Math.hypot(end.x - start.x, end.y - start.y);
-    const samples = Math.max(1, Math.ceil(cutLen / (radius * 0.6)));
-    for (let i = 0; i <= samples; i++) {
-      const t = i / samples;
-      swordCut(start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t, radius, powerMul);
-    }
-
-    player.obj.mesh.position.set(end.x, end.y, 0);
     player.velocity.set(0, 0);
     player.swordT = CONFIG.swordDashTime;
-    spawnSwordSweep(player, start, end, radius);
-    GAME.Effects.spark(new THREE.Vector3(end.x, end.y, 0), SWORD_HOLO);
+    player.swordDash = {
+      from: start, to: end, t: 0, dur: CONFIG.swordDashTime, radius, powerMul,
+      angle: Math.atan2(end.y - start.y, end.x - start.x), last: { x: start.x, y: start.y },
+      len: cutLen,
+    };
+    spawnSwordArc(start, player.swordDash.angle, radius);
     GAME.Audio.swordSwing();
   }
 
@@ -10685,6 +10778,7 @@ GAME.CONFIG = {
     updateTeleportTrails(dt);
     updateTeleportSwirls(dt);
     updateSwordHolds(dt);
+    updateSwordDashes(dt);
     updateSwordSweeps(dt);
   }
 
@@ -11355,7 +11449,9 @@ GAME.CONFIG = {
     GAME.Enemies.removeBulletsWhere((bp) => !!insideAny(bp.x, bp.y, 0.04));
     // Enemies (not bosses, not wall turrets) and asteroids break on walls.
     for (const e of GAME.Enemies.list()) {
-      if (e.health <= 0 || e.sizeCategory === "boss" || e.kind === "turret") continue;
+      // A boss's own escorts are exempt too: the Ram brings its arena with
+      // it, and its pods shouldn't be shredded for free by its own walls.
+      if (e.health <= 0 || e.sizeCategory === "boss" || e.kind === "turret" || e.parent) continue;
       const p = e.obj.mesh.position;
       const s = insideAny(p.x, p.y, 0.18);
       if (!s) continue;
@@ -11421,6 +11517,14 @@ GAME.CONFIG = {
     isDone: () => !piece || piece.done,
     openY: (x) => (piece && !piece.done && piece.openY ? piece.openY(x) : null),
     solidCount: () => solids.length,
+    // A wall that belongs to a fight rather than to the level: same plating,
+    // same caution stripe on its edge, but it holds still instead of
+    // scrolling past, and whoever asked for it takes it away again.
+    addStaticWall(x, y, w, h, edges) {
+      return makeSolid(x, y, w, h, { vx: 0, edges: edges || [], kind: "wall" });
+    },
+    moveStaticWall(s, x, y) { s.x = x; s.y = y; s.group.position.set(x, y, 0); syncRect(s); },
+    dropStaticWall(s) { removeSolid(s); },
     types: () => Object.keys(NAMES),
   };
 })();
