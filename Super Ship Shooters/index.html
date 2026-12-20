@@ -965,6 +965,7 @@
   <div id="host-paused" class="screen-hint host-paused" hidden>HOST PAUSED<small>your own pause button still works</small></div>
   <div id="guest-live" class="screen-hint guest-live" hidden>THE GAME IS STILL RUNNING<small>only the host can pause it — you are still in the fight</small></div>
   <div id="host-forge" class="screen-hint host-paused" hidden>HOST IS AT THE FORGE<small>upgrading — the run picks up where it left off</small></div>
+  <div id="net-waiting" class="screen-hint host-paused" hidden>WAITING FOR YOUR PARTY<small></small></div>
   <button id="touch-btn-join">TAP TO START</button>
 </div>
 
@@ -13964,7 +13965,9 @@ GAME.CONFIG = {
   const CODE_CHARS = "ACDEFGHJKMNPQRTUVWXY349";   // no look-alikes
   const SNAPSHOT_HZ = 20;
   const INPUT_HZ = 30;
-  const INTERP_DELAY = 0.12;                // draw other ships this far in the past
+  // Enough to smooth over uneven arrivals, no more: everything a guest sees
+  // is already this far behind the host, where the hits are decided.
+  const INTERP_DELAY = 0.07;
 
   let mode = "off";                         // off | hosting | joined
   let link = null;                          // the transport
@@ -13976,10 +13979,13 @@ GAME.CONFIG = {
   let clockOffset = 0;                      // guest: their clock minus ours
   let lastError = "";
   let hostIsPaused = false;
+  let waiting = false;
   let hostInShop = false, hostGameOver = false, hostBoard = null;
   let myShip = 0, hostParty = 1;
 
   const now = () => performance.now() / 1000;
+  const r2 = (v) => Math.round(v * 100) / 100;      // same precision, no strings
+  const r3 = (v) => Math.round(v * 1000) / 1000;
   function makeCode() {
     let out = "";
     for (let i = 0; i < 4; i++) out += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
@@ -14063,8 +14069,8 @@ GAME.CONFIG = {
   // --- what goes over the wire -------------------------------------------
   function shipState(p) {
     const m = p.obj.mesh.position;
-    return { id: p.id, x: +m.x.toFixed(3), y: +m.y.toFixed(3), hp: p.hp, st: p.state,
-             c: p.color, rz: +p.obj.mesh.rotation.z.toFixed(2), lv: p.lives,
+    return { id: p.id, x: r3(m.x), y: r3(m.y), hp: p.hp, st: p.state,
+             c: p.color, rz: r2(p.obj.mesh.rotation.z), lv: p.lives,
              ar: p.artifacts || 0, up: p.upg, wp: (p.weapons || []).map((w) => ({ t: w.type, a: w.ammo })) };
   }
   function snapshot() {
@@ -14072,30 +14078,30 @@ GAME.CONFIG = {
     for (const e of GAME.Enemies.list()) {
       if (e.health <= 0) continue;
       const m = e.obj.mesh.position;
-      es.push({ i: e.id, k: e.sizeCategory, t: e.type || e.kind || "", x: +m.x.toFixed(2), y: +m.y.toFixed(2),
-                rz: +e.obj.mesh.rotation.z.toFixed(2), h: e.health, mh: e.maxHealth });
+      es.push({ i: e.id, k: e.sizeCategory, t: e.type || e.kind || "", x: r2(m.x), y: r2(m.y),
+                rz: r2(e.obj.mesh.rotation.z), h: e.health, mh: e.maxHealth });
     }
     const eb = [], pb = [];
     for (const b of GAME.Enemies.bullets()) {
-      eb.push({ i: b.id, s: b.stinger ? 1 : 0, x: +b.mesh.position.x.toFixed(2), y: +b.mesh.position.y.toFixed(2) });
+      eb.push({ i: b.id, s: b.stinger ? 1 : 0, x: r2(b.mesh.position.x), y: r2(b.mesh.position.y) });
     }
     for (const b of GAME.getBullets()) {
       pb.push({ i: b.id, c: b.mesh.material.color.getHex(), k: b.kind,
-                x: +b.mesh.position.x.toFixed(2), y: +b.mesh.position.y.toFixed(2),
-                dx: +b.dir.x.toFixed(2), dy: +b.dir.y.toFixed(2) });
+                x: r2(b.mesh.position.x), y: r2(b.mesh.position.y),
+                dx: r2(b.dir.x), dy: r2(b.dir.y) });
     }
     const pk = [];
-    for (const q of GAME.Weapons.list()) pk.push({ i: q.id, t: q.type, x: +q.root.position.x.toFixed(2), y: +q.root.position.y.toFixed(2) });
+    for (const q of GAME.Weapons.list()) pk.push({ i: q.id, t: q.type, x: r2(q.root.position.x), y: r2(q.root.position.y) });
     return {
       t: "snap", at: now(),
       ships: GAME.Players.list().map(shipState),
       enemies: es, eb, pb, pickups: pk,
       rocks: GAME.Hazards.list().filter((h) => !h.dead).map((h) => ({
-        i: h.id, x: +h.mesh.position.x.toFixed(2), y: +h.mesh.position.y.toFixed(2),
-        sc: +h.scale.toFixed(2), pc: h.piece ? 1 : 0, c: h.carry ? 1 : 0,
-        rx: +h.mesh.rotation.x.toFixed(2), ry: +h.mesh.rotation.y.toFixed(2),
+        i: h.id, x: r2(h.mesh.position.x), y: r2(h.mesh.position.y),
+        sc: r2(h.scale), pc: h.piece ? 1 : 0, c: h.carry ? 1 : 0,
+        rx: r2(h.mesh.rotation.x), ry: r2(h.mesh.rotation.y),
       })),
-      orbs: GAME.Shop.orbList().map((o) => ({ x: +o.mesh.position.x.toFixed(2), y: +o.mesh.position.y.toFixed(2) })),
+      orbs: GAME.Shop.orbList().map((o) => ({ x: r2(o.mesh.position.x), y: r2(o.mesh.position.y) })),
       lines: GAME.Grapple.lineList(),
       stage: GAME.Director.info().stage,
       shop: GAME.Shop.isForgeUp() ? 1 : 0,
@@ -14140,6 +14146,7 @@ GAME.CONFIG = {
         link.send({ t: "bye", why: "This build is a different version from the host's." });
         return;
       }
+      waiting = false;                     // someone's here: let the world go
       const slot = GAME.Net.addRemotePlayer(from);
       const mine = GAME.Players.list().find((q) => q.source === slot);
       peers.set(from, { slot, shipId: mine ? mine.id : 0, lastSeen: now() });
@@ -14202,9 +14209,15 @@ GAME.CONFIG = {
   // The pair of snapshots either side of the moment we want to draw, which
   // is deliberately a little in the past so there is always something to
   // blend between.
+  //
+  // The moment is measured from the NEWEST snapshot we hold, not from a
+  // guess at the host's clock. The old way compared two machines' clocks
+  // using an offset taken at the handshake, which ignored how long that
+  // message took to arrive — so the picture could sit a quarter second
+  // further behind than intended, and things hit you before you saw them.
   function framePair() {
     if (!buffer.length) return null;
-    const want = now() + clockOffset - INTERP_DELAY;
+    const want = buffer[buffer.length - 1].at - INTERP_DELAY;
     let a = buffer[0], b = buffer[buffer.length - 1];
     for (let i = 0; i < buffer.length - 1; i++) {
       if (buffer[i].at <= want && buffer[i + 1].at >= want) { a = buffer[i]; b = buffer[i + 1]; break; }
@@ -14218,7 +14231,7 @@ GAME.CONFIG = {
       snapAcc += dt;
       if (snapAcc >= 1 / SNAPSHOT_HZ) {
         snapAcc = 0;
-        if (!link) return;
+        if (!link || peers.size === 0) return;      // nobody to tell
         if (GAME.isPlaying()) link.send(snapshot());
         else link.send({ t: "state", over: GAME.isGameOver() ? 1 : 0, party: 1 + peers.size,
                          board: GAME.runBoard ? GAME.runBoard() : null });
@@ -14239,12 +14252,14 @@ GAME.CONFIG = {
 
   function stop() {
     if (link) link.close();
+    waiting = false;
     link = null; mode = "off"; peers = new Map(); buffer = []; code = ""; status = "";
     GAME.Net.leftGame();
   }
 
   function host() {
     stop();
+    waiting = true;                        // nothing moves until they are in
     code = makeCode();
     status = "starting…";
     const make = useLocal() ? Promise.resolve(localLink(code, true)) : peerHost(code);
@@ -14283,6 +14298,9 @@ GAME.CONFIG = {
     bufferSize: () => buffer.length,
     lastSnapshot: () => (buffer.length ? buffer[buffer.length - 1] : null),
     isGuest: () => mode === "joined",
+    // Hosting with the door open and nobody through it yet.
+    waitingForParty: () => mode === "hosting" && waiting && peers.size === 0,
+    startAnyway() { waiting = false; },
     hostPaused: () => hostIsPaused,
     hostShopping: () => hostInShop,
     board: () => hostBoard,
@@ -14885,6 +14903,7 @@ GAME.CONFIG = {
   const hostPausedEl = document.getElementById("host-paused");
   const guestLiveEl = document.getElementById("guest-live");
   const hostForgeEl = document.getElementById("host-forge");
+  const netWaitingEl = document.getElementById("net-waiting");
   let healHintT = 0;
   GAME.showHealHint = (mateId) => {
     healHintEl.textContent = (GAME.isTouch ? "TAP HEAL" : "CLICK THE STICK") + " TO HEAL P" + mateId;
@@ -14899,6 +14918,13 @@ GAME.CONFIG = {
     // them, because the fight is carrying on without them.
     guestLiveEl.hidden = !(GAME.Net.isGuest() && paused && !GAME.Net.hostPaused());
     hostForgeEl.hidden = !(GAME.Net.isGuest() && GAME.Net.hostShopping() && !paused);
+    // Hosting, door open, nobody through it: the world is held still.
+    const waitingEl = netWaitingEl;
+    const waitingNow = GAME.Net.waitingForParty() && state === "PLAYING" && !paused;
+    waitingEl.hidden = !waitingNow;
+    if (waitingNow) waitingEl.querySelector("small").textContent =
+      "code " + GAME.Net.code() + " — the game is held until they join · press F to start anyway";
+    if (waitingNow && GAME.Input.isKeyPressedEdge("KeyF")) GAME.Net.startAnyway();
   }
 
   function launchRun(who) {
@@ -15064,9 +15090,43 @@ GAME.CONFIG = {
   // keeps a struggling device from spiralling: a frame that took a second
   // would otherwise ask for sixty updates at once.
   let STEP = 1 / 60;
-  const MAX_STEPS = 5;
+  // How much world a single frame may catch up on. Counted in seconds, not
+  // in steps: a 144Hz step is small, and five of those would be only 35ms, so
+  // a phone dropping to 20 frames a second would run the game in slow motion.
+  const MAX_CATCHUP = 0.1;
   let stepAcc = 0;
   GAME.setStepRate = (hz) => { STEP = 1 / Math.max(20, Math.min(240, hz)); stepAcc = 0; };
+
+  // A fixed 60Hz step on a screen that draws faster than that is a stutter you
+  // can see: at 144Hz the frames fall 6.9ms apart but a step is 16.7ms, so the
+  // world moves on some frames and not others, in a lopsided pattern. Drawing
+  // the same positions twice and then jumping two steps' worth reads as
+  // judder even at a locked frame rate.
+  //
+  // So the step is matched to the screen: one step per frame, on any screen.
+  // The rate is measured over the first second of drawing (the browser won't
+  // tell us), rounded to the nearest common refresh rate so a slightly noisy
+  // measurement doesn't leave us half a step out.
+  const RATES = [60, 75, 90, 100, 120, 144, 165, 180, 240];
+  let rateFrames = 0, rateStart = 0, rateSet = false;
+  function matchStepToScreen(nowMs) {
+    if (rateSet) return;
+    if (!rateStart) { rateStart = nowMs; return; }
+    rateFrames++;
+    const span = (nowMs - rateStart) / 1000;
+    if (span < 1) return;
+    rateSet = true;
+    const hz = rateFrames / span;
+    // Below about 55 drawn frames a second the screen isn't the limit, the
+    // machine is; leave the step at 60 so the world keeps its proper speed
+    // and the accumulator does the catching up.
+    if (hz < 55) return;
+    let best = RATES[0];
+    for (const r of RATES) if (Math.abs(r - hz) < Math.abs(best - hz)) best = r;
+    GAME.setStepRate(best);
+    GAME.screenHz = best;
+  }
+  GAME.remeasureStepRate = () => { rateSet = false; rateFrames = 0; rateStart = 0; };
 
   function stepWorld(dt) {
     safe("artifacts", () => GAME.Shop.updateWorld(dt));
@@ -15086,6 +15146,7 @@ GAME.CONFIG = {
 
   function animate() {
     requestAnimationFrame(animate);
+    matchStepToScreen(performance.now());
     const dt = Math.min(clock.getDelta(), 0.05);
     // Did the state change since the last frame? (Checked at the top so a
     // change made late in a frame — like game over → menu — is never missed.)
@@ -15205,12 +15266,23 @@ GAME.CONFIG = {
       // same number of times land in the same place, which is what online
       // play needs; it also means a long frame no longer stretches every
       // movement in the game. Drawing stays on its own clock above.
-      if (!GAME.Net.isGuest()) {
-        // A guest decides nothing: its world arrives over the wire.
-        stepAcc = Math.min(stepAcc + dt, STEP * MAX_STEPS);
-        while (stepAcc >= STEP) {
-          stepAcc -= STEP;
+      if (!GAME.Net.isGuest() && !GAME.Net.waitingForParty()) {
+        // A guest decides nothing: its world arrives over the wire. And a
+        // host with the door open waits, so the run begins for everyone at
+        // the same moment rather than halfway through a wave.
+        stepAcc = Math.min(stepAcc + dt, MAX_CATCHUP);
+        // When a frame lands within a tenth of a step of where it should,
+        // take exactly one step and keep no remainder. Without this, timing
+        // noise alone makes the odd frame take two steps or none, which is
+        // the same judder in miniature.
+        if (Math.abs(stepAcc - STEP) < STEP * 0.1) {
+          stepAcc = 0;
           stepWorld(STEP);
+        } else {
+          while (stepAcc >= STEP) {
+            stepAcc -= STEP;
+            stepWorld(STEP);
+          }
         }
       }
       const ps = GAME.Players.list();
