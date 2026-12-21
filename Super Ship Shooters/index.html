@@ -5386,6 +5386,7 @@ GAME.CONFIG = {
       if (cur.ar !== undefined) p.artifacts = cur.ar;
       if (cur.up) Object.assign(p.upg, cur.up);
       if (cur.wp) { p.weapons.length = 0; for (const w of cur.wp) p.weapons.push({ type: w.t, ammo: w.a }); }
+      try { GAME.Weapons.puppetShipSpecials(p, cur.sp); } catch (e) {}
       refreshChip(p);
     }
   }
@@ -10329,7 +10330,7 @@ GAME.CONFIG = {
       spillLines.push(line);
     }
 
-    beams.push({ player, time: CONFIG.laserDuration, outer, core, flare, spillLines, sparkTimer: 0, powerMul: powerMul || 1 });
+    beams.push({ id: GAME.eid(), player, time: CONFIG.laserDuration, outer, core, flare, spillLines, sparkTimer: 0, powerMul: powerMul || 1 });
     GAME.Audio.laserBeam(CONFIG.laserDuration);
   }
 
@@ -10340,6 +10341,37 @@ GAME.CONFIG = {
     for (const line of b.spillLines) {
       scene.remove(line);
       line.geometry.dispose(); line.material.dispose();
+    }
+  }
+
+  // Where every part of the beam sits, given the ship it comes from and how
+  // long it has left to run. Kept apart from the damage so a guest, which
+  // decides no damage at all, can still draw the same beam.
+  function layoutBeam(b, pos, endX) {
+    const noseX = pos.x + 0.25;
+    const len = endX - noseX;
+    const flick = 0.9 + 0.1 * Math.sin(b.time * 45);
+    const fade = Math.min(1, b.time / 0.25, (CONFIG.laserDuration - b.time) / 0.08 + 0.2);
+
+    b.outer.position.set(noseX + len / 2, pos.y, 0);
+    b.outer.scale.set(len, 0.7 * flick, 1);
+    b.outer.material.opacity = 0.85 * fade;
+    b.core.position.set(noseX + len / 2, pos.y, 0.01);
+    b.core.scale.set(len, 0.22 * flick, 1);
+    b.core.material.opacity = fade;
+
+    b.flare.position.set(noseX, pos.y, 0.02);
+    b.flare.scale.setScalar(0.4 * flick);
+    b.flare.material.opacity = 0.9 * fade;
+    for (const line of b.spillLines) {
+      const a = (Math.random() - 0.5) * 1.4;
+      const len2 = 0.08 + Math.random() * 0.1;
+      const pts = [
+        new THREE.Vector3(noseX, pos.y, 0.02),
+        new THREE.Vector3(noseX - Math.cos(a) * len2, pos.y + Math.sin(a) * len2, 0.02),
+      ];
+      line.geometry.setFromPoints(pts);
+      line.material.opacity = (0.4 + Math.random() * 0.4) * fade;
     }
   }
 
@@ -10356,30 +10388,7 @@ GAME.CONFIG = {
       const pos = p.obj.mesh.position;
       const noseX = pos.x + 0.25;
       const endX = bounds.maxX + 5;
-      const len = endX - noseX;
-      const flick = 0.9 + 0.1 * Math.sin(b.time * 45);
-      const fade = Math.min(1, b.time / 0.25, (CONFIG.laserDuration - b.time) / 0.08 + 0.2);
-
-      b.outer.position.set(noseX + len / 2, pos.y, 0);
-      b.outer.scale.set(len, 0.7 * flick, 1);
-      b.outer.material.opacity = 0.85 * fade;
-      b.core.position.set(noseX + len / 2, pos.y, 0.01);
-      b.core.scale.set(len, 0.22 * flick, 1);
-      b.core.material.opacity = fade;
-
-      b.flare.position.set(noseX, pos.y, 0.02);
-      b.flare.scale.setScalar(0.4 * flick);
-      b.flare.material.opacity = 0.9 * fade;
-      for (const line of b.spillLines) {
-        const a = (Math.random() - 0.5) * 1.4;
-        const len2 = 0.08 + Math.random() * 0.1;
-        const pts = [
-          new THREE.Vector3(noseX, pos.y, 0.02),
-          new THREE.Vector3(noseX - Math.cos(a) * len2, pos.y + Math.sin(a) * len2, 0.02),
-        ];
-        line.geometry.setFromPoints(pts);
-        line.material.opacity = (0.4 + Math.random() * 0.4) * fade;
-      }
+      layoutBeam(b, pos, endX);
 
       b.sparkTimer -= dt;
       const sparkNow = b.sparkTimer <= 0;
@@ -10432,7 +10441,7 @@ GAME.CONFIG = {
     const start = player.obj.mesh.position;
     group.position.set(start.x + 0.35, start.y, 0);
     scene.add(group);
-    nukes.push({ group, flame, heading: 0, life: CONFIG.nukeLife, owner: player, age: 0, powerMul: powerMul || 1 });
+    nukes.push({ id: GAME.eid(), group, flame, heading: 0, life: CONFIG.nukeLife, owner: player, age: 0, powerMul: powerMul || 1 });
     GAME.Audio.nukeLaunch();
   }
 
@@ -10441,19 +10450,24 @@ GAME.CONFIG = {
     GAME.Effects.explode(pos, 0xffb060, 1.7);
     GAME.Effects.explode(pos, n.owner.color, 1.1);
     GAME.Audio.explosion(true);
+    noteBurst("nuke", pos.x, pos.y, CONFIG.nukeBlastRadius * n.powerMul, n.owner.color);
     const blastRadius = CONFIG.nukeBlastRadius * n.powerMul;
     GAME.Enemies.damageCircle(pos.x, pos.y, blastRadius, CONFIG.nukeDamage);
     GAME.Hazards.damageCircle(pos.x, pos.y, blastRadius);
     scene.remove(n.group);
 
+    addShockwave(pos.x, pos.y, blastRadius);
+  }
+
+  function addShockwave(x, y, blastRadius) {
     const ring = new THREE.Mesh(shockwaveRingGeo, new THREE.MeshBasicMaterial({
       color: 0xffd9a0, transparent: true, opacity: 0.9, side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
-    ring.position.copy(pos);
+    ring.position.set(x, y, 0);
     ring.scale.setScalar(0.01);
     scene.add(ring);
-    shockwaves.push({ mesh: ring, life: 0.5, maxLife: 0.5, maxRadius: blastRadius });
+    shockwaves.push({ id: GAME.eid(), mesh: ring, life: 0.5, maxLife: 0.5, maxRadius: blastRadius });
   }
 
   function updateShockwaves(dt) {
@@ -10759,6 +10773,7 @@ GAME.CONFIG = {
   // A skinny jet stream down the line the ship took, with sparks coming off
   // it — not the slab of light that was flashing across the screen.
   function spawnSwordTrail(from, to) {
+    noteBurst2("swordtrail", from, to);
     const dx = to.x - from.x, dy = to.y - from.y;
     const len = Math.hypot(dx, dy);
     if (len < 0.02) return;
@@ -10778,6 +10793,7 @@ GAME.CONFIG = {
 
   // The swing itself: a crescent swept through the front of the ship.
   function spawnSwordArc(at, angle, radius) {
+    noteBurst2("swordarc", at, null, angle, radius);
     const arc = new THREE.Mesh(new THREE.RingGeometry(radius * 0.78, radius, 24, 1, 0, Math.PI * 0.5), swordMat(0.8));
     arc.position.set(at.x, at.y, 0.02);
     scene.add(arc);
@@ -10930,7 +10946,7 @@ GAME.CONFIG = {
     mesh.add(staticPoints);
 
     scene.add(mesh);
-    emps.push({ mesh, staticPoints, life: CONFIG.empLife, owner: player, age: 0, powerMul: powerMul || 1 });
+    emps.push({ id: GAME.eid(), mesh, staticPoints, life: CONFIG.empLife, owner: player, age: 0, powerMul: powerMul || 1 });
     GAME.Audio.empLaunch();
   }
 
@@ -10950,6 +10966,7 @@ GAME.CONFIG = {
     const pos = e.mesh.position.clone();
     GAME.Effects.spark(pos, EMP_HOLO);
     GAME.Audio.empZap();
+    noteBurst("emp", pos.x, pos.y, CONFIG.empBlastRadius * (e.powerMul || 1), EMP_HOLO);
     scene.remove(e.mesh);
 
     // Expanding wireframe "lattice" sphere marking the blast, plus a ring
@@ -11081,7 +11098,7 @@ GAME.CONFIG = {
     const { group, glow } = buildDeployedMine(MINE_HOLO);
     group.position.copy(player.obj.mesh.position);
     scene.add(group);
-    mines.push({ group, glow, armTimer: CONFIG.mineArmDelay, armed: false, life: 20, powerMul: powerMul || 1 });
+    mines.push({ id: GAME.eid(), group, glow, armTimer: CONFIG.mineArmDelay, armed: false, life: 20, powerMul: powerMul || 1 });
   }
 
   function updateMines(dt) {
@@ -11102,6 +11119,7 @@ GAME.CONFIG = {
         if (GAME.Enemies.chainKill(p.x, p.y, triggerR, chainR)) {
           GAME.Effects.explode(p.clone(), MINE_HOLO, 1.2);
           GAME.Audio.explosion(true);
+          noteBurst("mine", p.x, p.y, chainR, MINE_HOLO);
           GAME.Hazards.damageCircle(p.x, p.y, triggerR);
           spawnMineBlastRing(p.clone(), chainR);
           scene.remove(m.group);
@@ -11256,6 +11274,8 @@ GAME.CONFIG = {
     updateSwordSweeps(dt);
   }
 
+  function resetAllWithViews() { clearViews(); bursts = []; resetAll(); }
+
   function resetAll() {
     for (const pk of pickups.slice()) removePickup(pk);
     for (const b of beams) removeBeam(b);
@@ -11303,9 +11323,176 @@ GAME.CONFIG = {
     return () => { for (const m of extra) scene.remove(m); resetAll(); };
   }
 
+
+  // --- Specials over the wire ---------------------------------------------
+  //
+  // Lasers, nukes, mines, EMPs and blast rings live only on the machine that
+  // fired them, so a guest saw a teammate's special do damage with nothing on
+  // screen to explain it. The host lists what is active; a guest builds the
+  // very same objects with the very same builders and moves them to where it
+  // is told, running none of the logic.
+  const SP = { beam: 0, nuke: 1, mine: 2, emp: 3 };
+
+  // One-shot bursts: a blast is over in half a second, too quick to track
+  // frame by frame, so the host says it happened and a guest plays it.
+  let bursts = [];
+  function noteBurst(kind, x, y, r, color) {
+    if (!GAME.Net.isHost || !GAME.Net.isHost()) return;
+    const q = (v) => Math.round(v * 100) / 100;
+    bursts.push({ k: kind, x: q(x), y: q(y), r: q(r || 0), c: color || 0xffd9a0 });
+    if (bursts.length > 24) bursts.shift();
+  }
+  // The sword's own flashes: the stream down the line it travelled and the
+  // crescent of the swing. Both are drawn and then gone, so they travel as
+  // one-shots like the blasts do.
+  function noteBurst2(kind, a, bTo, ang, r) {
+    if (!GAME.Net.isHost || !GAME.Net.isHost()) return;
+    const q = (v) => Math.round(v * 100) / 100;
+    bursts.push({ k: kind, x: q(a.x), y: q(a.y),
+                  x2: bTo ? q(bTo.x) : 0, y2: bTo ? q(bTo.y) : 0,
+                  ang: ang === undefined ? 0 : q(ang), r: q(r || 0) });
+    if (bursts.length > 24) bursts.shift();
+  }
+  function takeBursts() { const b = bursts; bursts = []; return b; }
+  function playBursts(list) {
+    for (const b of list || []) {
+      if (b.k === "nuke") {
+        GAME.Effects.explode(new THREE.Vector3(b.x, b.y, 0), b.c, 1.1);
+        GAME.Audio.explosion(true);
+        addShockwave(b.x, b.y, b.r);
+      } else if (b.k === "emp") {
+        GAME.Effects.explode(new THREE.Vector3(b.x, b.y, 0), 0x8fe9ff, 0.8);
+        addShockwave(b.x, b.y, b.r);
+      } else if (b.k === "mine") {
+        GAME.Effects.explode(new THREE.Vector3(b.x, b.y, 0), 0xffb060, 0.9);
+        GAME.Audio.explosion(false);
+        addShockwave(b.x, b.y, b.r);
+      } else if (b.k === "swordtrail") {
+        spawnSwordTrail({ x: b.x, y: b.y }, { x: b.x2, y: b.y2 });
+        GAME.Audio.swordSwing && GAME.Audio.swordSwing();
+      } else if (b.k === "swordarc") {
+        spawnSwordArc({ x: b.x, y: b.y }, b.ang, b.r || 0.5);
+      }
+    }
+  }
+  function netSpecials() {
+    const out = [];
+    const q = (v) => Math.round(v * 100) / 100;
+    for (const b of beams) out.push({ i: b.id, k: SP.beam, o: b.player.id, t: q(b.time) });
+    for (const n of nukes) {
+      const m = n.group.position;
+      out.push({ i: n.id, k: SP.nuke, x: q(m.x), y: q(m.y), rz: q(n.group.rotation.z), o: n.owner.id });
+    }
+    for (const m of mines) {
+      const g = m.group.position;
+      out.push({ i: m.id, k: SP.mine, x: q(g.x), y: q(g.y), a: m.armed ? 1 : 0 });
+    }
+    for (const e of emps) {
+      const m = e.mesh.position;
+      out.push({ i: e.id, k: SP.emp, x: q(m.x), y: q(m.y), o: e.owner.id });
+    }
+    return out;
+  }
+
+  // Guest side. Views are keyed by the host's id and built by the real
+  // builders, so they look exactly like the host's: the builders push onto
+  // the same arrays, which on a guest nothing ever steps.
+  let views = new Map();
+  function ownerOf(id) {
+    const ps = GAME.Players.list();
+    return ps.find((q) => q.id === id) || ps[0] || null;
+  }
+  function buildView(sn) {
+    const owner = ownerOf(sn.o);
+    if (!owner) return null;
+    const take = (arr) => arr.length ? arr.pop() : null;   // the builder just pushed it
+    if (sn.k === SP.beam) { startBeam(owner, 1); return { k: sn.k, o: take(beams) }; }
+    if (sn.k === SP.nuke) { launchNuke(owner, 1); return { k: sn.k, o: take(nukes) }; }
+    if (sn.k === SP.mine) { dropMine(owner, 1); return { k: sn.k, o: take(mines) }; }
+    if (sn.k === SP.emp) { launchEmp(owner, 1); return { k: sn.k, o: take(emps) }; }
+    return null;
+  }
+  function dropView(v) {
+    if (!v || !v.o) return;
+    if (v.k === SP.beam) removeBeam(v.o);
+    else if (v.k === SP.nuke) { scene.remove(v.o.group); }
+    else if (v.k === SP.mine) { scene.remove(v.o.group); }
+    else if (v.k === SP.emp) { scene.remove(v.o.mesh); }
+  }
+  function puppetSpecials(list) {
+    const want = new Map((list || []).map((q) => [q.i, q]));
+    for (const [id, v] of views) if (!want.has(id)) { dropView(v); views.delete(id); }
+    for (const sn of want.values()) {
+      let v = views.get(sn.i);
+      if (!v) { v = buildView(sn); if (!v) continue; views.set(sn.i, v); }
+      const o = v.o;
+      if (sn.k === SP.beam) {
+        const owner = ownerOf(sn.o);
+        if (owner) { o.time = sn.t; layoutBeam(o, owner.obj.mesh.position, GAME.getPlayBounds().maxX + 5); }
+      } else if (sn.k === SP.nuke) {
+        o.group.position.set(sn.x, sn.y, 0);
+        o.group.rotation.z = sn.rz;
+      } else if (sn.k === SP.mine) {
+        o.group.position.set(sn.x, sn.y, 0);
+        if (sn.a && o.glow) o.glow.material.opacity = 0.9;
+      } else if (sn.k === SP.emp) {
+        o.mesh.position.set(sn.x, sn.y, 0);
+      }
+    }
+  }
+  // A guest never steps the weapons, so the mirrored visuals would hang in
+  // the air for ever. These updaters only move and fade their own meshes —
+  // no damage, no decisions — so a guest can run them on its own.
+  function updateViews(dt) {
+    updateShockwaves(dt);
+    updateSwordSweeps(dt);
+    for (let i = shields.length - 1; i >= 0; i--) {
+      const sh = shields[i], pl = sh.player;
+      if (!pl || pl.shieldTimer <= 0 || pl.state !== "ALIVE") {
+        scene.remove(sh.mesh); sh.mesh.material.dispose(); shields.splice(i, 1); continue;
+      }
+      const pp = pl.obj.mesh.position;
+      sh.mesh.position.set(pp.x + CONFIG.shieldOffsetX, pp.y, 0.02);
+      sh.mesh.visible = pl.dodgeTimer <= 0;
+      const flicker = 0.85 + 0.15 * Math.sin(pl.shieldTimer * 14);
+      sh.mesh.material.opacity = 0.85 * flicker * Math.min(1, pl.shieldTimer / 0.3);
+    }
+  }
+
+  // A ship's own special state: the shield bubble round it and the sword it
+  // is holding up ready to strike.
+  function shipSpecials(p) {
+    const h = swordHolds.get(p);
+    return { sh: p.shieldTimer > 0 ? Math.round(p.shieldTimer * 100) / 100 : 0,
+             sw: h ? Math.round(Math.atan2(h.dir.y, h.dir.x) * 100) / 100 : null };
+  }
+  function puppetShipSpecials(p, st) {
+    if (!st) return;
+    p.shieldTimer = st.sh || 0;
+    if (p.shieldTimer > 0 && !shields.some((q) => q.player === p)) {
+      const mesh = buildShieldMesh();
+      scene.add(mesh);
+      shields.push({ player: p, mesh, powerMul: 1 });
+    }
+    const h = swordHolds.get(p);
+    if (st.sw === null || st.sw === undefined) { if (h) dropSwordHold(p); return; }
+    if (!h) { swordHolds.set(p, buildSwordHold(p)); }
+    const hh = swordHolds.get(p);
+    if (hh) {
+      hh.dir = { x: Math.cos(st.sw), y: Math.sin(st.sw) };
+      if (hh.arrow) hh.arrow.rotation.z = st.sw;
+      if (hh.edge) hh.edge.rotation.z = st.sw;
+    }
+  }
+
+  function clearViews() {
+    for (const [, v] of views) dropView(v);
+    views = new Map();
+  }
   GAME.Weapons = {
-    prewarm,
-    update, resetAll, list: () => pickups, collectPickup, spawnPickup,
+    prewarm, netSpecials, puppetSpecials, clearViews, takeBursts, playBursts,
+    updateViews, shipSpecials, puppetShipSpecials,
+    update, resetAll: resetAllWithViews, list: () => pickups, collectPickup, spawnPickup,
     byId: (id) => pickups.find((q) => q.id === id) || null,
     // Guest side: the weapons lying about the level.
     puppetPickups(list, listB, k) {
@@ -14118,7 +14305,8 @@ GAME.CONFIG = {
     const m = p.obj.mesh.position;
     return { id: p.id, sr: p.source, x: r3(m.x), y: r3(m.y), hp: p.hp, st: p.state,
              c: p.color, rz: r2(p.obj.mesh.rotation.z), lv: p.lives,
-             ar: p.artifacts || 0, up: p.upg, wp: (p.weapons || []).map((w) => ({ t: w.type, a: w.ammo })) };
+             ar: p.artifacts || 0, up: p.upg, wp: (p.weapons || []).map((w) => ({ t: w.type, a: w.ammo })),
+             sp: GAME.Weapons.shipSpecials(p) };
   }
   function snapshot() {
     const es = [];
@@ -14141,6 +14329,8 @@ GAME.CONFIG = {
     for (const q of GAME.Weapons.list()) pk.push({ i: q.id, t: q.type, x: r2(q.root.position.x), y: r2(q.root.position.y) });
     return {
       t: "snap", at: now(),
+      sp: GAME.Weapons.netSpecials(),
+      bu: GAME.Weapons.takeBursts(),
       ships: GAME.Players.list().map(shipState),
       enemies: es, eb, pb, pickups: pk,
       rocks: GAME.Hazards.list().filter((h) => !h.dead).map((h) => ({
@@ -14225,6 +14415,7 @@ GAME.CONFIG = {
       GAME.Net.becomeGuest(body.slot);
       return;
     }
+    if (body.t === "launch") { GAME.Net.hostLaunching(); return; }
     if (body.t === "bye") { lastError = body.why || "The host closed the game."; stop(); return; }
     if (body.t === "state") {
       // Between runs: follow the host onto the score board and back again.
@@ -14234,6 +14425,7 @@ GAME.CONFIG = {
         GAME.Net.hostGameOver(hostGameOver);
       }
       hostParty = body.party || 1;
+      hostIsPaused = false; hostInShop = false;    // the host is between runs
       if (!body.over) { buffer = []; GAME.Net.hostAtMenu(); }
       return;
     }
@@ -14252,6 +14444,10 @@ GAME.CONFIG = {
         hostGameOver = !!body.over;
         GAME.Net.hostGameOver(hostGameOver);
       }
+      // One-shots are played as they arrive, not when the drawing clock
+      // reaches them: they are a flash and a noise, and holding them back
+      // would only lose them when the buffer rolls over.
+      if (body.bu && body.bu.length) { try { GAME.Weapons.playBursts(body.bu); } catch (e) {} }
       buffer.push(body);
       // Half a second of history is plenty to interpolate across; more only
       // means a guest could end up drawing a world that is seconds old.
@@ -14338,7 +14534,7 @@ GAME.CONFIG = {
     if (link) link.close();
     waiting = false;
     link = null; mode = "off"; peers = new Map(); buffer = []; code = ""; status = "";
-    renderAt = 0;
+    renderAt = 0; hostIsPaused = false; hostInShop = false;
     GAME.Net.leftGame();
   }
 
@@ -14379,6 +14575,7 @@ GAME.CONFIG = {
     // Pilots in the party who are not sitting at this machine: the people
     // connected to us as host, or the host themselves if we joined.
     remoteSeats: () => (mode === "hosting" ? [...peers.values()].map((q) => q.slot) : []),
+    sendLaunch() { if (mode === "hosting" && link && peers.size) link.send({ t: "launch" }); },
     partySize: () => (mode === "hosting" ? peers.size : mode === "joined" ? Math.max(1, hostParty) : 0),
     puppetShots: puppetPlayerShots,
     bufferSize: () => buffer.length,
@@ -14974,10 +15171,16 @@ GAME.CONFIG = {
       GAME.Menu.cursorReset();
       state = "MENU";
     },
+    // The host has pressed Start: fly off the title screen alongside them.
+    hostLaunching() {
+      if (!GAME.Net.isGuest() || state !== "MENU") return;
+      safe("net-launch", () => GAME.Title.launch(() => {}));
+    },
     hostPlaying() {
       if (!GAME.Net.isGuest()) return;
       if (state === "MENU" || state === "GAMEOVER") {
         resetWorld();
+        GAME.Title.hide();
         state = "PLAYING";
         paused = false;
       }
@@ -15005,6 +15208,7 @@ GAME.CONFIG = {
       safe("net-pickups", () => GAME.Weapons.puppetPickups(a.pickups || [], b.pickups, k));
       safe("net-orbs", () => GAME.Shop.puppetOrbs(a.orbs || []));
       safe("net-lines", () => GAME.Grapple.puppetLines(a.lines || []));
+      safe("net-specials", () => GAME.Weapons.puppetSpecials(b.sp || a.sp || []));
     },
   });
 
@@ -15024,11 +15228,12 @@ GAME.CONFIG = {
     if (healHintT > 0) { healHintT -= dt; healHintEl.hidden = false; } else healHintEl.hidden = true;
     // A guest's screen is the host's world, so when the host pauses, it stops
     // dead. Say so, rather than leaving them wondering if it crashed.
-    hostPausedEl.hidden = !(GAME.Net.isGuest() && GAME.Net.hostPaused() && !paused);
+    const inRun = state === "PLAYING";
+    hostPausedEl.hidden = !(inRun && GAME.Net.isGuest() && GAME.Net.hostPaused() && !paused);
     // A guest's pause stops nothing but their own view of the menu — warn
     // them, because the fight is carrying on without them.
-    guestLiveEl.hidden = !(GAME.Net.isGuest() && paused && !GAME.Net.hostPaused());
-    hostForgeEl.hidden = !(GAME.Net.isGuest() && GAME.Net.hostShopping() && !paused);
+    guestLiveEl.hidden = !(inRun && GAME.Net.isGuest() && paused && !GAME.Net.hostPaused());
+    hostForgeEl.hidden = !(inRun && GAME.Net.isGuest() && GAME.Net.hostShopping() && !paused);
     // Hosting, door open, nobody through it: the world is held still.
     const waitingEl = netWaitingEl;
     const waitingNow = GAME.Net.waitingForParty() && state === "PLAYING" && !paused;
@@ -15039,6 +15244,7 @@ GAME.CONFIG = {
   }
 
   function launchRun(who) {
+    GAME.Net.sendLaunch();
     GAME.Title.launch(() => {
       resetWorld();
       GAME.Score.reset();
@@ -15384,6 +15590,9 @@ GAME.CONFIG = {
       // same number of times land in the same place, which is what online
       // play needs; it also means a long frame no longer stretches every
       // movement in the game. Drawing stays on its own clock above.
+      // A guest steps nothing, so the mirrored specials need their own nudge
+      // each frame to move and fade.
+      if (GAME.Net.isGuest()) safe("net-views", () => GAME.Weapons.updateViews(dt));
       if (!GAME.Net.isGuest() && !GAME.Net.waitingForParty()) {
         // A guest decides nothing: its world arrives over the wire. And a
         // host with the door open waits, so the run begins for everyone at
