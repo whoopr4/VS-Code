@@ -177,11 +177,22 @@
   /* Fullscreen belongs where a window's own controls live. */
   #fs-corner {
     position: fixed; top: calc(8px + env(safe-area-inset-top, 0px));
-    right: calc(8px + env(safe-area-inset-right, 0px)); z-index: 55;
-    font-family: inherit; font-size: 12px; font-weight: 700; letter-spacing: 0.08em;
+    right: calc(8px + env(safe-area-inset-right, 0px)); z-index: 120;
+    font-family: inherit; font-size: 13px; font-weight: 700; letter-spacing: 0.08em;
     color: #cfe9ff; background: rgba(6,10,24,0.72); border: 1px solid var(--panel-border);
-    border-radius: 7px; padding: 5px 10px; cursor: pointer;
+    border-radius: 7px; padding: 9px 13px; cursor: pointer;
     backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  }
+  /* A thumb needs more than a mouse does. */
+  @media (pointer: coarse) {
+    #fs-corner { font-size: 14px; padding: 11px 15px; }
+  }
+  #fs-note {
+    position: fixed; top: calc(52px + env(safe-area-inset-top, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px)); z-index: 120;
+    max-width: min(300px, 78vw); font-size: 12px; line-height: 1.45;
+    color: #e8f3ff; background: rgba(6,10,24,0.92); border: 1px solid var(--panel-border);
+    border-radius: 8px; padding: 9px 11px;
   }
   #fs-corner:hover { filter: brightness(1.3); }
   body[data-state="PLAYING"] #fs-corner { opacity: 0.25; }
@@ -894,7 +905,6 @@
   <button id="btn-resume" class="menu-btn">Resume</button>
   <div class="sound-toggles"><button id="btn-gfx" class="menu-btn sound-btn" type="button">Graphics</button><button id="btn-music" class="menu-btn sound-btn" type="button">Music: ON</button><button id="btn-voice" class="menu-btn sound-btn" type="button" hidden>Voice: ON</button></div>
   <button class="menu-btn sound-btn" type="button" data-controls>Controls</button>
-  <button class="menu-btn sound-btn" type="button" data-fullscreen hidden>Fullscreen</button>
   <section id="net-panel" class="net-panel">
     <h2>ONLINE</h2>
     <div id="net-status" class="net-status">Not connected</div>
@@ -945,6 +955,8 @@
   </section>
 </div>
 
+<button id="fs-corner" type="button" data-fullscreen>⛶ Fullscreen</button>
+<div id="fs-note" hidden></div>
 <div id="touch-panel-bg"></div>
 <div id="mobile-controls">
   <div id="touch-left-zone">
@@ -960,7 +972,6 @@
     <button id="touch-btn-auto" class="touch-btn on">AUTO<br>FIRE</button>
     <button id="touch-btn-dodge" class="touch-btn">DODGE</button>
   </div>
-  <button id="fs-corner" type="button" data-fullscreen hidden>⛶ Fullscreen</button>
   <div id="heal-hint" class="screen-hint" hidden></div>
   <div id="host-paused" class="screen-hint host-paused" hidden>HOST PAUSED<small>your own pause button still works</small></div>
   <div id="guest-live" class="screen-hint guest-live" hidden>THE GAME IS STILL RUNNING<small>only the host can pause it — you are still in the fight</small></div>
@@ -14235,11 +14246,13 @@ GAME.CONFIG = {
     ch.onmessage = (ev) => {
       const m = ev.data;
       if (!m || m.from === tag) return;      // ignore our own
+      if (m.to && m.to !== tag) return;      // meant for somebody else
       if (handler) handler(m.body, m.from);
     };
     return {
       kind: "local",
       send(body) { ch.postMessage({ from: tag, body }); },
+      sendTo(to, body) { ch.postMessage({ from: tag, to: "guest", body }); },
       onMessage(fn) { handler = fn; },
       close() { try { ch.close(); } catch (e) {} },
     };
@@ -14267,6 +14280,9 @@ GAME.CONFIG = {
       peer.on("open", () => res({
         kind: "peer",
         send(body) { for (const c of conns) if (c.open) c.send(body); },
+        // One guest only: a welcome names a seat, and broadcasting it would
+        // hand every guest the same one.
+        sendTo(to, body) { for (const c of conns) if (c.open && c.peer === to) c.send(body); },
         onMessage(fn) { handler = fn; },
         close() { try { peer.destroy(); } catch (e) {} },
       }));
@@ -14284,7 +14300,7 @@ GAME.CONFIG = {
       const peer = new window.Peer();
       let handler = null;
       peer.on("open", () => {
-        const c = peer.connect(PREFIX + room, { reliable: false });
+        const c = peer.connect(PREFIX + room, { reliable: true });
         c.on("open", () => res({
           kind: "peer",
           send(body) { if (c.open) c.send(body); },
@@ -14384,10 +14400,17 @@ GAME.CONFIG = {
         return;
       }
       waiting = false;                     // someone's here: let the world go
+      const known = peers.get(from);
+      if (known) {                                 // a repeat: answer again
+        const mine0 = GAME.Players.list().find((q) => q.source === known.slot);
+        known.lastSeen = now();
+        sendOne(from, { t: "welcome", slot: known.slot, shipId: mine0 ? mine0.id : 0, protocol: PROTOCOL, at: now() });
+        return;
+      }
       const slot = GAME.Net.addRemotePlayer(from);
       const mine = GAME.Players.list().find((q) => q.source === slot);
       peers.set(from, { slot, lastSeen: now() });
-      link.send({ t: "welcome", slot, shipId: mine ? mine.id : 0, protocol: PROTOCOL, at: now() });
+      sendOne(from, { t: "welcome", slot, shipId: mine ? mine.id : 0, protocol: PROTOCOL, at: now() });
       status = peers.size + " joined";
       return;
     }
@@ -14411,6 +14434,8 @@ GAME.CONFIG = {
       myShip = body.shipId || 0;
       clockOffset = body.at - now();
       mySlot = body.slot || "";
+      clearTimeout(helloTimer); helloTimer = null;
+      status = "connected";
       status = "connected";
       GAME.Net.becomeGuest(body.slot);
       return;
@@ -14469,6 +14494,11 @@ GAME.CONFIG = {
   // twenty updates a second however fast the screen draws, which looks like
   // a terrible frame rate even though the game is running fine.
   // Which ship belongs to a given seat, as things stand now.
+  function sendOne(to, body) {
+    if (!link) return;
+    if (link.sendTo) link.sendTo(to, body); else link.send(body);
+  }
+
   function shipIdOf(slot) {
     const p = GAME.Players.list().find((q) => q.source === slot);
     return p ? p.id : 0;
@@ -14535,6 +14565,7 @@ GAME.CONFIG = {
     waiting = false;
     link = null; mode = "off"; peers = new Map(); buffer = []; code = ""; status = "";
     renderAt = 0; hostIsPaused = false; hostInShop = false;
+    mySlot = ""; clearTimeout(helloTimer); helloTimer = null;
     GAME.Net.leftGame();
   }
 
@@ -14552,17 +14583,57 @@ GAME.CONFIG = {
     }).catch((e) => { lastError = String(e && e.message || e); status = "failed"; throw e; });
   }
 
+  // Characters a code can never contain, so a misread 0-for-O or 8-for-B is
+  // caught here rather than as a baffling silence.
+  function badCodeChars(c) {
+    const bad = [];
+    for (const ch of c) if (CODE_CHARS.indexOf(ch) < 0 && bad.indexOf(ch) < 0) bad.push(ch);
+    return bad;
+  }
+
   function join(room) {
     stop();
     code = (room || "").toUpperCase().trim();
-    status = "connecting…";
+    const bad = badCodeChars(code);
+    if (bad.length) {
+      lastError = "no code contains " + bad.join(" or ") + " — codes never use B, I, L, O, S, Z, or any digit but 3, 4 and 9";
+      status = "failed";
+      return Promise.reject(new Error(lastError));
+    }
+    status = "loading networking…";
     const make = useLocal() ? Promise.resolve(localLink(code, false)) : peerJoin(code);
-    return make.then((l) => {
+    // Nothing worse than a button that does nothing: if we are still trying
+    // after this long, say so and say where it got stuck.
+    const giveUp = new Promise((_, rej) => setTimeout(() => {
+      rej(new Error("gave up while " + status + " — check both devices are online and the code is right"));
+    }, 12000));
+    return Promise.race([make, giveUp]).then((l) => {
       link = l; mode = "joined";
+      status = "saying hello…";
       l.onMessage(onHostMessage);
-      l.send({ t: "hello", protocol: PROTOCOL });
+      sayHello();
       return code;
-    }).catch((e) => { lastError = String(e && e.message || e); status = "failed"; throw e; });
+    }).catch((e) => { lastError = String(e && e.message || e); status = "failed"; stop(); throw e; });
+  }
+
+  // Keep asking until the host answers. The reply (a welcome) is what sets
+  // our seat, so until it lands we are connected to nothing in particular.
+  let helloTimer = null;
+  function sayHello() {
+    let tries = 0;
+    const ping = () => {
+      if (mode !== "joined" || !link) return;
+      if (mySlot) { status = "connected"; return; }       // welcomed
+      if (++tries > 12) {
+        lastError = "the host never answered — are they still hosting that code?";
+        status = "failed"; stop(); return;      // back to the buttons, ready to retry
+      }
+      try { link.send({ t: "hello", protocol: PROTOCOL }); } catch (e) {}
+      status = "waiting for the host (" + tries + ")";
+      helloTimer = setTimeout(ping, 600);
+    };
+    clearTimeout(helloTimer);
+    ping();
   }
 
   GAME.Net = Object.assign(GAME.Net || {}, {
@@ -15084,15 +15155,18 @@ GAME.CONFIG = {
     btnHost.hidden = m !== "off";
     btnJoin.hidden = m !== "off";
     netCodeEl.hidden = m !== "off";
-    btnJoin.disabled = netCodeEl.value.trim().length < 4;
     btnLeave.hidden = m === "off";
     const err = GAME.Net.error();
     if (m === "hosting") {
       netStatusEl.innerHTML = "Your code: <b>" + GAME.Net.code() + "</b><br>" + GAME.Net.status();
     } else if (m === "joined") {
       netStatusEl.textContent = "Joined " + GAME.Net.code() + " — " + GAME.Net.status();
+    } else if (err) {
+      netStatusEl.innerHTML = '<b style="color:#ff9a7a">Could not connect</b><br>' +
+        String(err).replace(/[<>&]/g, "") +
+        '<br><span style="opacity:0.75">Both devices need to be online — being on the same WiFi is not enough on its own.</span>';
     } else {
-      netStatusEl.textContent = err ? ("Not connected · " + err) : "Not connected";
+      netStatusEl.textContent = "Not connected";
     }
   }
   btnHost.addEventListener("click", () => {
@@ -15101,11 +15175,13 @@ GAME.CONFIG = {
     netRefresh();
   });
   netCodeEl.addEventListener("input", () => {
-    btnJoin.disabled = netCodeEl.value.trim().length < 4;
+    // Phone keyboards love a capital and a trailing space; take what is
+    // typed and keep only what a code can be made of.
+    const up = (netCodeEl.value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (up !== netCodeEl.value) netCodeEl.value = up;
   });
-  btnJoin.disabled = true;
   btnJoin.addEventListener("click", () => {
-    const c = (netCodeEl.value || "").toUpperCase().trim();
+    const c = (netCodeEl.value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (c.length < 4) { netStatusEl.textContent = "Type the host's four-character code."; return; }
     netStatusEl.textContent = "Connecting…";
     GAME.Net.join(c).then(netRefresh).catch(netRefresh);
@@ -15349,23 +15425,54 @@ GAME.CONFIG = {
 
   // Fullscreen — on Android the address bar and nav bar eat a third of the
   // screen, which matters most when a controller is doing the driving.
-  // (iPhone Safari offers no fullscreen API, so the buttons stay hidden.)
+  //
+  // The button used to hide itself whenever the browser said fullscreen was
+  // not available, which is exactly the case on an iPhone and inside a frame
+  // that was not given permission — so on the devices where the screen is
+  // tightest, there was no button at all and nothing to explain why. It is
+  // always there now, and says what to do instead when it cannot do it.
   const fsBtns = Array.from(document.querySelectorAll("[data-fullscreen]"));
+  const standalone = !!(window.matchMedia && window.matchMedia("(display-mode: standalone)").matches)
+    || window.navigator.standalone === true;
   const fsSupported = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
   const fsOn = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+  const inFrame = window.self !== window.top;
+  function fsAdvice() {
+    if (inFrame) return "This page is in a frame that won't allow fullscreen. Open the game in its own tab.";
+    if (/iPhone|iPad|iPod/i.test(navigator.userAgent))
+      return "iPhone has no fullscreen button in the browser. Tap Share, then Add to Home Screen, and open it from there.";
+    return "Your browser wouldn't allow fullscreen here.";
+  }
   function refreshFsBtns() {
-    for (const b of fsBtns) { b.hidden = !fsSupported; b.textContent = fsOn() ? "Exit fullscreen" : "Fullscreen"; }
+    for (const b of fsBtns) {
+      b.hidden = standalone;                      // already filling the screen
+      b.textContent = fsOn() ? "⛶ Exit fullscreen" : "⛶ Fullscreen";
+    }
   }
   for (const b of fsBtns) {
     b.addEventListener("click", (e) => {
       e.stopPropagation();
       const el = document.documentElement;
+      const fail = () => { b.textContent = "⛶ Fullscreen"; showFsNote(fsAdvice()); };
       try {
         if (fsOn()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-        else (el.requestFullscreen || el.webkitRequestFullscreen).call(el);
-      } catch (err) { console.warn("fullscreen:", err && err.message); }
+        else if (!fsSupported) { fail(); }
+        else {
+          const r = (el.requestFullscreen || el.webkitRequestFullscreen).call(el);
+          if (r && r.catch) r.catch(fail);
+        }
+      } catch (err) { fail(); }
       b.blur();
     });
+  }
+  let fsNoteT = null;
+  function showFsNote(text) {
+    const note = document.getElementById("fs-note");
+    if (!note) return;
+    note.textContent = text;
+    note.hidden = false;
+    clearTimeout(fsNoteT);
+    fsNoteT = setTimeout(() => { note.hidden = true; }, 6000);
   }
   for (const ev of ["fullscreenchange", "webkitfullscreenchange"]) {
     document.addEventListener(ev, () => { refreshFsBtns(); GAME.relayout(); });
