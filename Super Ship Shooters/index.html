@@ -41,7 +41,9 @@
     position: fixed;
     top: calc(14px + env(safe-area-inset-top, 0px));
     left: 14px;
-    right: 14px;
+    /* The fullscreen button sits in this corner, so the HUD stops short of
+       it — otherwise it lands on top of the pause button. */
+    right: calc(14px + var(--fs-gap, 56px) + env(safe-area-inset-right, 0px));
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
@@ -185,7 +187,14 @@
   }
   /* A thumb needs more than a mouse does. */
   @media (pointer: coarse) {
-    #fs-corner { font-size: 14px; padding: 11px 15px; }
+    #fs-corner { font-size: 15px; padding: 10px 12px; }
+  }
+  /* On a phone, and on any narrow screen, show the icon alone. */
+  @media (pointer: coarse), (max-width: 760px) {
+    #fs-corner .fs-word { display: none; }
+  }
+  @media not all and (pointer: coarse) {
+    body { --fs-gap: 130px; }
   }
   #fs-note {
     position: fixed; top: calc(52px + env(safe-area-inset-top, 0px));
@@ -739,6 +748,11 @@
   #touch-right > * { position: absolute; pointer-events: auto; }
   #aim-zone { right: 0; bottom: 0; width: 112px; height: 112px; touch-action: none; }
   #aim-zone .stick { left: 56px; top: 56px; }
+  /* The touch buttons cover a good part of a phone screen, so they rest
+     faded and come up to full when a thumb is on them. */
+  #mobile-controls .touch-btn, #mobile-controls .stick { opacity: 0.42; }
+  #mobile-controls .touch-btn.pressed, #mobile-controls .touch-btn:active { opacity: 0.95; }
+  #mobile-controls .stick.active { opacity: 0.8; }
   .touch-btn {
     font-family: inherit; font-weight: 800; color: #fff; letter-spacing: 0.03em;
     background: rgba(255,255,255,0.09); border: 1.5px solid rgba(255,255,255,0.25);
@@ -781,7 +795,9 @@
   body.touch .slot { width: 25px; height: 25px; }
   body.touch .slot img { width: 23px; height: 23px; }
   body.touch.portrait #player-bar { top: calc(var(--game-h, 60vh) + 8px); max-width: 94vw; z-index: 31; }
-  body.touch #hud { top: calc(8px + env(safe-area-inset-top, 0px)); left: 8px; right: 8px; }
+  body.touch #hud { top: calc(8px + env(safe-area-inset-top, 0px)); left: 8px;
+    /* leave the top-right corner to the fullscreen button */
+    right: calc(8px + 50px + env(safe-area-inset-right, 0px)); }
   /* Phone screens are small and the HUD floats over the action, so keep it
      compact and let the game show through it. */
   body.touch #player-bar { transform: translateX(-50%) scale(0.82); transform-origin: top center; }
@@ -955,7 +971,7 @@
   </section>
 </div>
 
-<button id="fs-corner" type="button" data-fullscreen>⛶ Fullscreen</button>
+<button id="fs-corner" type="button" data-fullscreen aria-label="Fullscreen">⛶<span class="fs-word"> Fullscreen</span></button>
 <div id="fs-note" hidden></div>
 <div id="touch-panel-bg"></div>
 <div id="mobile-controls">
@@ -3857,7 +3873,18 @@ GAME.CONFIG = {
     embers.n = 0; smoke.n = 0; embers.geo.setDrawRange(0, 0); smoke.geo.setDrawRange(0, 0);
   }
 
-  GAME.Effects = { spark, explode, update, clear, floatText, beacon };
+  function tell(kind, pos, a, b) {
+    if (!GAME.Net || !GAME.Net.isHost || !GAME.Net.isHost()) return;
+    if (GAME.Net.playingBack && GAME.Net.playingBack()) return;   // don't echo a guest's own replay
+    GAME.Net.noteFx(kind, pos.x, pos.y, a, b);
+  }
+  GAME.Effects = {
+    spark(position, color) { tell("spark", position, color); return spark(position, color); },
+    explode(position, color, scale) { tell("boom", position, color, scale); return explode(position, color, scale); },
+    floatText(worldPos, text, cssColor) { tell("text", worldPos, text, cssColor); return floatText(worldPos, text, cssColor); },
+    update, clear, beacon,
+    raw: { spark, explode, floatText },
+  };
 })();
 
 
@@ -5377,13 +5404,26 @@ GAME.CONFIG = {
       }
       const nxt = laterById.get(snap.id) || snap;
       if (snap.id === GAME.Net.myShipId()) {
-        // Your own ship is drawn from the very newest word we have, with no
-        // smoothing delay: everyone else can be a little behind without it
-        // mattering, but your own ship being behind means steering into a
+        // Your own ship is drawn from the very newest word we have, rather
+        // than the delayed pair: everyone else can be a little behind without
+        // it mattering, but your own ship being behind means steering into a
         // wall that is not where you see it.
+        //
+        // Snapped straight there, though, it moves only when a snapshot
+        // lands — thirty times a second, however fast the screen draws, and
+        // your own ship is the one you watch. So it is eased towards the
+        // newest word instead: it arrives within a couple of frames, and
+        // every frame in between is drawn somewhere sensible.
         const fresh = GAME.Net.newestShip(snap.id) || nxt;
-        p.obj.mesh.position.set(fresh.x, fresh.y, 0);
-        p.obj.mesh.rotation.z = fresh.rz;
+        const m = p.obj.mesh;
+        const far = Math.hypot(fresh.x - m.position.x, fresh.y - m.position.y);
+        if (far > 3) m.position.set(fresh.x, fresh.y, 0);        // respawn, or a jump
+        else {
+          const k2 = Math.min(1, GAME.frameDt() * 26);
+          m.position.set(m.position.x + (fresh.x - m.position.x) * k2,
+                         m.position.y + (fresh.y - m.position.y) * k2, 0);
+        }
+        m.rotation.z += (fresh.rz - m.rotation.z) * Math.min(1, GAME.frameDt() * 26);
       } else {
         p.obj.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
         p.obj.mesh.rotation.z = snap.rz;
@@ -11364,6 +11404,12 @@ GAME.CONFIG = {
                   ang: ang === undefined ? 0 : q(ang), r: q(r || 0) });
     if (bursts.length > 24) bursts.shift();
   }
+  // Effects call this through GAME.Net.noteFx.
+  function noteFx(kind, x, y, a, b) {
+    const q = (v) => Math.round(v * 100) / 100;
+    bursts.push({ k: kind, x: q(x), y: q(y), a, b });
+    if (bursts.length > 40) bursts.shift();
+  }
   function takeBursts() { const b = bursts; bursts = []; return b; }
   function playBursts(list) {
     for (const b of list || []) {
@@ -11381,6 +11427,12 @@ GAME.CONFIG = {
       } else if (b.k === "swordtrail") {
         spawnSwordTrail({ x: b.x, y: b.y }, { x: b.x2, y: b.y2 });
         GAME.Audio.swordSwing && GAME.Audio.swordSwing();
+      } else if (b.k === "boom") {
+        GAME.Effects.raw.explode(new THREE.Vector3(b.x, b.y, 0), b.a, b.b);
+      } else if (b.k === "spark") {
+        GAME.Effects.raw.spark(new THREE.Vector3(b.x, b.y, 0), b.a);
+      } else if (b.k === "text") {
+        GAME.Effects.raw.floatText(new THREE.Vector3(b.x, b.y, 0), b.a, b.b);
       } else if (b.k === "swordarc") {
         spawnSwordArc({ x: b.x, y: b.y }, b.ang, b.r || 0.5);
       }
@@ -11501,7 +11553,7 @@ GAME.CONFIG = {
     views = new Map();
   }
   GAME.Weapons = {
-    prewarm, netSpecials, puppetSpecials, clearViews, takeBursts, playBursts,
+    prewarm, netSpecials, puppetSpecials, clearViews, takeBursts, playBursts, noteFx,
     updateViews, shipSpecials, puppetShipSpecials,
     update, resetAll: resetAllWithViews, list: () => pickups, collectPickup, spawnPickup,
     byId: (id) => pickups.find((q) => q.id === id) || null,
@@ -11668,7 +11720,7 @@ GAME.CONFIG = {
     const strips = (opts.edges || []).map((side) => addEdge(group, w, h, side));
     group.position.set(x, y, 0);
     scene.add(group);
-    const s = { x, y, w, h, vx: opts.vx === undefined ? -SCROLL : opts.vx, push: opts.push || "any", group, body, strips, kind: opts.kind || "wall" };
+    const s = { id: GAME.eid(), x, y, w, h, vx: opts.vx === undefined ? -SCROLL : opts.vx, push: opts.push || "any", group, body, strips, kind: opts.kind || "wall", edges: opts.edges || [] };
     syncRect(s);
     solids.push(s);
     return s;
@@ -11701,8 +11753,9 @@ GAME.CONFIG = {
     group.position.set(x, 0, 0);
     scene.add(group);
     const s = {
+      id: GAME.eid(),
       x, y: (yb0 + yb1 + yt0 + yt1) / 4, w, h: Math.max(yt0, yt1) - Math.min(yb0, yb1),
-      yb0, yb1, yt0, yt1, ownGeo: geo,
+      yb0, yb1, yt0, yt1, ownGeo: geo, edges: opts.edges || [], s0,
       vx: -SCROLL, push: opts.push || "any", group, body, strips, kind: opts.kind || "wall",
     };
     solids.push(s);
@@ -12206,8 +12259,61 @@ GAME.CONFIG = {
     solids = []; doors = []; piece = null;
   }
 
+  // The walls, the tight squeezes and the blast doors never went over the
+  // wire at all, so a remote player flew through a corridor they could not
+  // see. There are only a handful on screen at a time, so each one is
+  // described and rebuilt rather than guessed at from a seed.
+  function netSolids() {
+    const q = (v) => Math.round(v * 100) / 100;
+    return solids.map((s) => {
+      const o = { i: s.id, x: q(s.x), y: q(s.y), w: q(s.w), h: q(s.h), k: s.kind };
+      if (s.edges && s.edges.length) o.e = s.edges;
+      if (s.ownGeo) { o.sl = 1; o.b0 = q(s.yb0); o.b1 = q(s.yb1); o.t0 = q(s.yt0); o.t1 = q(s.yt1); o.s0 = q(s.s0 || 0); }
+      return o;
+    });
+  }
+  let wallViews = new Map();
+  function puppetSolids(list) {
+    const want = new Map((list || []).map((q) => [q.i, q]));
+    for (const [id, v] of wallViews) {
+      if (want.has(id)) continue;
+      scene.remove(v.group);
+      if (v.ownGeo) v.ownGeo.dispose();
+      const at = solids.indexOf(v);
+      if (at >= 0) solids.splice(at, 1);
+      wallViews.delete(id);
+    }
+    for (const sn of want.values()) {
+      let v = wallViews.get(sn.i);
+      if (!v) {
+        v = sn.sl
+          ? makeSlopedSolid(sn.x, sn.w, sn.b0, sn.b1, sn.t0, sn.t1, { edges: sn.e || [], kind: sn.k }, sn.s0 || 0)
+          : makeSolid(sn.x, sn.y, sn.w, sn.h, { vx: 0, edges: sn.e || [], kind: sn.k });
+        v.vx = 0;                       // we move it, the world does not
+        wallViews.set(sn.i, v);
+      }
+      v.x = sn.x; v.y = sn.y;
+      if (sn.sl) v.group.position.set(sn.x, 0, 0);
+      else {
+        v.group.position.set(sn.x, sn.y, 0);
+        if (v.body && (v.w !== sn.w || v.h !== sn.h)) {   // crushers resize
+          v.w = sn.w; v.h = sn.h; v.body.scale.set(sn.w, sn.h, DEPTH);
+        }
+      }
+    }
+  }
+  function clearWallViews() {
+    for (const [, v] of wallViews) {
+      scene.remove(v.group);
+      if (v.ownGeo) v.ownGeo.dispose();
+      const at = solids.indexOf(v);
+      if (at >= 0) solids.splice(at, 1);
+    }
+    wallViews = new Map();
+  }
+
   GAME.Terrain = {
-    start, update, resetAll,
+    start, update, resetAll, netSolids, puppetSolids, clearWallViews,
     blocked: (x, y, pad) => !!insideAny(x, y, pad || 0.3),
     isDone: () => !piece || piece.done,
     openY: (x) => (piece && !piece.done && piece.openY ? piece.openY(x) : null),
@@ -14222,6 +14328,7 @@ GAME.CONFIG = {
   let buffer = [];                          // guest: snapshots waiting to be drawn
   let clockOffset = 0;                      // guest: their clock minus ours
   let renderAt = 0;                         // guest: the moment we are drawing
+  let replaying = false;                    // guest: playing the host's effects
   let lastError = "";
   let hostIsPaused = false;
   let waiting = false;
@@ -14346,6 +14453,7 @@ GAME.CONFIG = {
     return {
       t: "snap", at: now(),
       sp: GAME.Weapons.netSpecials(),
+      tr: GAME.Terrain.netSolids(),
       bu: GAME.Weapons.takeBursts(),
       ships: GAME.Players.list().map(shipState),
       enemies: es, eb, pb, pickups: pk,
@@ -14472,7 +14580,11 @@ GAME.CONFIG = {
       // One-shots are played as they arrive, not when the drawing clock
       // reaches them: they are a flash and a noise, and holding them back
       // would only lose them when the buffer rolls over.
-      if (body.bu && body.bu.length) { try { GAME.Weapons.playBursts(body.bu); } catch (e) {} }
+      if (body.bu && body.bu.length) {
+        replaying = true;
+        try { GAME.Weapons.playBursts(body.bu); } catch (e) {}
+        replaying = false;
+      }
       buffer.push(body);
       // Half a second of history is plenty to interpolate across; more only
       // means a guest could end up drawing a world that is seconds old.
@@ -14647,6 +14759,8 @@ GAME.CONFIG = {
     // connected to us as host, or the host themselves if we joined.
     remoteSeats: () => (mode === "hosting" ? [...peers.values()].map((q) => q.slot) : []),
     sendLaunch() { if (mode === "hosting" && link && peers.size) link.send({ t: "launch" }); },
+    noteFx: (k, x, y, a, b) => GAME.Weapons.noteFx(k, x, y, a, b),
+    playingBack: () => replaying,
     partySize: () => (mode === "hosting" ? peers.size : mode === "joined" ? Math.max(1, hostParty) : 0),
     puppetShots: puppetPlayerShots,
     bufferSize: () => buffer.length,
@@ -15197,6 +15311,7 @@ GAME.CONFIG = {
   // --- what the net module reaches into ------------------------------------
   let guestSlot = null;
   GAME.isPlaying = () => state === "PLAYING";
+  GAME.frameDt = () => lastFrameDt;
   GAME.isPaused = () => paused;
   GAME.isGameOver = () => state === "GAMEOVER";
   GAME.Net = Object.assign(GAME.Net || {}, {
@@ -15285,6 +15400,7 @@ GAME.CONFIG = {
       safe("net-orbs", () => GAME.Shop.puppetOrbs(a.orbs || []));
       safe("net-lines", () => GAME.Grapple.puppetLines(a.lines || []));
       safe("net-specials", () => GAME.Weapons.puppetSpecials(b.sp || a.sp || []));
+      safe("net-terrain", () => GAME.Terrain.puppetSolids(b.tr || a.tr || []));
     },
   });
 
@@ -15446,14 +15562,16 @@ GAME.CONFIG = {
   function refreshFsBtns() {
     for (const b of fsBtns) {
       b.hidden = standalone;                      // already filling the screen
-      b.textContent = fsOn() ? "⛶ Exit fullscreen" : "⛶ Fullscreen";
+      const word = fsOn() ? " Exit fullscreen" : " Fullscreen";
+      b.innerHTML = "⛶<span class=\"fs-word\">" + word + "</span>";
+      b.setAttribute("aria-label", fsOn() ? "Exit fullscreen" : "Fullscreen");
     }
   }
   for (const b of fsBtns) {
     b.addEventListener("click", (e) => {
       e.stopPropagation();
       const el = document.documentElement;
-      const fail = () => { b.textContent = "⛶ Fullscreen"; showFsNote(fsAdvice()); };
+      const fail = () => { refreshFsBtns(); showFsNote(fsAdvice()); };
       try {
         if (fsOn()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
         else if (!fsSupported) { fail(); }
@@ -15526,6 +15644,7 @@ GAME.CONFIG = {
   // a phone dropping to 20 frames a second would run the game in slow motion.
   const MAX_CATCHUP = 0.1;
   let stepAcc = 0;
+  let lastFrameDt = 1 / 60;
   GAME.setStepRate = (hz) => { STEP = 1 / Math.max(20, Math.min(240, hz)); stepAcc = 0; };
 
   // A fixed 60Hz step on a screen that draws faster than that is a stutter you
@@ -15579,6 +15698,7 @@ GAME.CONFIG = {
     requestAnimationFrame(animate);
     matchStepToScreen(performance.now());
     const dt = Math.min(clock.getDelta(), 0.05);
+    lastFrameDt = dt;
     // Did the state change since the last frame? (Checked at the top so a
     // change made late in a frame — like game over → menu — is never missed.)
     const enteredState = state !== lastLoopState;
