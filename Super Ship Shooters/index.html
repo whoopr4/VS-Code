@@ -2561,6 +2561,10 @@ GAME.CONFIG = {
   // much. Where the screens are shaped differently it shows a little extra
   // rather than less, so nothing the host can see is ever missing.
   let followRect = null;
+  const insetProbe = document.createElement("div");
+  insetProbe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;width:0;height:0;" +
+    "padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)";
+  document.body.appendChild(insetProbe);
   GAME.followHostView = (r) => {
     if (!r) { if (followRect) { followRect = null; onResize(); } return; }
     const same = followRect && Math.abs(followRect.minX - r.minX) < 0.01
@@ -2577,7 +2581,12 @@ GAME.CONFIG = {
     if (!(wantW > 0 && wantH > 0)) return;
     // Enough height to cover the host's height, and enough to cover its
     // width once our own screen shape is taken into account.
-    placeCamera(Math.max(wantH, wantW / camera.aspect));
+    // A little air at the sides, and more where a phone's camera notch or
+    // rounded corner would otherwise sit on top of the action.
+    const cs = getComputedStyle(insetProbe);
+    const inset = Math.max(parseFloat(cs.paddingLeft) || 0, parseFloat(cs.paddingRight) || 0);
+    const usable = Math.max(0.7, 1 - 2 * inset / Math.max(1, window.innerWidth));
+    placeCamera(Math.max(wantH, wantW * 1.03 / (camera.aspect * usable)));
     camera.updateProjectionMatrix();
     computePlayBounds();
     // The host decides where everything is, so take its play area as ours;
@@ -3920,8 +3929,9 @@ GAME.CONFIG = {
     spark(position, color) { tell("spark", position, color); return spark(position, color); },
     explode(position, color, scale) { tell("boom", position, color, scale); return explode(position, color, scale); },
     floatText(worldPos, text, cssColor) { tell("text", worldPos, text, cssColor); return floatText(worldPos, text, cssColor); },
-    update, clear, beacon,
-    raw: { spark, explode, floatText },
+    beacon(getPos, color, label, duration) { tell("beacon", getPos(), label, duration || 0); return beacon(getPos, color, label, duration); },
+    update, clear,
+    raw: { spark, explode, floatText, beacon },
   };
 })();
 
@@ -5249,19 +5259,33 @@ GAME.CONFIG = {
     player.fx = { trails: [makeTrail(player.color), makeTrail(player.color)], ring: makeChargeRing(player.color), readyFlash: 0, wasCharging: false };
     return player.fx;
   }
-  // Everything about how a ship looks, with nothing about what it decides.
-  // The host calls this as part of its normal update; a guest calls it with
-  // the values that arrived over the wire.
-  function drawShip(player, throttle01, dt) {
-    GAME.updateShipVisual(player.obj, throttle01, dt);
+  // A guest's side of a ship: everything about how it looks and nothing about
+  // what it decides, drawn by the same pieces the host uses.
+  function drawPuppet(player, a, dt) {
+    const mesh = player.obj.mesh;
+    // A ship that has been shot down is hidden on the host, and has to be here.
+    mesh.visible = !!a.vis && player.state !== "OUT" && player.state !== "WAITING_RESPAWN";
+    GAME.updateShipVisual(player.obj, a.th, dt);
     if (player.dodgeTimer > 0) {
-      const t = Math.min(1, 1 - Math.max(0, player.dodgeTimer) / CONFIG.dodgeDuration);
-      applyDodgeLoop(player, t);
+      if (!player.wasRolling) player.dodgeJets = 0;
+      player.wasRolling = true;
+      applyDodgeLoop(player, Math.min(1, 1 - player.dodgeTimer / CONFIG.dodgeDuration));
+    } else {
+      if (player.wasRolling) { player.wasRolling = false; endDodgeLoop(player); }
+      mesh.rotation.x += (a.rx - mesh.rotation.x) * Math.min(1, dt * 20);
     }
     updateDodgeFx(player, dt);
     updateHeatBar(player);
-    if (player.critical) applyCriticalBlink(player, dt);
-    else player.ring.material.opacity = 0;
+    updateFrontShield(player, dt);
+    updateAimLine(player, !!a.al, a.al ? Math.cos(a.al[0]) : 1, a.al ? Math.sin(a.al[0]) : 0, !!(a.al && a.al[1]));
+    if (a.cr && mesh.visible) { player.critical = true; applyCriticalBlink(player, dt); }
+    else if (player.critical) { player.critical = false; resetShipTint(player); player.ring.material.opacity = 0; }
+    if (a.rp >= 0) {
+      const pulse = 0.5 + 0.5 * Math.sin(a.rp * 38);
+      for (const m of player.obj.materials) m.emissiveIntensity = 0.62 + 0.8 * pulse * (1 - a.rp);
+      updateRespawnFx(player, a.rp);
+      player.wasRespawning = true;
+    } else if (player.wasRespawning) { player.wasRespawning = false; resetShipTint(player); updateRespawnFx(player, null); }
   }
 
   function updateDodgeFx(player, dt) {
@@ -5425,7 +5449,7 @@ GAME.CONFIG = {
     chip.style.setProperty("--find", "#" + player.color.toString(16).padStart(6, "0"));
     const colorCss = "#" + player.color.toString(16).padStart(6, "0");
     chip.style.setProperty("--pc", colorCss);
-    chip.querySelector(".pc-id").innerHTML = "P" + player.id + (GAME.isBot(player.source) ? "<small>BOT</small>" : "");
+    chip.querySelector(".pc-id").innerHTML = "P" + player.id + (GAME.isBot(player.source) || player.botView ? "<small>BOT</small>" : "");
     chip.querySelector(".pc-lives").innerHTML = LIFE_ICON + "×" + Math.max(0, player.lives);
     chip.querySelectorAll(".pip").forEach((pip, i) => pip.classList.toggle("on", i < player.hp));
     chip.querySelectorAll(".slot").forEach((slot, i) => {
@@ -5464,14 +5488,16 @@ GAME.CONFIG = {
     for (let i = players.length - 1; i >= 0; i--) {
       if (!want.has(players[i].id)) removePlayer(players[i]);
     }
+    updateJets(GAME.frameDt());
     const laterById = new Map((listB || []).map((q) => [q.id, q]));
     for (const snap of list) {
       let p = players.find((q) => q.id === snap.id);
       if (!p) {
-        p = createPlayer("net-view:" + snap.id);
-        p.id = snap.id;
+        p = createPlayer("net-view:" + snap.id, snap.id);
         p.puppet = true;
       }
+      p.puppet = true;
+      p.botView = GAME.isBot(snap.sr);
       const nxt = laterById.get(snap.id) || snap;
       if (snap.id === GAME.Net.myShipId()) {
         // Your own ship is drawn from the very newest word we have, rather
@@ -5496,26 +5522,26 @@ GAME.CONFIG = {
         m.rotation.z += (fresh.rz - m.rotation.z) * Math.min(1, GAME.frameDt() * 26);
       } else {
         p.obj.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
-        p.obj.mesh.rotation.z = snap.rz;
+        p.obj.mesh.rotation.z = snap.rz + (nxt.rz - snap.rz) * k;
       }
       // Positions are smoothed between two moments, but plain numbers are
       // not positions: there is nothing to blend and no reason to show them
       // late. Take them from the newest word we hold, so health, artifacts,
       // upgrades and ammo are as current as the wire allows.
       const cur = GAME.Net.newestShip(snap.id) || nxt;
-      p.hp = cur.hp; p.lives = cur.lv; p.state = cur.st;
+      p.hp = cur.hp; p.lives = cur.lv; p.state = cur.st; p.asking = !!cur.as;
       if (cur.ar !== undefined) p.artifacts = cur.ar;
       if (cur.up) Object.assign(p.upg, cur.up);
       if (cur.wp) { p.weapons.length = 0; for (const w of cur.wp) p.weapons.push({ type: w.t, ammo: w.a }); }
-      try { GAME.Weapons.puppetShipSpecials(p, cur.sp); } catch (e) {}
-      try { GAME.Weapons.puppetShipAnim(p, cur.an, GAME.frameDt()); } catch (e) {}
+      GAME.Weapons.puppetShipSpecials(p, cur.sp);
+      GAME.Weapons.puppetShipAnim(p, cur.an, GAME.frameDt());
       refreshChip(p);
     }
   }
 
-  function createPlayer(source) {
-    let id = 1;
-    while (players.some((p) => p.id === id)) id++;
+  function createPlayer(source, wantId) {
+    let id = wantId || 1;
+    while (!wantId && players.some((p) => p.id === id)) id++;
     const color = CONFIG.playerColors[(id - 1) % CONFIG.playerColors.length];
     const obj = GAME.buildShip(color);
     GAME.scene.add(obj.mesh);
@@ -5835,7 +5861,7 @@ GAME.CONFIG = {
       }));
       GAME.scene.add(player.fshieldMesh);
     }
-    if (!player.fshieldUp && lvl >= 2) {
+    if (!player.fshieldUp && lvl >= 2 && !player.puppet) {
       player.fshieldTimer -= dt;
       if (player.fshieldTimer <= 0) { player.fshieldUp = true; GAME.Audio.shieldUp(); }
     }
@@ -6131,7 +6157,7 @@ GAME.CONFIG = {
   }
 
   GAME.Players = {
-    drawShip,
+    drawPuppet,
     puppetShips,
     requestLife, canGiveLife, giveLife,
     updateAll, allOut, resetAll, takeDamage, crash, kill, join, refreshChip, healTick, isInvulnerable, isArmed, tryFrontShield, removePlayer,
@@ -6512,7 +6538,25 @@ GAME.CONFIG = {
     allConnectorGroups.clear();
   }
 
+  // Docking plates between linked ships.
+  const links = [];
+  function net() {
+    const q = (v) => Math.round(v * 100) / 100, out = [];
+    for (const c of allConnectorGroups) if (c.group.parent) out.push([q(c.group.position.x), q(c.group.position.y),
+      q(c.group.scale.x), c.seam.material.color.getHex(), q(c.flash.material.opacity), q(c.flash.scale.x)]);
+    return out;
+  }
+  function mirror(list) {
+    while (links.length > list.length) GAME.scene.remove(links.pop().group);
+    list.forEach((d, i) => {
+      if (!links[i]) { links[i] = buildConnector(d[3]); GAME.scene.add(links[i].group); }
+      const c = links[i];
+      c.group.position.set(d[0], d[1], 0); c.group.scale.setScalar(d[2]);
+      c.seam.material.color.setHex(d[3]); c.flash.material.opacity = d[4]; c.flash.scale.setScalar(d[5]);
+    });
+  }
   GAME.Formations = {
+    net, mirror,
     update, resetAll, handleDeath, isFreeAimGunner, getSpeedMultiplier, getPowerMultiplier, disengage,
     debugConnectorCount: () => allConnectorGroups.size, // used by automated tests
   };
@@ -6843,6 +6887,7 @@ GAME.CONFIG = {
       fireTimer: THREE.MathUtils.randFloat(CONFIG.enemySmallFireIntervalMin, CONFIG.enemySmallFireIntervalMax) / fireMul,
       phase: "PATROL", engageTimer: 0, age: 0, stunned: 0, empHits: 0, flash: 0,
     });
+    poseBase(enemies[enemies.length - 1]);
   }
 
   function spawnMedium(opts) {
@@ -6864,6 +6909,7 @@ GAME.CONFIG = {
       fireTimer: CONFIG.enemyMediumFireInterval,
       phase: "PATROL", engageTimer: 0, age: 0, stunned: 0, empHits: 0, flash: 0,
     });
+    poseBase(enemies[enemies.length - 1]);
   }
 
   function spawnBoss(opts) {
@@ -6885,6 +6931,7 @@ GAME.CONFIG = {
       onHit: T.onHit || null, extras: [], mini: !!T.mini,
     };
     if (T.init) T.init(boss);
+    poseBase(boss);
     enemies.push(boss);
     return boss;
   }
@@ -7157,6 +7204,7 @@ GAME.CONFIG = {
       phase: "PATROL", engageTimer: 0, age: 0, stunned: 0, empHits: 0, flash: 0, wobblePhase: 0,
     }, spec);
     e.maxHealth = e.health;
+    poseBase(e);
     enemies.push(e);
     return e;
   }
@@ -7392,6 +7440,7 @@ GAME.CONFIG = {
   // arrive so the push is the warning.
   const WALL_THICK = 0.8;
   function buildArenaWalls(boss) {
+    if (boss.puppet) return null;          // a guest gets the walls with the rest of the terrain
     const b = GAME.getPlayBounds();
     const w = b.maxX - b.minX + 8;
     const x = (b.minX + b.maxX) / 2;
@@ -8364,12 +8413,42 @@ GAME.CONFIG = {
     g.add(beam, core, a, b);
     g.position.set(x, y, 0.05);
     GAME.scene.add(g);
-    bolas.push({ g, a, b, beam, core, vx: dx / l * speed, vy: dy / l * speed, half: length / 2, angle: Math.random() * Math.PI, spin: 3.2, hitCd: new Map(), life: 7 });
+    bolas.push({ id: GAME.eid(), g, a, b, beam, core, vx: dx / l * speed, vy: dy / l * speed, half: length / 2, angle: Math.random() * Math.PI, spin: 3.2, hitCd: new Map(), life: 7 });
   }
   function segDist(px, py, ax, ay, bx, by) {
     const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1;
     const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L));
     return Math.hypot(px - ax - dx * t, py - ay - dy * t);
+  }
+  // Where the orbs and the laser between them sit; shared with a guest.
+  function layoutBola(bo) {
+    const ca = Math.cos(bo.angle), sa = Math.sin(bo.angle);
+    bo.a.position.set(ca * bo.half, sa * bo.half, 0);
+    bo.b.position.set(-ca * bo.half, -sa * bo.half, 0);
+    bo.beam.rotation.z = bo.core.rotation.z = bo.angle;
+    const flick = 0.85 + 0.15 * Math.sin(bo.life * 60);
+    bo.beam.scale.set(bo.half * 2, 0.13 * flick, 1);
+    bo.core.scale.set(bo.half * 2, 0.04, 1);
+  }
+  function netBolas() {
+    const q = (v) => Math.round(v * 1000) / 1000;
+    return bolas.map((b) => ({ i: b.id, x: q(b.g.position.x), y: q(b.g.position.y), a: q(b.angle), h: q(b.half), l: q(b.life) }));
+  }
+  function puppetBolas(list, listB, k) {
+    const want = new Set(list.map((q) => q.i));
+    for (let i = bolas.length - 1; i >= 0; i--) if (!want.has(bolas[i].id)) {
+      const bo = bolas[i];
+      GAME.scene.remove(bo.g); bo.beam.material.dispose(); bo.core.material.dispose(); bolas.splice(i, 1);
+    }
+    const later = new Map((listB || []).map((q) => [q.i, q]));
+    for (const sn of list) {
+      let bo = bolas.find((b) => b.id === sn.i);
+      if (!bo) { spawnBola(sn.x, sn.y, 1, 0, 0, sn.h * 2); bo = bolas[bolas.length - 1]; bo.id = sn.i; }
+      const n = later.get(sn.i) || sn;
+      bo.g.position.set(sn.x + (n.x - sn.x) * k, sn.y + (n.y - sn.y) * k, 0.05);
+      bo.angle = sn.a + (n.a - sn.a) * k; bo.life = sn.l + (n.l - sn.l) * k; bo.half = sn.h;
+      layoutBola(bo);
+    }
   }
   function updateBolas(dt) {
     const bounds = GAME.getPlayBounds();
@@ -8378,13 +8457,8 @@ GAME.CONFIG = {
       bo.life -= dt;
       bo.angle += bo.spin * dt;
       bo.g.position.x += bo.vx * dt; bo.g.position.y += bo.vy * dt;
+      layoutBola(bo);
       const c = bo.g.position, ca = Math.cos(bo.angle), sa = Math.sin(bo.angle);
-      bo.a.position.set(ca * bo.half, sa * bo.half, 0);
-      bo.b.position.set(-ca * bo.half, -sa * bo.half, 0);
-      bo.beam.rotation.z = bo.core.rotation.z = bo.angle;
-      const flick = 0.85 + 0.15 * Math.sin(bo.life * 60);
-      bo.beam.scale.set(bo.half * 2, 0.13 * flick, 1);
-      bo.core.scale.set(bo.half * 2, 0.04, 1);
       const ax = c.x + ca * bo.half, ay = c.y + sa * bo.half, bx = c.x - ca * bo.half, by = c.y - sa * bo.half;
       for (const p of alivePlayers()) {
         const pp = p.obj.mesh.position;
@@ -9058,17 +9132,21 @@ GAME.CONFIG = {
   // Cut by the light sword. Nothing dies on the spot: each one stops where it
   // is wearing the slash, and comes apart half a second later, so the reach
   // of the strike is there to be read.
+  function addSliceMark(e, rz) {
+    const mark = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.5, 0.07),
+      new THREE.MeshBasicMaterial({ color: 0xeafeff, transparent: true, opacity: 1,
+        blending: THREE.AdditiveBlending, depthWrite: false }));
+    mark.rotation.z = rz;
+    mark.position.z = 0.35;
+    e.obj.mesh.add(mark);
+    return mark;
+  }
   function sliceCircle(x, y, radius, angle) {
     for (const e of enemies) {
       if (e.health <= 0 || e.sliced || e.sizeCategory === "boss") continue;
       if (!touchesCircle(e, x, y, radius)) continue;
-      const mark = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.5, 0.07),
-        new THREE.MeshBasicMaterial({ color: 0xeafeff, transparent: true, opacity: 1,
-          blending: THREE.AdditiveBlending, depthWrite: false }));
-      mark.rotation.z = angle + Math.PI / 2;
-      mark.position.z = 0.35;
-      e.obj.mesh.add(mark);
+      const mark = addSliceMark(e, angle + Math.PI / 2);
       e.sliced = { t: CONFIG.swordSliceDelay, max: CONFIG.swordSliceDelay, mark };
       e.vx = 0; e.vy = 0; e.knockVx = 0; e.knockVy = 0;
     }
@@ -9171,6 +9249,7 @@ GAME.CONFIG = {
   function resetAll() {
     for (const e of enemies) { if (e.sizeCategory === "boss") cleanupBoss(e); GAME.scene.remove(e.obj.mesh); }
     clearAllEnemyBullets();
+    clearBolas();
     enemies = [];
   }
   function removeBulletsWhere(fn) {
@@ -9179,35 +9258,139 @@ GAME.CONFIG = {
     }
   }
 
-  // Guest side: the host's enemy list, made real here. Anything new gets a
-  // mesh, anything missing is taken away, and the rest are simply placed.
-  // Nothing thinks for itself — every decision was made on the host.
-  function puppetEnemies(list, listB, k) {
-    const want = new Map();
-    for (const e of list) want.set(e.i, e);
-    for (let i = enemies.length - 1; i >= 0; i--) {
-      if (!want.has(enemies[i].id)) {
-        GAME.scene.remove(enemies[i].obj.mesh);
-        enemies.splice(i, 1);
+  // --- Enemies over the wire -----------------------------------------------
+  //
+  // A guest builds each enemy with the very same builder the host used, so
+  // both hold the same model made of the same parts in the same order. That
+  // makes one general rule enough for all of them: the host compares every
+  // part with how it was when it was built, and sends whichever have moved,
+  // turned, faded, lit up or changed colour. Sight lines, tractor beams,
+  // wings, shields, shutters and hit flashes all travel this way, and so will
+  // anything added to a boss later, without being mirrored by name.
+  //
+  // (It used to build every boss as an ordinary medium enemy, and none of
+  // their attack visuals were sent at all.)
+  const POSE_N = 13;   // x y z  rx ry rz  sx sy sz  visible opacity emissive colour
+  function poseRead(o) {
+    const m = o.material && !Array.isArray(o.material) ? o.material : null;
+    return [o.position.x, o.position.y, o.position.z, o.rotation.x, o.rotation.y, o.rotation.z,
+      o.scale.x, o.scale.y, o.scale.z, o.visible ? 1 : 0,
+      m ? m.opacity : 1, m && m.emissiveIntensity !== undefined ? m.emissiveIntensity : 0,
+      m && m.color ? m.color.getHex() : 0];
+  }
+  function poseBase(e) {
+    const parts = [];
+    e.obj.mesh.traverse((o) => parts.push(o));
+    for (const x of e.extras || []) x.traverse((o) => parts.push(o));
+    e.poseParts = parts;
+    e.poseRest = parts.map(poseRead);
+  }
+  function poseDiff(e) {
+    const out = [];
+    e.poseParts.forEach((o, i) => {
+      const now = poseRead(o), rest = e.poseRest[i];
+      let mask = 0; const vals = [];
+      for (let j = 0; j < POSE_N; j++) {
+        if (i === 0 && (j < 2 || j === 5)) continue;            // the whole ship's place is sent apart
+        const v = j === 12 ? now[j] : Math.round(now[j] * 1000) / 1000;
+        if (Math.abs(v - rest[j]) > 0.002) { mask |= 1 << j; vals.push(v); }
       }
+      if (mask) out.push([i, mask, ...vals]);
+    });
+    return out;
+  }
+  const turn = (a, b, k) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return a + d * k; };
+  function poseUnpack(e, list) {
+    const m = new Map();
+    for (const row of list || []) {
+      const rest = e.poseRest[row[0]];
+      if (!rest) continue;
+      const v = rest.slice(); let n = 2;
+      for (let j = 0; j < POSE_N; j++) if (row[1] & (1 << j)) v[j] = row[n++];
+      m.set(row[0], v);
+    }
+    return m;
+  }
+  function poseApply(e, listA, listB, k) {
+    const A = poseUnpack(e, listA), B = poseUnpack(e, listB);
+    const touched = new Set([...A.keys(), ...B.keys()]);
+    for (const i of e.poseTouched || []) touched.add(i);        // back to rest if no longer mentioned
+    e.poseTouched = new Set([...A.keys(), ...B.keys()]);
+    for (const i of touched) {
+      const o = e.poseParts[i], a = A.get(i) || e.poseRest[i], b = B.get(i) || e.poseRest[i];
+      // A part that has just appeared starts where it is now, not where it was resting unseen.
+      const kk = a[9] ? k : 1, mix = (j) => a[j] + (b[j] - a[j]) * kk;
+      if (i === 0) o.position.z = mix(2); else o.position.set(mix(0), mix(1), mix(2));
+      o.rotation.x = turn(a[3], b[3], kk); o.rotation.y = turn(a[4], b[4], kk);
+      if (i !== 0) o.rotation.z = turn(a[5], b[5], kk);
+      o.scale.set(mix(6), mix(7), mix(8));
+      o.visible = !!b[9];
+      const m = o.material;
+      if (m && !Array.isArray(m)) {
+        m.opacity = mix(10);
+        if (m.emissiveIntensity !== undefined) m.emissiveIntensity = mix(11);
+        if (m.color && (A.has(i) || B.has(i) ? b[12] !== m.color.getHex() : true)) m.color.setHex(b[12]);
+      }
+    }
+  }
+  function netEnemies() {
+    const q = (v) => Math.round(v * 1000) / 1000, out = [];
+    for (const e of enemies) {
+      if (e.health <= 0 && !(e.dying > 0)) continue;            // a boss coming apart is still on show
+      if (!e.poseParts) poseBase(e);
+      const m = e.obj.mesh, r = { i: e.id, k: e.sizeCategory, t: e.type || e.kind || "", x: q(m.position.x), y: q(m.position.y),
+        rz: q(m.rotation.z), h: e.health, mh: e.maxHealth };
+      const po = poseDiff(e);
+      if (po.length) r.po = po;
+      if (e.facingDown) r.fd = 1;
+      if (e.sliced && e.sliced.mark) r.sl = [q(e.sliced.mark.rotation.z), q(Math.max(0, e.sliced.t / e.sliced.max))];
+      out.push(r);
+    }
+    return out;
+  }
+  function buildPuppet(sn) {
+    const e = { id: sn.i, sizeCategory: sn.k, kind: sn.t, type: sn.t, health: sn.h, maxHealth: sn.mh,
+      puppet: true, age: 0, flash: 0, stunned: 0, baseY: sn.y, speed: 0, pattern: "straight", extras: [] };
+    const T = sn.k === "boss" ? BOSS_TYPES[sn.t] || CRUISER : null;
+    e.obj = T ? T.build()
+      : sn.t === "mine" ? buildMineMesh()
+      : sn.t === "turret" ? buildTurretMesh(!!sn.fd)
+      : sn.t === "pod" ? buildPodMesh()
+      : sn.t === "bee" ? buildBeeMesh()
+      : sn.t === "orbiter" ? buildDroneMesh()
+      : makeEnemyMesh(sn.k);
+    if (T) { e.circles = T.circles; e.rotateCircles = !!T.rotate; e.name = T.name; e.mini = !!T.mini; if (T.init) T.init(e); }
+    GAME.scene.add(e.obj.mesh);
+    poseBase(e);
+    return e;
+  }
+  function puppetEnemies(list, listB, k) {
+    const want = new Set(list.map((q) => q.i));
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      if (want.has(enemies[i].id) && enemies[i].puppet) continue;
+      GAME.scene.remove(enemies[i].obj.mesh);
+      for (const x of enemies[i].extras || []) GAME.scene.remove(x);
+      enemies.splice(i, 1);
     }
     const byId = new Map(enemies.map((e) => [e.id, e]));
     const laterById = new Map((listB || []).map((e) => [e.i, e]));
     for (const snap of list) {
       if (snap.i === undefined || snap.i === null) continue;
       let e = byId.get(snap.i);
-      if (!e) {
-        const obj = makeEnemyMesh(snap.k === "boss" ? "medium" : snap.k);
-        GAME.scene.add(obj.mesh);
-        e = { id: snap.i, obj, sizeCategory: snap.k, health: snap.h, maxHealth: snap.mh,
-              puppet: true, age: 0, flash: 0, baseY: snap.y, speed: 0, pattern: "straight" };
-        enemies.push(e);
-      }
+      if (!e) { e = buildPuppet(snap); enemies.push(e); }
       const nxt = laterById.get(snap.i) || snap;
-      e.health = snap.h; e.maxHealth = snap.mh;
-      e.obj.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
-      e.obj.mesh.rotation.z = snap.rz;
+      e.health = nxt.h; e.maxHealth = nxt.mh;
+      const m = e.obj.mesh;
+      m.position.x = snap.x + (nxt.x - snap.x) * k; m.position.y = snap.y + (nxt.y - snap.y) * k;
+      m.rotation.z = turn(snap.rz, nxt.rz, k);
+      poseApply(e, snap.po, nxt.po, k);
+      if (nxt.sl) {
+        if (!e.sliced) e.sliced = { mark: addSliceMark(e, nxt.sl[0]) };
+        e.sliced.mark.scale.x = 1 + (1 - nxt.sl[1]) * 0.5;
+        e.sliced.mark.material.opacity = 0.35 + 0.65 * nxt.sl[1];
+      }
     }
+    beamTex.offset.y -= GAME.frameDt() * 2.5;                   // the tractor beam's bands keep flowing
   }
 
   // Guest side: the host's enemy fire. Same idea as the enemies themselves —
@@ -9238,7 +9421,7 @@ GAME.CONFIG = {
   }
 
   GAME.Enemies = {
-    puppetEnemies, puppetBullets,
+    puppetEnemies, puppetBullets, netEnemies, netBolas, puppetBolas,
     byId: (id) => enemies.find((e) => e.id === id) || null,
     sliceCircle,
     // The first thing bigger than a fighter at this point — what a sword
@@ -10882,12 +11065,16 @@ GAME.CONFIG = {
         const d = Math.hypot(aim.x, aim.y);
         h.dir = { x: aim.x / d, y: aim.y / d };
       }
-      const ang = Math.atan2(h.dir.y, h.dir.x);
-      h.arrow.rotation.z = ang;
-      h.group.rotation.z = 0;
-      h.edge.scale.setScalar(0.94 + 0.06 * Math.sin(performance.now() * 0.012));   // it hums
-      h.ring.material.opacity = 0.11 + 0.07 * Math.sin(performance.now() * 0.006);
+      placeSwordHold(player, h);
     }
+  }
+  function placeSwordHold(player, h) {
+    const pos = player.obj.mesh.position;
+    h.group.position.set(pos.x, pos.y, pos.z);
+    h.arrow.rotation.z = Math.atan2(h.dir.y, h.dir.x);
+    h.group.rotation.z = 0;
+    h.edge.scale.setScalar(0.94 + 0.06 * Math.sin(performance.now() * 0.012));   // it hums
+    h.ring.material.opacity = 0.11 + 0.07 * Math.sin(performance.now() * 0.006);
   }
 
   function bossContact(point, boss) {
@@ -11102,7 +11289,9 @@ GAME.CONFIG = {
     GAME.Audio.empZap();
     noteBurst("emp", pos.x, pos.y, CONFIG.empBlastRadius * (e.powerMul || 1), EMP_HOLO);
     scene.remove(e.mesh);
-
+    spawnEmpBlast(pos, CONFIG.empBlastRadius * e.powerMul);
+  }
+  function spawnEmpBlast(pos, maxRadius) {
     // Expanding wireframe "lattice" sphere marking the blast, plus a ring
     // of short electric-arc lines flickering around its equator.
     const lattice = new THREE.Mesh(empLatticeGeo, new THREE.MeshBasicMaterial({
@@ -11123,7 +11312,7 @@ GAME.CONFIG = {
       arcLines.push({ line, angle: (i / empArcCount) * Math.PI * 2 });
     }
 
-    empBlasts.push({ pos, lattice, arcLines, life: 1.0, maxLife: 1.0, maxRadius: CONFIG.empBlastRadius * e.powerMul });
+    empBlasts.push({ pos, lattice, arcLines, life: 1.0, maxLife: 1.0, maxRadius });
   }
 
   function updateEmpBlasts(dt) {
@@ -11137,7 +11326,7 @@ GAME.CONFIG = {
       b.lattice.scale.setScalar(r);
       b.lattice.rotation.y += dt * 2;
       b.lattice.material.opacity = (1 - overallT) * 0.7;
-      GAME.Enemies.stunAt(b.pos.x, b.pos.y, r);
+      if (!GAME.Net.isGuest()) GAME.Enemies.stunAt(b.pos.x, b.pos.y, r);
       for (const a of b.arcLines) {
         const jitterAngle = a.angle + (Math.random() - 0.5) * 0.3;
         const p1 = new THREE.Vector3(b.pos.x + Math.cos(jitterAngle) * r * 0.9, b.pos.y + Math.sin(jitterAngle) * r * 0.9, 0);
@@ -11474,7 +11663,7 @@ GAME.CONFIG = {
     if (!GAME.Net.isHost || !GAME.Net.isHost()) return;
     const q = (v) => Math.round(v * 100) / 100;
     bursts.push({ k: kind, x: q(x), y: q(y), r: q(r || 0), c: color || 0xffd9a0 });
-    if (bursts.length > 24) bursts.shift();
+    if (bursts.length > 160) bursts.shift();
   }
   // The sword's own flashes: the stream down the line it travelled and the
   // crescent of the swing. Both are drawn and then gone, so they travel as
@@ -11485,31 +11674,36 @@ GAME.CONFIG = {
     bursts.push({ k: kind, x: q(a.x), y: q(a.y),
                   x2: bTo ? q(bTo.x) : 0, y2: bTo ? q(bTo.y) : 0,
                   ang: ang === undefined ? 0 : q(ang), r: q(r || 0) });
-    if (bursts.length > 24) bursts.shift();
+    if (bursts.length > 160) bursts.shift();
   }
   // Effects call this through GAME.Net.noteFx.
   function noteFx(kind, x, y, a, b) {
     const q = (v) => Math.round(v * 100) / 100;
     bursts.push({ k: kind, x: q(x), y: q(y), a, b });
-    if (bursts.length > 40) bursts.shift();
+    if (bursts.length > 160) bursts.shift();
+  }
+  // Two of the same noise at once is just louder, so that is where it stops.
+  function noteSound(name, args) {
+    let n = 0;
+    for (const b of bursts) if (b.k === "snd" && b.a === name) n++;
+    if (n < 2) bursts.push({ k: "snd", a: name, b: args.map((v) => (typeof v === "number" ? Math.round(v * 100) / 100 : v)) });
   }
   function takeBursts() { const b = bursts; bursts = []; return b; }
   function playBursts(list) {
     for (const b of list || []) {
-      if (b.k === "nuke") {
-        GAME.Effects.explode(new THREE.Vector3(b.x, b.y, 0), b.c, 1.1);
-        GAME.Audio.explosion(true);
-        addShockwave(b.x, b.y, b.r);
-      } else if (b.k === "emp") {
-        GAME.Effects.explode(new THREE.Vector3(b.x, b.y, 0), 0x8fe9ff, 0.8);
-        addShockwave(b.x, b.y, b.r);
-      } else if (b.k === "mine") {
-        GAME.Effects.explode(new THREE.Vector3(b.x, b.y, 0), 0xffb060, 0.9);
-        GAME.Audio.explosion(false);
-        addShockwave(b.x, b.y, b.r);
+      // The explosion and the noise of each of these arrive on their own, so
+      // only the part that belongs to the weapon is drawn here.
+      if (b.k === "nuke") addShockwave(b.x, b.y, b.r);
+      else if (b.k === "emp") spawnEmpBlast(new THREE.Vector3(b.x, b.y, 0), b.r);
+      else if (b.k === "mine") spawnMineBlastRing(new THREE.Vector3(b.x, b.y, 0), b.r);
+      else if (b.k === "banner") GAME.banner(b.a, b.b[0], b.b[1]);
+      else if (b.k === "say") GAME.Voice.say(b.a);
+      else if (b.k === "snd") { const f = GAME.Audio[b.a]; if (f) f(...(b.b || [])); }
+      else if (b.k === "beacon") {
+        const who = GAME.Players.list().find((p) => "P" + p.id === b.a);
+        if (who) GAME.Effects.raw.beacon(() => who.obj.mesh.position, who.color, b.a, b.b || undefined);
       } else if (b.k === "swordtrail") {
         spawnSwordTrail({ x: b.x, y: b.y }, { x: b.x2, y: b.y2 });
-        GAME.Audio.swordSwing && GAME.Audio.swordSwing();
       } else if (b.k === "boom") {
         GAME.Effects.raw.explode(new THREE.Vector3(b.x, b.y, 0), b.a, b.b);
       } else if (b.k === "spark") {
@@ -11520,7 +11714,6 @@ GAME.CONFIG = {
         spawnSwirl_mirrored(new THREE.Vector3(b.x, b.y, 0));
       } else if (b.k === "tptrail") {
         spawnTeleportTrail_mirrored(new THREE.Vector3(b.x, b.y, 0), new THREE.Vector3(b.x2, b.y2, 0));
-        GAME.Audio.teleport && GAME.Audio.teleport();
       } else if (b.k === "swordarc") {
         spawnSwordArc({ x: b.x, y: b.y }, b.ang, b.r || 0.5);
       }
@@ -11597,6 +11790,11 @@ GAME.CONFIG = {
   function updateViews(dt) {
     updateShockwaves(dt);
     updateSwordSweeps(dt);
+    updateTeleportTrails(dt);
+    updateTeleportSwirls(dt);
+    updateEmpBlasts(dt);
+    updateMineBlasts(dt);
+    for (const e of emps.concat([...views.values()].filter((v) => v.k === SP.emp).map((v) => v.o))) { e.mesh.rotation.z += 4 * dt; updateEmpStatic(e); }
     for (let i = shields.length - 1; i >= 0; i--) {
       const sh = shields[i], pl = sh.player;
       if (!pl || pl.shieldTimer <= 0 || pl.state !== "ALIVE") {
@@ -11613,31 +11811,30 @@ GAME.CONFIG = {
   // A ship's own special state: the shield bubble round it and the sword it
   // is holding up ready to strike.
   function shipAnim(p) {
-    const q = (v) => Math.round(v * 1000) / 1000;
+    const q = (v) => Math.round(v * 1000) / 1000, al = p.aimLine && p.aimLine.visible ? p.aimLine : null;
     return {
-      dt: q(p.dodgeTimer || 0), dc: q(p.dodgeCooldown || 0), ds: p.dodgeSign || 1,
+      dt: q(Math.max(0, p.dodgeTimer || 0)), dc: q(Math.max(0, p.dodgeCooldown || 0)), dr: p.dodgeRoll || 0, df: p.dodgeFlip || 0,
       dx: q((p.dodgeDir && p.dodgeDir.x) || 0), dy: q((p.dodgeDir && p.dodgeDir.y) || 0),
       rx: q(p.obj.mesh.rotation.x || 0),
       sp: q(p.spin || 0), ht: q(p.heat || 0), oh: p.overheated ? 1 : 0,
       cr: p.critical ? 1 : 0, fs: p.fshieldUp ? 1 : 0, sw: q(p.swordT || 0),
       vis: p.obj.mesh.visible ? 1 : 0,
+      rp: p.state === "RESPAWNING" ? q(1 - Math.max(0, p.respawnTimer) / CONFIG.respawnBlinkDuration) : -1,
+      al: al ? [q(al.rotation.z), al.scale.x > 1.3 ? 1 : 0] : 0,
       th: q(Math.min(1, Math.hypot(p.velocity.x, p.velocity.y) / CONFIG.shipMaxSpeed)),
     };
   }
   function puppetShipAnim(p, a, dt) {
     if (!a) return;
-    p.dodgeTimer = a.dt; p.dodgeCooldown = a.dc; p.dodgeSign = a.ds;
-    p.dodgeDir = { x: a.dx, y: a.dy };
+    // A roll is over in under half a second, so between snapshots it runs on
+    // our own clock and is only corrected when a new word arrives.
+    if (a !== p.lastAnim) { p.lastAnim = a; p.dodgeTimer = a.dt; p.dodgeCooldown = a.dc; }
+    else { p.dodgeTimer = Math.max(0, p.dodgeTimer - dt); p.dodgeCooldown = Math.max(0, p.dodgeCooldown - dt); }
+    p.dodgeRoll = a.dr; p.dodgeFlip = a.df;
+    p.velocity.set(a.dx, a.dy);                    // only read to aim the dodge jets
     p.spin = a.sp; p.heat = a.ht; p.overheated = !!a.oh;
-    p.critical = !!a.cr; p.fshieldUp = !!a.fs; p.swordT = a.sw;
-    // A ship that has been shot down is hidden on the host. Without this it
-    // stayed on a guest's screen for ever, parked where it died.
-    p.obj.mesh.visible = !!a.vis;
-    p.obj.mesh.rotation.x = a.rx;
-    // Now run the ship's own drawing code, the same code the host runs, so
-    // the barrel roll, its trails, the thrusters, the overheat bar and the
-    // critical flash all happen here without being sent one by one.
-    GAME.Players.drawShip(p, a.th, dt);
+    p.fshieldUp = !!a.fs; p.swordT = a.sw;
+    GAME.Players.drawPuppet(p, a, dt);
   }
 
   function shipSpecials(p) {
@@ -11657,11 +11854,8 @@ GAME.CONFIG = {
     if (st.sw === null || st.sw === undefined) { if (h) dropSwordHold(p); return; }
     if (!h) { swordHolds.set(p, buildSwordHold(p)); }
     const hh = swordHolds.get(p);
-    if (hh) {
-      hh.dir = { x: Math.cos(st.sw), y: Math.sin(st.sw) };
-      if (hh.arrow) hh.arrow.rotation.z = st.sw;
-      if (hh.edge) hh.edge.rotation.z = st.sw;
-    }
+    hh.dir = { x: Math.cos(st.sw), y: Math.sin(st.sw) };
+    placeSwordHold(p, hh);
   }
 
   function clearViews() {
@@ -11669,7 +11863,7 @@ GAME.CONFIG = {
     views = new Map();
   }
   GAME.Weapons = {
-    prewarm, netSpecials, puppetSpecials, clearViews, takeBursts, playBursts, noteFx,
+    prewarm, netSpecials, puppetSpecials, clearViews, takeBursts, playBursts, noteFx, noteSound,
     updateViews, shipSpecials, puppetShipSpecials, shipAnim, puppetShipAnim,
     update, resetAll: resetAllWithViews, list: () => pickups, collectPickup, spawnPickup,
     byId: (id) => pickups.find((q) => q.id === id) || null,
@@ -12032,36 +12226,55 @@ GAME.CONFIG = {
   }
 
   // --- CRUSHER ALLEY -----------------------------------------------------------
+  const PISTON_W = 1.35, PISTON_HEAD = 0.8;
+  // Replace the plain body with shaft + head so stretching looks right.
+  function dressPiston(s, w) {
+    const headMat = wallMat(w, PISTON_HEAD);
+    s.group.remove(s.body);
+    s.shaft = new THREE.Mesh(boxGeo, shaftMat);
+    s.head = new THREE.Mesh(boxGeo, headMat);
+    s.head.scale.set(w, PISTON_HEAD, DEPTH);
+    s.strip = new THREE.Mesh(boxGeo, edgeMat);
+    s.strip.scale.set(w, 0.07, 0.07);
+    s.stripGlow = new THREE.Mesh(boxGeo, edgeGlowMat);
+    s.stripGlow.scale.set(w, 0.18, DEPTH * 1.02);
+    // Housing block at the screen edge.
+    s.house = new THREE.Mesh(boxGeo, wallMat(w + 0.5, 1.2));
+    s.house.scale.set(w + 0.5, 1.2, DEPTH * 1.1);
+    s.group.add(s.shaft, s.head, s.strip, s.stripGlow, s.house);
+  }
+  function setPiston(s, x, y0, y1, isTop, warn) {
+    const h = Math.max(0.02, y1 - y0);
+    s.x = x; s.y = (y0 + y1) / 2; s.w = PISTON_W; s.h = h;
+    syncRect(s);
+    s.group.position.set(x, s.y, 0);
+    const headY = isTop ? -h / 2 + PISTON_HEAD / 2 : h / 2 - PISTON_HEAD / 2;
+    s.head.position.set(0, headY, 0);
+    const shaftLen = Math.max(0.01, h - PISTON_HEAD);
+    s.shaft.scale.set(PISTON_W * 0.42, shaftLen, DEPTH * 0.55);
+    s.shaft.position.set(0, isTop ? headY + PISTON_HEAD / 2 + shaftLen / 2 : headY - PISTON_HEAD / 2 - shaftLen / 2, 0);
+    s.house.position.set(0, isTop ? h / 2 - 3.4 : -h / 2 + 3.4, 0);
+    const faceY = isTop ? -h / 2 : h / 2;
+    s.strip.position.set(0, faceY, DEPTH / 2 + 0.02);
+    s.stripGlow.position.set(0, faceY, 0);
+    s.warn = !!warn;
+    const flash = warn && Math.sin(performance.now() * 0.03) > 0;
+    s.strip.material = flash ? warnMat : edgeMat;
+  }
   function makeCrushers(d, stage) {
     const b = GAME.getPlayBounds();
     const H = b.maxY - b.minY, mid = (b.maxY + b.minY) / 2;
     const n = 5 + Math.min(3, stage - 1);
-    const spacing = 4.3, colW = 1.35;
+    const spacing = 4.3, colW = PISTON_W;
     const period = Math.max(2.3, 3.3 - 0.2 * (stage - 1));
-    const headH = 0.8;
+    const headH = PISTON_HEAD;
     const cols = [];
-    const headMat = wallMat(colW, headH);
     for (let i = 0; i < n; i++) {
       const col = { x: b.maxX + 3 + i * spacing, c: mid + (Math.random() - 0.5) * H * 0.24, off: i * 0.62 + Math.random() * 0.2 };
-      col.top = makeSolid(col.x, b.maxY, colW, 1, { push: "down", kind: "crusher", mat: headMat });
-      col.bot = makeSolid(col.x, b.minY, colW, 1, { push: "up", kind: "crusher", mat: headMat });
-      for (const s of [col.top, col.bot]) {
-        // Replace the plain body with shaft + head so stretching looks right.
-        s.group.remove(s.body);
-        s.shaft = new THREE.Mesh(boxGeo, shaftMat);
-        s.head = new THREE.Mesh(boxGeo, headMat);
-        s.head.scale.set(colW, headH, DEPTH);
-        s.strip = new THREE.Mesh(boxGeo, edgeMat);
-        s.strip.scale.set(colW, 0.07, 0.07);
-        s.stripGlow = new THREE.Mesh(boxGeo, edgeGlowMat);
-        s.stripGlow.scale.set(colW, 0.18, DEPTH * 1.02);
-        s.group.add(s.shaft, s.head, s.strip, s.stripGlow);
-        // Housing block at the screen edge.
-        const house = new THREE.Mesh(boxGeo, wallMat(colW + 0.5, 1.2));
-        house.scale.set(colW + 0.5, 1.2, DEPTH * 1.1);
-        s.house = house;
-        s.group.add(house);
-      }
+      col.top = makeSolid(col.x, b.maxY, colW, 1, { push: "down", kind: "crusher", mat: wallMat(colW, headH) });
+      col.bot = makeSolid(col.x, b.minY, colW, 1, { push: "up", kind: "crusher", mat: wallMat(colW, headH) });
+      dressPiston(col.top, colW); dressPiston(col.bot, colW);
+      col.bot.isBot = true;
       cols.push(col);
     }
     const ext = (t, off) => {
@@ -12096,23 +12309,6 @@ GAME.CONFIG = {
       }
       if (!anyLeft) pc.done = true;
     };
-    function setPiston(s, x, y0, y1, isTop, warn) {
-      const h = Math.max(0.02, y1 - y0);
-      s.x = x; s.y = (y0 + y1) / 2; s.w = colW; s.h = h;
-      syncRect(s);
-      s.group.position.set(x, s.y, 0);
-      const headY = isTop ? -h / 2 + headH / 2 : h / 2 - headH / 2;
-      s.head.position.set(0, headY, 0);
-      const shaftLen = Math.max(0.01, h - headH);
-      s.shaft.scale.set(colW * 0.42, shaftLen, DEPTH * 0.55);
-      s.shaft.position.set(0, isTop ? headY + headH / 2 + shaftLen / 2 : headY - headH / 2 - shaftLen / 2, 0);
-      s.house.position.set(0, isTop ? h / 2 - 3.4 : -h / 2 + 3.4, 0);
-      const faceY = isTop ? -h / 2 : h / 2;
-      s.strip.position.set(0, faceY, DEPTH / 2 + 0.02);
-      s.stripGlow.position.set(0, faceY, 0);
-      const flash = warn && Math.sin(pc.t * 30) > 0;
-      s.strip.material = flash ? warnMat : edgeMat;
-    }
     pc.openY = () => null;
     return pc;
   }
@@ -12120,6 +12316,22 @@ GAME.CONFIG = {
 
   // --- BLAST DOORS ---------------------------------------------------------------
   const doorCoreGeo = new THREE.SphereGeometry(0.34, 22, 16);
+  function dressDoor(door) {
+    door.body.material = doorPanelMat;
+    const core = new THREE.Mesh(doorCoreGeo, new THREE.MeshBasicMaterial({ color: 0xff3a3a }));
+    core.position.z = DEPTH / 2 + 0.1;
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: coreGlowTex, color: 0xff5040, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    glow.scale.setScalar(1.6);
+    glow.material.opacity = 0.7;
+    glow.position.copy(core.position);
+    door.group.add(core, glow);
+    door.core = core; door.glow = glow;
+  }
+  function lookDoor(door, frac, flash) {
+    door.core.material.color.setRGB(1, 0.12 + (1 - frac) * 0.8, 0.1 + (1 - frac) * 0.5);
+    door.glow.scale.setScalar(1.3 + 0.4 * Math.sin(performance.now() * 0.008) + (1 - frac) * 0.8);
+    door.body.material = flash ? doorFlashMat : doorPanelMat;
+  }
   function makeGates(d, stage, players) {
     const count = 2 + (stage >= 3 ? 1 : 0);
     const pc = { type: "gate", t: 0, done: false, d, gates: [], toSpawn: count, timer: 0.5 };
@@ -12141,15 +12353,7 @@ GAME.CONFIG = {
         gate.parts.push(makeSolid(x, (bot + dy - doorH / 2) / 2, w, dy - doorH / 2 - bot, { push: "left", edges: ["top", "left"], vx: -speed, kind: "gate" }));
         // The door: an energy panel with a core. Shoot it until it pops.
         const door = makeSolid(x, dy, w * 0.6, doorH, { push: "left", vx: -speed, kind: "door", mat: doorPanelMat });
-        door.body.material = doorPanelMat;
-        const core = new THREE.Mesh(doorCoreGeo, new THREE.MeshBasicMaterial({ color: 0xff3a3a }));
-        core.position.z = DEPTH / 2 + 0.1;
-        const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: coreGlowTex, color: 0xff5040, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
-        glow.scale.setScalar(1.6);
-        glow.material.opacity = 0.7;
-        glow.position.copy(core.position);
-        door.group.add(core, glow);
-        door.core = core; door.glow = glow;
+        dressDoor(door);
         door.hp = hp; door.maxHp = hp; door.fireTimer = 1.5 + Math.random();
         gate.parts.push(door);
         doors.push(door);
@@ -12157,11 +12361,8 @@ GAME.CONFIG = {
       }
       for (const door of doors) {
         if (door.removed) continue;
-        const frac = Math.max(0, door.hp / door.maxHp);
-        door.core.material.color.setRGB(1, 0.12 + (1 - frac) * 0.8, 0.1 + (1 - frac) * 0.5);
-        door.glow.scale.setScalar(1.3 + 0.4 * Math.sin(pc.t * 8) + (1 - frac) * 0.8);
         door.flash = Math.max(0, (door.flash || 0) - dt);
-        door.body.material = door.flash > 0 ? doorFlashMat : doorPanelMat;
+        lookDoor(door, Math.max(0, door.hp / door.maxHp), door.flash > 0);
         door.fireTimer -= dt;
         if (door.fireTimer <= 0) {
           door.fireTimer = 2.4 / d.fire;
@@ -12373,6 +12574,9 @@ GAME.CONFIG = {
   function resetAll() {
     for (const s of solids) scene.remove(s.group);
     solids = []; doors = []; piece = null;
+    // Names start again from one each run, so a wall remembered from the last
+    // run would be mistaken for a new one and never built: invisible walls.
+    wallViews = new Map();
   }
 
   // The walls, the tight squeezes and the blast doors never went over the
@@ -12384,6 +12588,8 @@ GAME.CONFIG = {
     return solids.map((s) => {
       const o = { i: s.id, x: q(s.x), y: q(s.y), w: q(s.w), h: q(s.h), k: s.kind };
       if (s.edges && s.edges.length) o.e = s.edges;
+      if (s.kind === "crusher") { o.bt = s.isBot ? 1 : 0; o.wn = s.warn ? 1 : 0; }
+      if (s.kind === "door") { o.f = q(Math.max(0, s.hp / s.maxHp)); o.fl = s.flash > 0 ? 1 : 0; }
       if (s.ownGeo) { o.sl = 1; o.b0 = q(s.yb0); o.b1 = q(s.yb1); o.t0 = q(s.yt0); o.t1 = q(s.yt1); o.s0 = q(s.s0 || 0); }
       return o;
     });
@@ -12417,11 +12623,15 @@ GAME.CONFIG = {
         v = sn.sl
           ? makeSlopedSolid(sn.x, sn.w, sn.b0, sn.b1, sn.t0, sn.t1, { edges: sn.e || [], kind: sn.k }, sn.s0 || 0)
           : makeSolid(sn.x, sn.y, sn.w, sn.h, { vx: 0, edges: sn.e || [], kind: sn.k });
+        if (sn.k === "crusher") dressPiston(v, sn.w);
+        if (sn.k === "door") dressDoor(v);
         v.vx = 0;                       // we move it, the world does not
         wallViews.set(sn.i, v);
       }
       v.x = sn.x; v.y = sn.y;
-      if (sn.sl) v.group.position.set(sn.x, 0, 0);
+      if (sn.k === "door") lookDoor(v, sn.f, sn.fl);
+      if (sn.k === "crusher") setPiston(v, sn.x, sn.y - sn.h / 2, sn.y + sn.h / 2, !sn.bt, sn.wn);
+      else if (sn.sl) v.group.position.set(sn.x, 0, 0);
       else {
         v.group.position.set(sn.x, sn.y, 0);
         if (v.body && (v.w !== sn.w || v.h !== sn.h)) {   // crushers resize
@@ -13359,6 +13569,7 @@ GAME.CONFIG = {
 
   GAME.banner = (title, sub, kind) => banner(title, sub, kind);
   function banner(title, sub, kind) {
+    if (GAME.Net && GAME.Net.isHost && GAME.Net.isHost()) GAME.Net.noteFx("banner", 0, 0, title, [sub || "", kind || ""]);
     bannerTitle.textContent = title;
     bannerSub.textContent = sub || "";
     bannerEl.className = "show " + (kind || "");
@@ -13651,7 +13862,21 @@ GAME.CONFIG = {
     stageLabel.textContent = "";
   }
 
+  // The level's own notices — stage label, boss name and health bar — go over
+  // as they stand on the host, along with which stage and phase it is, which
+  // is what picks the music and the sky.
+  const bossNameEl = document.getElementById("boss-bar-name");
   GAME.Director = {
+    netHud: () => [stage, wave, phase, bossType, eliteType, stageLabel.textContent, bossNameEl.textContent,
+      bossBar.className, bossFill.style.width],
+    mirror(h) {
+      if (!h) return;
+      [stage, wave, phase, bossType, eliteType] = h;
+      if (stageLabel.textContent !== h[5]) stageLabel.textContent = h[5];
+      if (bossNameEl.textContent !== h[6]) bossNameEl.textContent = h[6];
+      if (bossBar.className !== h[7]) bossBar.className = h[7];
+      if (bossFill.style.width !== h[8]) bossFill.style.width = h[8];
+    },
     update, resetAll, onBossDefeated,
     info: () => ({ stage, wave, phase, timer, bossType, eliteType, players: activePlayers(), difficulty: difficulty() }),
     // Test hook: jump straight to the boss.
@@ -14393,7 +14618,16 @@ GAME.CONFIG = {
     if (orb.group.position.x < b.minX - 2) removeOrb(); // missed it — the next rock drops another
   }
   function reset() { removeOrb(); nextAt = CONFIG.extraLifeEvery; }
-  GAME.Lives = { armed, spawnAt, update, reset, nextAt: () => nextAt };
+  // The 1UP on its way across, for a guest to draw.
+  const net = () => (orb ? [Math.round(orb.group.position.x * 100) / 100, Math.round(orb.group.position.y * 100) / 100,
+    Math.round(orb.ring.rotation.y * 100) / 100] : 0);
+  function mirror(o) {
+    if (!o) { removeOrb(); return; }
+    if (!orb) spawnAt(o[0], o[1]);
+    const g = orb.group.position, k = Math.min(1, GAME.frameDt() * 20);
+    g.x += (o[0] - g.x) * k; g.y += (o[1] - g.y) * k; orb.ring.rotation.y = o[2];
+  }
+  GAME.Lives = { net, mirror, armed, spawnAt, update, reset, nextAt: () => nextAt };
 })();
 
 
@@ -14436,7 +14670,7 @@ GAME.CONFIG = {
 // that will make a long-distance game feel good rather than merely work.
 // ===========================================================================
 (function () {
-  const PROTOCOL = 1;                       // bump on any change to the messages
+  const PROTOCOL = 2;                       // bump on any change to the messages
   const PREFIX = "superships-v1-";
   const CODE_CHARS = "ACDEFGHJKMNPQRTUVWXY349";   // no look-alikes
   const SNAPSHOT_HZ = 30;
@@ -14507,6 +14741,7 @@ GAME.CONFIG = {
   }
 
   // The host registers itself under the room code so the guest can find it.
+  const unpack = (d) => (typeof d === "string" ? JSON.parse(d) : d);
   function peerHost(room) {
     return loadPeerJs().then(() => new Promise((res, rej) => {
       const peer = new window.Peer(PREFIX + room);
@@ -14514,16 +14749,16 @@ GAME.CONFIG = {
       const conns = new Set();
       peer.on("open", () => res({
         kind: "peer",
-        send(body) { for (const c of conns) if (c.open) c.send(body); },
+        send(body) { const text = JSON.stringify(body); for (const c of conns) if (c.open) c.send(text); },
         // One guest only: a welcome names a seat, and broadcasting it would
         // hand every guest the same one.
-        sendTo(to, body) { for (const c of conns) if (c.open && c.peer === to) c.send(body); },
+        sendTo(to, body) { for (const c of conns) if (c.open && c.peer === to) c.send(JSON.stringify(body)); },
         onMessage(fn) { handler = fn; },
         close() { try { peer.destroy(); } catch (e) {} },
       }));
       peer.on("connection", (c) => {
         conns.add(c);
-        c.on("data", (d) => handler && handler(d, c.peer));
+        c.on("data", (d) => handler && handler(unpack(d), c.peer));
         c.on("close", () => conns.delete(c));
       });
       peer.on("error", (e) => rej(e));
@@ -14538,15 +14773,33 @@ GAME.CONFIG = {
         const c = peer.connect(PREFIX + room, { reliable: true });
         c.on("open", () => res({
           kind: "peer",
-          send(body) { if (c.open) c.send(body); },
+          send(body) { if (c.open) c.send(JSON.stringify(body)); },
           onMessage(fn) { handler = fn; },
           close() { try { peer.destroy(); } catch (e) {} },
         }));
-        c.on("data", (d) => handler && handler(d, "host"));
+        c.on("data", (d) => handler && handler(unpack(d), "host"));
         c.on("error", (e) => rej(e));
       });
       peer.on("error", (e) => rej(e));
     }));
+  }
+
+  // Every sound the world makes goes to the party as well. A guest's own copy
+  // of the world stays quiet while it is being drawn, or it would play each
+  // laser twice: once for building it and once for being told about it.
+  let quiet = false;
+  for (const name of Object.keys(GAME.Audio)) {
+    if (name === "ctxInfo" || name === "ready" || name === "minigunMotor") continue;
+    const real = GAME.Audio[name];
+    GAME.Audio[name] = (...args) => {
+      if (quiet) return undefined;
+      if (mode === "hosting" && peers.size && GAME.isPlaying()) GAME.Weapons.noteSound(name, args);
+      return real(...args);
+    };
+  }
+  if (GAME.Voice) {
+    const say = GAME.Voice.say;
+    GAME.Voice.say = (...a) => { if (mode === "hosting" && peers.size && GAME.isPlaying()) GAME.Weapons.noteFx("say", 0, 0, a[0]); return say(...a); };
   }
 
   const useLocal = () => new URLSearchParams(location.search).get("net") === "local";
@@ -14555,21 +14808,14 @@ GAME.CONFIG = {
   function shipState(p) {
     const m = p.obj.mesh.position;
     return { id: p.id, sr: p.source, x: r3(m.x), y: r3(m.y), hp: p.hp, st: p.state,
-             c: p.color, rz: r2(p.obj.mesh.rotation.z), lv: p.lives,
+             c: p.color, rz: r3(p.obj.mesh.rotation.z), lv: p.lives, as: p.asking ? 1 : 0,
              ar: p.artifacts || 0, up: p.upg, wp: (p.weapons || []).map((w) => ({ t: w.type, a: w.ammo })),
              sp: GAME.Weapons.shipSpecials(p), an: GAME.Weapons.shipAnim(p) };
   }
   function snapshot() {
-    const es = [];
-    for (const e of GAME.Enemies.list()) {
-      if (e.health <= 0) continue;
-      const m = e.obj.mesh.position;
-      es.push({ i: e.id, k: e.sizeCategory, t: e.type || e.kind || "", x: r2(m.x), y: r2(m.y),
-                rz: r2(e.obj.mesh.rotation.z), h: e.health, mh: e.maxHealth });
-    }
     const eb = [], pb = [];
     for (const b of GAME.Enemies.bullets()) {
-      eb.push({ i: b.id, s: b.stinger ? 1 : 0, x: r2(b.mesh.position.x), y: r2(b.mesh.position.y) });
+      eb.push({ i: b.id, s: b.wax ? 1 : 0, x: r2(b.mesh.position.x), y: r2(b.mesh.position.y) });
     }
     for (const b of GAME.getBullets()) {
       pb.push({ i: b.id, c: b.mesh.material.color.getHex(), k: b.kind,
@@ -14586,7 +14832,7 @@ GAME.CONFIG = {
         return { minX: r3(b.minX), maxX: r3(b.maxX), minY: r3(b.minY), maxY: r3(b.maxY) }; })(),
       bu: GAME.Weapons.takeBursts(),
       ships: GAME.Players.list().map(shipState),
-      enemies: es, eb, pb, pickups: pk,
+      enemies: GAME.Enemies.netEnemies(), bo: GAME.Enemies.netBolas(), eb, pb, pickups: pk,
       rocks: GAME.Hazards.list().filter((h) => !h.dead).map((h) => ({
         i: h.id, x: r2(h.mesh.position.x), y: r2(h.mesh.position.y),
         sc: r2(h.scale), pc: h.piece ? 1 : 0, c: h.carry ? 1 : 0,
@@ -14594,11 +14840,12 @@ GAME.CONFIG = {
       })),
       orbs: GAME.Shop.orbList().map((o) => ({ x: r2(o.mesh.position.x), y: r2(o.mesh.position.y) })),
       lines: GAME.Grapple.lineList(),
+      hd: GAME.Director.netHud(), up1: GAME.Lives.net(), cn: GAME.Formations.net(),
       stage: GAME.Director.info().stage,
       shop: GAME.Shop.isForgeUp() ? 1 : 0,
       over: GAME.isGameOver && GAME.isGameOver() ? 1 : 0,
       paused: GAME.isPaused && GAME.isPaused() ? 1 : 0,
-      score: GAME.Score.read ? GAME.Score.read() : 0,
+      score: GAME.Score.get(),
     };
   }
 
@@ -14716,9 +14963,10 @@ GAME.CONFIG = {
         replaying = false;
       }
       buffer.push(body);
+      noteArrival(body.at);
       // Half a second of history is plenty to interpolate across; more only
       // means a guest could end up drawing a world that is seconds old.
-      while (buffer.length > 10) buffer.shift();
+      while (buffer.length > 20) buffer.shift();
     }
   }
 
@@ -14762,18 +15010,29 @@ GAME.CONFIG = {
     return { a, b, k: Math.max(0, Math.min(1, (want - a.at) / span)) };
   }
 
-  // Advance our render clock and nudge it towards the stream. A small
-  // difference is eased away over about a third of a second, which is slow
-  // enough not to be seen as a speed change; a large one (a stall, a tab
-  // coming back) is taken at once, because easing a second of error would
-  // take an age.
+  // How far in the past to draw. Too little and a late snapshot leaves nothing
+  // to move towards, so everything stops and then jumps: that was the stutter
+  // on a phone, where wifi delivers in clumps. Too much and you are hit by
+  // things you have not seen yet. So it is measured, not guessed: the quickest
+  // recent arrivals show how far apart the two clocks are, and how much later
+  // than that the slow ones come in is how much slack this connection needs.
+  let arrivals = [], drawDelay = 0.07;
+  function noteArrival(at) {
+    arrivals.push(now() - at);
+    if (arrivals.length > 90) arrivals.shift();               // about three seconds
+  }
   function advanceRenderClock(dt) {
-    if (!buffer.length) return;
-    const target = buffer[buffer.length - 1].at - INTERP_DELAY;
+    if (!buffer.length || !arrivals.length) return;
+    const sorted = arrivals.slice().sort((x, y) => x - y);
+    const base = sorted[0], late = sorted[Math.floor((sorted.length - 1) * 0.95)] - base;
+    const need = Math.max(0.045, Math.min(0.25, 1 / SNAPSHOT_HZ + 0.01 + late));
+    // Grow quickly when the connection worsens, shrink slowly when it recovers.
+    drawDelay += (need - drawDelay) * Math.min(1, dt * (need > drawDelay ? 4 : 0.5));
+    const target = now() - base - drawDelay;
     if (!renderAt) { renderAt = target; return; }
     renderAt += dt;
     const err = target - renderAt;
-    if (Math.abs(err) > 0.3) renderAt = target;
+    if (Math.abs(err) > 0.4) renderAt = target;
     else renderAt += err * Math.min(1, dt * 3);
   }
 
@@ -14781,7 +15040,9 @@ GAME.CONFIG = {
     if (mode === "hosting") {
       snapAcc += dt;
       if (snapAcc >= 1 / SNAPSHOT_HZ) {
-        snapAcc = 0;
+        // Keep the remainder: throwing it away made the gap between snapshots
+        // wander between two frames and three.
+        snapAcc = Math.min(snapAcc - 1 / SNAPSHOT_HZ, 1 / SNAPSHOT_HZ);
         if (!link || peers.size === 0) return;      // nobody to tell
         if (GAME.isPlaying()) link.send(snapshot());
         else link.send({ t: "state", over: GAME.isGameOver() ? 1 : 0, party: 1 + peers.size,
@@ -14798,7 +15059,8 @@ GAME.CONFIG = {
         if (link) link.send({ t: "input", in: GAME.Input.sampleLocal() });
       }
       advanceRenderClock(dt);
-      GAME.Net.drawSnapshot(framePair());
+      quiet = true;
+      try { GAME.Net.drawSnapshot(framePair()); } finally { quiet = false; }
     }
   }
 
@@ -14806,7 +15068,7 @@ GAME.CONFIG = {
     if (link) link.close();
     waiting = false;
     link = null; mode = "off"; peers = new Map(); buffer = []; code = ""; status = "";
-    renderAt = 0; hostIsPaused = false; hostInShop = false;
+    renderAt = 0; arrivals = []; drawDelay = 0.07; hostIsPaused = false; hostInShop = false;
     mySlot = ""; clearTimeout(helloTimer); helloTimer = null;
     if (GAME.followHostView) GAME.followHostView(null);
     GAME.Net.leftGame();
@@ -14897,6 +15159,7 @@ GAME.CONFIG = {
     bufferSize: () => buffer.length,
     lastSnapshot: () => (buffer.length ? buffer[buffer.length - 1] : null),
     isGuest: () => mode === "joined",
+    timing: () => ({ delay: drawDelay, behind: buffer.length ? buffer[buffer.length - 1].at - renderAt : 0 }),
     mySeat: () => mySlot,
     newestShip(id) {
       const newest = buffer[buffer.length - 1];
@@ -15092,6 +15355,7 @@ GAME.CONFIG = {
     add(amount) { score += amount; refreshScoreHUD(); },
     reset() { score = 0; refreshScoreHUD(); },
     get() { return score; },
+    show(v) { if (v !== undefined && v !== score) { score = v; refreshScoreHUD(); } },   // a guest shows the host's
   };
 
   // --- High scores: top 10 runs, kept in this browser only. Each records the
@@ -15522,7 +15786,12 @@ GAME.CONFIG = {
     drawSnapshot(pair) {
       if (!pair) return;
       const { a, b, k } = pair;
+      safe("net-hud", () => GAME.Director.mirror(b.hd));
+      safe("net-score", () => GAME.Score.show(b.score));
       safe("net-enemies", () => GAME.Enemies.puppetEnemies(a.enemies, b.enemies, k));
+      safe("net-bolas", () => GAME.Enemies.puppetBolas(a.bo || [], b.bo, k));
+      safe("net-1up", () => GAME.Lives.mirror(b.up1));
+      safe("net-links", () => GAME.Formations.mirror(b.cn || []));
       safe("net-ships", () => GAME.Players.puppetShips(a.ships, b.ships, k));
       safe("net-eb", () => GAME.Enemies.puppetBullets(a.eb || [], b.eb, k));
       safe("net-pb", () => GAME.Net.puppetShots(a.pb || [], b.pb, k));
@@ -15982,7 +16251,7 @@ GAME.CONFIG = {
       const ps = GAME.Players.list();
       runPlayers = Math.max(runPlayers, ps.filter((q) => !GAME.isBot(q.source)).length);
       runBots = Math.max(runBots, ps.filter((q) => GAME.isBot(q.source)).length);
-      if (GAME.Players.allOut()) {
+      if (!GAME.Net.isGuest() && GAME.Players.allOut()) {
         // Upgrades and artifacts carry over; the next run starts back at Stage 1.
         safe("save", () => GAME.Progress.capture(1, false));
         state = "GAMEOVER";
