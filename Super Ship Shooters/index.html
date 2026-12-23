@@ -991,7 +991,8 @@
   <div id="heal-hint" class="screen-hint" hidden></div>
   <div id="host-paused" class="screen-hint host-paused" hidden>HOST PAUSED<small>your own pause button still works</small></div>
   <div id="guest-live" class="screen-hint guest-live" hidden>THE GAME IS STILL RUNNING<small>only the host can pause it — you are still in the fight</small></div>
-  <div id="host-forge" class="screen-hint host-paused" hidden>HOST IS AT THE FORGE<small>upgrading — the run picks up where it left off</small></div>
+  <div id="host-forge" class="screen-hint host-paused" hidden>ARTIFACT ACQUIRED<small>the host is choosing whether to visit the Forge</small></div>
+  <div id="net-lost" class="screen-hint host-paused" style="z-index:400" hidden>RECONNECTING<small></small></div>
   <div id="net-waiting" class="screen-hint host-paused" hidden>WAITING FOR YOUR PARTY<small></small></div>
   <button id="touch-btn-join">TAP TO START</button>
 </div>
@@ -2068,7 +2069,7 @@ GAME.CONFIG = {
   pickupSpawnMin: 3.0,
   pickupSpawnMax: 5.0,
   pickupSpeed: 2.0,
-  pickupCollectRadius: 0.6,
+  pickupCollectRadius: 1.0,          // the badge's ring is 0.78 out: a wingtip touching it is enough
   pickupGrantFraction: 0.5,   // each pickup grants half of max ammo
   laserMaxAmmo: 4,
   nukeMaxAmmo: 4,
@@ -9121,13 +9122,34 @@ GAME.CONFIG = {
     for (const e of enemies) {
       if (e.health <= 0) continue;
       if (touchesRect(e, x0, x1, y0, y1)) {
+        const lit = e.flash;
         hurt(e, amount);
+        // A beam hurts every instant, which held the target in solid white the
+        // whole time and hid what the beam was doing to it.
+        e.flash = lit;
         if (sparkNow) {
           const p = e.obj.mesh.position;
           GAME.Effects.spark(new THREE.Vector3(Math.max(x0, p.x - 0.6), THREE.MathUtils.clamp(p.y, y0, y1), 0.1), 0xffffff);
         }
       }
     }
+  }
+  // Where a beam travelling right from x0 along height y first touches each
+  // thing in its way: on its skin, not at its middle.
+  function beamContacts(x0, y, hh) {
+    const out = [];
+    for (const e of enemies) {
+      if (e.health <= 0) continue;
+      let best = Infinity;
+      for (const c of circlesOf(e)) {
+        const d = Math.abs(y - c.y);
+        if (d > c.r + hh || c.x + c.r < x0) continue;
+        const dd = Math.min(d, c.r);
+        best = Math.min(best, c.x - Math.sqrt(c.r * c.r - dd * dd));
+      }
+      if (best < Infinity) out.push({ x: Math.max(x0 + 0.1, best), y, size: e.sizeCategory === "boss" ? 1.45 : e.sizeCategory === "medium" ? 0.95 : 0.7 });
+    }
+    return out;
   }
   // Cut by the light sword. Nothing dies on the spot: each one stops where it
   // is wearing the slash, and comes apart half a second later, so the reach
@@ -9359,6 +9381,8 @@ GAME.CONFIG = {
       : sn.t === "bee" ? buildBeeMesh()
       : sn.t === "orbiter" ? buildDroneMesh()
       : makeEnemyMesh(sn.k);
+    const RADII = { mine: 0.24, turret: 0.3, pod: 0.45, bee: 0.17, orbiter: 0.36 };
+    if (RADII[sn.t]) e.radius = RADII[sn.t];
     if (T) { e.circles = T.circles; e.rotateCircles = !!T.rotate; e.name = T.name; e.mini = !!T.mini; if (T.init) T.init(e); }
     GAME.scene.add(e.obj.mesh);
     poseBase(e);
@@ -9421,7 +9445,7 @@ GAME.CONFIG = {
   }
 
   GAME.Enemies = {
-    puppetEnemies, puppetBullets, netEnemies, netBolas, puppetBolas,
+    beamContacts, puppetEnemies, puppetBullets, netEnemies, netBolas, puppetBolas,
     byId: (id) => enemies.find((e) => e.id === id) || null,
     sliceCircle,
     // The first thing bigger than a fighter at this point — what a sword
@@ -10290,18 +10314,36 @@ GAME.CONFIG = {
     group.add(wire, fill);
   }
 
+  // A beam running left to right into a burst: spikes thrown out in every
+  // direction from the point it lands, so it stays a star from any side as
+  // the badge turns.
   function buildLaserHologram(mats) {
     const g = new THREE.Group();
-    const beam = new THREE.CylinderGeometry(0.07, 0.07, 1.0, 10); beam.rotateZ(Math.PI / 2);
-    addHoloPart(g, beam, mats, 0.05, 0, 0);
-    const housing = new THREE.CylinderGeometry(0.16, 0.1, 0.24, 10); housing.rotateZ(Math.PI / 2);
-    addHoloPart(g, housing, mats, -0.55, 0, 0);
-    for (const x of [-0.2, 0.15, 0.5]) {
-      const ring = new THREE.TorusGeometry(0.15, 0.015, 6, 16); ring.rotateY(Math.PI / 2);
-      addHoloPart(g, ring, mats, x, 0, 0);
+    const red = new THREE.MeshBasicMaterial({ color: LASER_HOLO, transparent: true, opacity: 0.92 });
+    const haze = new THREE.MeshBasicMaterial({ color: LASER_HOLO, transparent: true, opacity: 0.35, depthWrite: false });
+    const hot = new THREE.MeshBasicMaterial({ color: 0xffe6ea });
+    const add = (geo, mat, x) => { const m = new THREE.Mesh(geo, mat); m.position.x = x; g.add(m); return m; };
+    const hitX = 0.2;
+    const burst = new THREE.Group(); burst.position.x = hitX; g.add(burst);
+    g.userData.burst = burst;
+    add(new THREE.CylinderGeometry(0.028, 0.028, 0.8, 8).rotateZ(Math.PI / 2), hot, hitX - 0.4);
+    add(new THREE.CylinderGeometry(0.03, 0.075, 0.8, 12).rotateZ(Math.PI / 2), haze, hitX - 0.4);
+    addHoloPart(g, new THREE.CylinderGeometry(0.13, 0.1, 0.14, 10).rotateZ(Math.PI / 2), mats, hitX - 0.82, 0, 0);
+    const up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), q = new THREE.Quaternion(), turn = new THREE.Matrix4();
+    const n = 20;
+    for (let i = 0; i < n; i++) {
+      const y = 1 - ((i + 0.5) / n) * 2, r = Math.sqrt(1 - y * y), a = i * 2.39996;
+      dir.set(Math.cos(a) * r, y, Math.sin(a) * r);
+      if (dir.x < -0.86) continue;                          // that one would hide inside the beam
+      const len = i % 3 === 0 ? 0.46 : i % 3 === 1 ? 0.34 : 0.25;
+      const ray = new THREE.ConeGeometry(0.03, len, 5).translate(0, len / 2, 0).applyMatrix4(turn.makeRotationFromQuaternion(q.setFromUnitVectors(up, dir)));
+      burst.add(new THREE.Mesh(ray, red));
     }
-    const tip = new THREE.ConeGeometry(0.12, 0.26, 10); tip.rotateZ(-Math.PI / 2);
-    addHoloPart(g, tip, mats, 0.68, 0, 0);
+    add(new THREE.IcosahedronGeometry(0.085, 1), hot, hitX);
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture, color: LASER_HOLO, transparent: true, opacity: 0.75,
+      blending: THREE.AdditiveBlending, depthWrite: false }));
+    glow.scale.setScalar(0.62); glow.position.x = hitX;
+    g.add(glow);
     return g;
   }
 
@@ -10495,8 +10537,9 @@ GAME.CONFIG = {
       mats.fill.color.set(HOLOGRAM_COLORS[type]).multiplyScalar(0.5);
       mats.fill.opacity = 0.95;
       const g = HOLOGRAM_BUILDERS[type](mats);
-      g.rotation.y = 0.45;
-      if (type === "laser" || type === "nuke") { g.rotation.z = 0.5; g.scale.setScalar(0.9); }
+      g.rotation.y = type === "laser" ? 0.3 : 0.45;
+      if (type === "nuke") { g.rotation.z = 0.5; g.scale.setScalar(0.9); }
+      if (type === "laser") { g.scale.setScalar(0.95); g.position.x = 0.1; }
       sc.add(g);
       r.setClearColor(0x000000, 0);
       r.render(sc, cam);
@@ -10526,6 +10569,15 @@ GAME.CONFIG = {
     return true;
   }
 
+  // Most badges spin on a turntable. The laser's sways instead, always left to
+  // right, while its burst rolls round the beam: end-on it was just a dot.
+  function turnHolo(pk, dt) {
+    if (pk.holo.userData.burst) {
+      pk.swing = (pk.swing || 0) + dt;
+      pk.holo.rotation.y = Math.sin(pk.swing * 1.7) * 0.7;
+      pk.holo.userData.burst.rotation.x += 1.5 * dt;
+    } else pk.holo.rotation.y += 1.8 * dt;
+  }
   function updatePickups(dt, bounds) {
 
     for (let i = pickups.length - 1; i >= 0; i--) {
@@ -10535,7 +10587,7 @@ GAME.CONFIG = {
         pk.root.position.x -= CONFIG.pickupSpeed * dt;
         pk.root.position.y = pk.baseY + Math.sin(pk.age * 1.6) * 0.25;
       }
-      pk.holo.rotation.y += 1.8 * dt; // horizontal turntable spin
+      turnHolo(pk, dt);
       const flicker = 0.75 + 0.15 * Math.sin(pk.age * 22) + 0.1 * Math.sin(pk.age * 7);
       pk.mats.wire.opacity = Math.min(1, flicker + 0.15);
       placeLabel(pk);
@@ -10606,16 +10658,134 @@ GAME.CONFIG = {
   // --- Laser beams ------------------------------------------------------------
   let beams = [];
 
+  // --- Where the laser lands --------------------------------------------------
+  //
+  // A white-hot star with streams of plasma torn off it, arcing out and curling
+  // back round the wound. The streams are ribbons redrawn every frame, all in
+  // one mesh, so a hit costs four draws however many of them there are.
+  const starTexture = (function () {
+    const c = document.createElement("canvas"); c.width = c.height = 256;
+    const g = c.getContext("2d");
+    g.globalCompositeOperation = "lighter";
+    const ray = (ang, len, w, col) => {
+      g.save(); g.translate(128, 128); g.rotate(ang);
+      const gr = g.createLinearGradient(0, 0, len, 0);
+      gr.addColorStop(0, "rgba(255,235,235,0.95)"); gr.addColorStop(0.18, col); gr.addColorStop(1, "rgba(255,0,30,0)");
+      g.fillStyle = gr;
+      g.beginPath(); g.moveTo(0, -w); g.lineTo(len, 0); g.lineTo(0, w); g.closePath(); g.fill();
+      g.restore();
+    };
+    const lens = [124, 62, 96, 54, 118, 70, 88, 58, 126, 66, 92, 52, 110, 74, 84, 60];
+    lens.forEach((len, i) => ray((i / lens.length) * Math.PI * 2 + (i % 2 ? 0.09 : 0), len, i % 2 ? 2.2 : 3.4, "rgba(255,40,60,0.85)"));
+    const core = g.createRadialGradient(128, 128, 0, 128, 128, 46);
+    core.addColorStop(0, "rgba(255,255,255,1)"); core.addColorStop(0.25, "rgba(255,190,190,0.9)");
+    core.addColorStop(0.6, "rgba(255,30,50,0.35)"); core.addColorStop(1, "rgba(255,0,20,0)");
+    g.fillStyle = core; g.fillRect(0, 0, 256, 256);
+    return new THREE.CanvasTexture(c);
+  })();
+  const STREAMS = 17, STREAM_SEG = 28;
+  const streamIndex = (function () {
+    const ix = [];
+    for (let t = 0; t < STREAMS; t++) for (let i = 0; i < STREAM_SEG - 1; i++) {
+      const v = (t * STREAM_SEG + i) * 2;
+      ix.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
+    }
+    return ix;
+  })();
+  function newStream(st) {
+    const back = Math.random() < 0.72;                      // most are thrown back the way the beam came
+    st.a = (back ? Math.PI : 0) + (Math.random() - 0.5) * (back ? 3.0 : 2.2);
+    st.curl = (Math.random() < 0.5 ? -1 : 1) * (0.7 + Math.random() * 2.3);
+    st.loop = Math.random() < 0.65;                         // comes round on itself, or whips away
+    st.R = 0.5 + Math.random() * 0.75;
+    st.max = st.life = 0.16 + Math.random() * 0.3;
+    st.ph = Math.random() * 6.28;
+    st.fat = Math.random() < 0.3 ? 1.9 : 0.8;               // a few thick ropes among fine threads
+    return st;
+  }
+  function makeImpact() {
+    const sprite = (map, color) => new THREE.Sprite(new THREE.SpriteMaterial({ map, color, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(STREAMS * STREAM_SEG * 6), 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(STREAMS * STREAM_SEG * 6), 3));
+    geo.setIndex(streamIndex);
+    const streams = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true,
+      blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, side: THREE.DoubleSide, toneMapped: false }));
+    streams.renderOrder = 6;
+    streams.frustumCulled = false;
+    const group = new THREE.Group();
+    const im = { group, streams, glow: sprite(glowTexture, 0xff0a1c), star: sprite(starTexture, 0xffffff), star2: sprite(starTexture, 0xffffff),
+      list: Array.from({ length: STREAMS }, () => { const st = newStream({}); st.life *= Math.random(); return st; }),
+      x: 0, y: 0, size: 1, heat: 0 };
+    for (const q of [im.glow, im.star, im.star2]) { q.material.depthTest = false; q.renderOrder = 5; }
+    group.add(streams, im.glow, im.star, im.star2);
+    group.visible = false;
+    scene.add(group);
+    return im;
+  }
+  function dropImpact(im) {
+    scene.remove(im.group);
+    im.streams.geometry.dispose(); im.streams.material.dispose();
+    im.glow.material.dispose(); im.star.material.dispose(); im.star2.material.dispose();
+  }
+  function layoutImpact(im, hit, fade, dt) {
+    if (hit) { im.x = hit.x; im.y = hit.y; im.size = hit.size; im.heat = Math.min(1, im.heat + dt * 14); }
+    else im.heat = Math.max(0, im.heat - dt * 7);           // lingers a moment after the target goes
+    const on = im.heat * fade;
+    im.group.visible = on > 0.01;
+    if (!im.group.visible) return;
+    im.group.position.set(im.x, im.y, 0.45);
+    const S = im.size, t = performance.now() / 1000;
+    const jit = 0.82 + Math.random() * 0.36;
+    im.glow.scale.setScalar(2.3 * S * (0.9 + 0.1 * jit)); im.glow.material.opacity = 0.5 * on;
+    im.star.scale.setScalar(2.1 * S * jit); im.star.material.rotation = Math.sin(t * 3) * 0.12; im.star.material.opacity = on;
+    im.star2.scale.setScalar(1.35 * S * (1.9 - jit)); im.star2.material.rotation = t * 5; im.star2.material.opacity = 0.7 * on;
+    const pos = im.streams.geometry.attributes.position, col = im.streams.geometry.attributes.color;
+    im.list.forEach((st, n) => {
+      st.life -= dt;
+      if (st.life <= 0) newStream(st);
+      const age = 1 - st.life / st.max;                     // 0 new .. 1 gone
+      const grow = Math.min(1, age * 3.2), glow = Math.sin(Math.PI * Math.min(1, 0.12 + age * 0.88)) * on;
+      const at = (u) => {
+        const th = st.a + st.curl * u * grow + (0.15 * Math.sin(u * 8 + t * 20 + st.ph) + 0.05 * Math.sin(u * 23 - t * 31)) * u;
+        const r = st.R * S * grow * (st.loop ? Math.sin(Math.PI * u * 0.93) : u) * (1 + age * 0.25);
+        return [Math.cos(th) * r, Math.sin(th) * r];
+      };
+      let prev = at(0);
+      for (let i = 0; i < STREAM_SEG; i++) {
+        const u = i / (STREAM_SEG - 1), here = at(u), next = at(Math.min(1, u + 0.05));
+        let dx = next[0] - prev[0], dy = next[1] - prev[1];
+        const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+        const w = (0.021 * (1 - u) * st.fat + 0.007) * (0.7 + 0.3 * S);
+        const v = (n * STREAM_SEG + i) * 2;
+        pos.setXYZ(v, here[0] - dy * w, here[1] + dx * w, 0); pos.setXYZ(v + 1, here[0] + dy * w, here[1] - dx * w, 0);
+        const k = glow * (1 - u * 0.75) * (0.62 + 0.38 * Math.sin(u * 14 - t * 30 + st.ph)), white = Math.max(0, 1 - u * 3.5);
+        col.setXYZ(v, 1.25 * k, (0.1 + 0.8 * white) * k, (0.16 + 0.75 * white) * k);
+        col.setXYZ(v + 1, 1.25 * k, (0.1 + 0.8 * white) * k, (0.16 + 0.75 * white) * k);
+        prev = here;
+      }
+    });
+    pos.needsUpdate = true; col.needsUpdate = true;
+  }
+  // The first few things in the beam's way, nearest first. Worked out from
+  // what is on this screen, so a guest gets the same picture unprompted.
+  function laserHits(b, x0, y) {
+    const hh = CONFIG.laserHalfHeight * Math.sqrt(b.powerMul || 1), far = GAME.getPlayBounds().maxX + 0.5;
+    return GAME.Enemies.beamContacts(x0, y, hh).concat(GAME.Terrain.beamContacts(x0, y, hh))
+      .filter((h) => h.x < far).sort((p, q) => p.x - q.x).slice(0, 3);
+  }
+
   function startBeam(player, powerMul) {
     const mk = (color) => new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
       new THREE.MeshBasicMaterial({
         map: beamTexture, color, transparent: true, side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending, depthWrite: false,
+        blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,   // or the red washes out to pink
       })
     );
-    const outer = mk(LASER_HOLO);
-    const core = mk(0xffffff);
+    const outer = mk(0xff0a1c);
+    const core = mk(0xffd8d0);
     scene.add(outer, core);
 
     // Muzzle spill: a bright flare plus a few short flickering lines right
@@ -10636,11 +10806,13 @@ GAME.CONFIG = {
       spillLines.push(line);
     }
 
-    beams.push({ id: GAME.eid(), player, time: CONFIG.laserDuration, outer, core, flare, spillLines, sparkTimer: 0, powerMul: powerMul || 1 });
+    beams.push({ id: GAME.eid(), player, time: CONFIG.laserDuration, outer, core, flare, spillLines, impacts: [], drawnAt: 0, sparkTimer: 0, powerMul: powerMul || 1 });
     GAME.Audio.laserBeam(CONFIG.laserDuration);
   }
 
   function removeBeam(b) {
+    for (const im of b.impacts) dropImpact(im);
+    b.impacts = [];
     scene.remove(b.outer, b.core, b.flare);
     b.outer.geometry.dispose(); b.core.geometry.dispose();
     b.outer.material.dispose(); b.core.material.dispose();
@@ -10660,11 +10832,19 @@ GAME.CONFIG = {
     const fade = Math.min(1, b.time / 0.25, (CONFIG.laserDuration - b.time) / 0.08 + 0.2);
 
     b.outer.position.set(noseX + len / 2, pos.y, 0);
-    b.outer.scale.set(len, 0.7 * flick, 1);
+    b.outer.scale.set(len, 0.62 * flick, 1);
     b.outer.material.opacity = 0.85 * fade;
     b.core.position.set(noseX + len / 2, pos.y, 0.01);
-    b.core.scale.set(len, 0.22 * flick, 1);
+    b.core.scale.set(len, 0.17 * flick, 1);
     b.core.material.opacity = fade;
+
+    const t = performance.now(), since = b.drawnAt ? Math.min(0.05, (t - b.drawnAt) / 1000) : 0.016;
+    if (since > 0.004) {                       // once a frame, however many steps the world took in it
+      b.drawnAt = t;
+      const hits = laserHits(b, noseX, pos.y);
+      while (b.impacts.length < hits.length) b.impacts.push(makeImpact());
+      b.impacts.forEach((im, i) => layoutImpact(im, hits[i], fade, since));
+    }
 
     b.flare.position.set(noseX, pos.y, 0.02);
     b.flare.scale.setScalar(0.4 * flick);
@@ -10694,7 +10874,7 @@ GAME.CONFIG = {
       const pos = p.obj.mesh.position;
       const noseX = pos.x + 0.25;
       const endX = bounds.maxX + 5;
-      layoutBeam(b, pos, endX);
+      layoutBeam(b, pos, endX + 12);        // drawn well past the edge: a wide phone sees further
 
       b.sparkTimer -= dt;
       const sparkNow = b.sparkTimer <= 0;
@@ -10765,15 +10945,24 @@ GAME.CONFIG = {
     addShockwave(pos.x, pos.y, blastRadius);
   }
 
-  function addShockwave(x, y, blastRadius) {
+  // Steel on armour: two quick rings and a spray of sparks where the blade
+  // was turned away.
+  function swordShock(x, y, size) {
+    noteBurst("clang", x, y, size, SWORD_HOLO);
+    addShockwave(x, y, 1.5 * size, SWORD_HOLO, 0.34);
+    addShockwave(x, y, 0.85 * size, 0xffffff, 0.22);
+    const flash = new THREE.Vector3(x, y, 0.2);
+    for (let i = 0; i < 3; i++) GAME.Effects.raw.spark(flash, i ? SWORD_HOLO : 0xffffff);
+  }
+  function addShockwave(x, y, blastRadius, color, life) {
     const ring = new THREE.Mesh(shockwaveRingGeo, new THREE.MeshBasicMaterial({
-      color: 0xffd9a0, transparent: true, opacity: 0.9, side: THREE.DoubleSide,
+      color: color || 0xffd9a0, transparent: true, opacity: 0.9, side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     ring.position.set(x, y, 0);
     ring.scale.setScalar(0.01);
     scene.add(ring);
-    shockwaves.push({ id: GAME.eid(), mesh: ring, life: 0.5, maxLife: 0.5, maxRadius: blastRadius });
+    shockwaves.push({ id: GAME.eid(), mesh: ring, life: life || 0.5, maxLife: life || 0.5, maxRadius: blastRadius });
   }
 
   function updateShockwaves(dt) {
@@ -11041,8 +11230,22 @@ GAME.CONFIG = {
       const k = d.t / d.dur;
       // Quick off the mark, easing out at the end of the pass.
       const e = 1 - Math.pow(1 - k, 2);
-      const x = d.from.x + (d.to.x - d.from.x) * e;
-      const y = d.from.y + (d.to.y - d.from.y) * e;
+      let a = d.from, b = d.to, f = e;
+      if (d.struck) {
+        const gone = e * d.len;
+        if (gone < d.inLen) { b = d.struck; f = gone / (d.inLen || 1); }
+        else {
+          a = d.struck; f = (gone - d.inLen) / Math.max(0.001, d.len - d.inLen);
+          if (!d.rang) {
+            d.rang = true;
+            spawnSwordTrail(d.last, d.struck); d.last = { x: d.struck.x, y: d.struck.y };
+            swordShock(d.struck.x, d.struck.y, d.size);
+            GAME.Audio.impact(); GAME.Audio.explosion(false);
+          }
+        }
+      }
+      const x = a.x + (b.x - a.x) * f;
+      const y = a.y + (b.y - a.y) * f;
       player.obj.mesh.position.set(x, y, 0);
       player.velocity.set(0, 0);
       swordCut(x, y, d.radius, d.powerMul, d.angle);
@@ -11184,6 +11387,7 @@ GAME.CONFIG = {
     }
 
     let end = { x: start.x + dir.x * travelled, y: start.y + dir.y * travelled };
+    const struck = stoppedBy === "big" || stoppedBy === "boss" ? { x: end.x, y: end.y } : null;
     if (stoppedBy === "big") {
       GAME.Enemies.sliceCircle(end.x, end.y, radius, Math.atan2(dir.y, dir.x));
       const n = { x: end.x - contact.x, y: end.y - contact.y };
@@ -11212,14 +11416,18 @@ GAME.CONFIG = {
 
     // The pass is flown, not teleported: the ship covers the line over a
     // fifth of a second, cutting what it goes past as it gets there.
-    const cutLen = Math.hypot(end.x - start.x, end.y - start.y);
+    // Off a boss it is two lines, in to the armour and away again, so you see
+    // the hit and the bounce instead of sliding across to where it ended.
+    const inLen = struck ? Math.hypot(struck.x - start.x, struck.y - start.y) : 0;
+    const cutLen = struck ? inLen + Math.hypot(end.x - struck.x, end.y - struck.y) : Math.hypot(end.x - start.x, end.y - start.y);
     player.velocity.set(0, 0);
     player.swordT = CONFIG.swordDashTime;
     player.swordDash = {
       from: start, to: end, t: 0, dur: CONFIG.swordDashTime, radius, powerMul,
       angle: Math.atan2(end.y - start.y, end.x - start.x), last: { x: start.x, y: start.y },
-      len: cutLen,
+      len: cutLen, struck, inLen, size: stoppedBy === "boss" ? 1 : 0.65,
     };
+    if (struck) player.swordDash.angle = Math.atan2(dir.y, dir.x);
     spawnSwordArc(start, player.swordDash.angle, radius);
     GAME.Audio.swordSwing();
   }
@@ -11694,6 +11902,7 @@ GAME.CONFIG = {
       // The explosion and the noise of each of these arrive on their own, so
       // only the part that belongs to the weapon is drawn here.
       if (b.k === "nuke") addShockwave(b.x, b.y, b.r);
+      else if (b.k === "clang") swordShock(b.x, b.y, b.r);
       else if (b.k === "emp") spawnEmpBlast(new THREE.Vector3(b.x, b.y, 0), b.r);
       else if (b.k === "mine") spawnMineBlastRing(new THREE.Vector3(b.x, b.y, 0), b.r);
       else if (b.k === "banner") GAME.banner(b.a, b.b[0], b.b[1]);
@@ -11772,7 +11981,7 @@ GAME.CONFIG = {
       const o = v.o;
       if (sn.k === SP.beam) {
         const owner = ownerOf(sn.o);
-        if (owner) { o.time = sn.t; layoutBeam(o, owner.obj.mesh.position, GAME.getPlayBounds().maxX + 5); }
+        if (owner) { o.time = sn.t; layoutBeam(o, owner.obj.mesh.position, GAME.getPlayBounds().maxX + 17); }
       } else if (sn.k === SP.nuke) {
         o.group.position.set(sn.x, sn.y, 0);
         o.group.rotation.z = sn.rz;
@@ -11888,6 +12097,8 @@ GAME.CONFIG = {
         q.root.position.x = snap.x + (nxt.x - snap.x) * k;
         q.root.position.y = snap.y + (nxt.y - snap.y) * k;
         q.baseY = q.root.position.y;
+        turnHolo(q, GAME.frameDt());
+        placeLabel(q);
       }
     },
     swordHoldCount: () => swordHolds.size, swordSweepCount: () => swordSweeps.length,
@@ -12650,8 +12861,12 @@ GAME.CONFIG = {
     wallViews = new Map();
   }
 
+  function beamContacts(x0, y, hh) {
+    return solids.filter((s) => s.kind === "door" && !s.removed && s.x + s.w / 2 > x0 && Math.abs(y - s.y) < s.h / 2 + hh)
+      .map((s) => ({ x: Math.max(x0 + 0.1, s.x - s.w / 2), y, size: 0.95 }));
+  }
   GAME.Terrain = {
-    start, update, resetAll, netSolids, puppetSolids, clearWallViews,
+    beamContacts, start, update, resetAll, netSolids, puppetSolids, clearWallViews,
     blocked: (x, y, pad) => !!insideAny(x, y, pad || 0.3),
     isDone: () => !piece || piece.done,
     openY: (x) => (piece && !piece.done && piece.openY ? piece.openY(x) : null),
@@ -12867,10 +13082,7 @@ GAME.CONFIG = {
     // one player spending another's artifacts.
     if (GAME.Net.isGuest()) {
       if (p.id !== GAME.Net.myShipId()) return;
-      s.cursor = idx;
-      if (ROWS[idx] && ROWS[idx].pick && pickIdx !== undefined) s.pick = pickIdx;
-      if (ROWS[idx] && ROWS[idx].ready) s.ready = !s.ready;
-      render(s);
+      s.cursor = idx; render(s);             // the rest comes back from the host
       GAME.Net.sendBuy(idx, pickIdx);
       return;
     }
@@ -13035,6 +13247,7 @@ GAME.CONFIG = {
     const sess = [...forge.sessions.values()];
     const waiting = sess.filter((s) => !s.ready).map((s) => "P" + s.player.id);
     forge.footer.textContent = waiting.length ? "Waiting for " + waiting.join(", ") : "Launching…";
+    if (GAME.Net.isGuest()) return;          // the host says when everyone is done
     if (!waiting.length) {
       const done = forge.onDone;
       setTimeout(() => { close(); if (done) done(); }, 450);
@@ -13119,6 +13332,7 @@ GAME.CONFIG = {
     // Without this the Forge opens and then sits there, unchanging, however
     // much you press — which is what it did.
     if (GAME.Net.isGuest()) {
+      const panels = (GAME.Net.lastSnapshot() || {}).fg || [];
       for (const s of forge.sessions.values()) {
         // The ships on a guest are rebuilt from the wire and can be replaced
         // wholesale. A panel holding the old object shows the numbers that
@@ -13127,9 +13341,16 @@ GAME.CONFIG = {
         const live = GAME.Players.list().find((q) => q.id === s.player.id);
         if (live && live !== s.player) s.player = live;
         const p = s.player;
+        // Where each pilot's cursor is and who has said they're ready, exactly
+        // as the host has it: ready used to be shown from a guess made here,
+        // so the host could be done and still read as waiting.
+        const wire = panels.find((q) => q[0] === p.id);
+        if (wire) [, s.cursor, s.pick, s.ready] = [0, wire[1], wire[2], !!wire[3]];
         const mark = p.artifacts + "|" + JSON.stringify(p.upg) + "|" + s.cursor + "|" + s.pick + "|" + (s.ready ? 1 : 0);
         if (mark !== s.netMark) { s.netMark = mark; render(s); }
       }
+      checkDone();                           // keeps "Waiting for…" honest
+      return;
     }
     for (const s of forge.sessions.values()) {
       const src = s.player.source;
@@ -13201,6 +13422,15 @@ GAME.CONFIG = {
       for (const s of forge.sessions.values()) if (s.player.id === playerId) return s.cursor;
       return -1;
     }, award, updateWorld, open, close, update, resetAll, offerForge,
+    panels: () => (forge ? [...forge.sessions.values()].map((s) => [s.player.id, s.cursor, s.pick, s.ready ? 1 : 0]) : 0),
+    isOffer: () => !!offer,
+    // Someone left with the Forge open: nobody should be kept waiting on them.
+    dropPlayer(p) {
+      const s = forge && forge.sessions.get(p);
+      if (!s) return;
+      s.el.remove(); forge.sessions.delete(p);
+      layout(); if (!forge.closing) checkDone();
+    },
     isOpen: () => !!forge || !!offer, isForgeUp: () => !!forge, items: ITEMS };
 })();
 
@@ -14670,7 +14900,7 @@ GAME.CONFIG = {
 // that will make a long-distance game feel good rather than merely work.
 // ===========================================================================
 (function () {
-  const PROTOCOL = 2;                       // bump on any change to the messages
+  const PROTOCOL = 3;                       // bump on any change to the messages
   const PREFIX = "superships-v1-";
   const CODE_CHARS = "ACDEFGHJKMNPQRTUVWXY349";   // no look-alikes
   const SNAPSHOT_HZ = 30;
@@ -14694,7 +14924,7 @@ GAME.CONFIG = {
   let lastError = "";
   let hostIsPaused = false;
   let waiting = false;
-  let hostInShop = false, hostGameOver = false, hostBoard = null;
+  let hostAsking = false, hostInShop = false, hostGameOver = false, hostBoard = null;
   let myShip = 0, hostParty = 1, mySlot = "";
 
   const now = () => performance.now() / 1000;
@@ -14749,7 +14979,16 @@ GAME.CONFIG = {
       const conns = new Set();
       peer.on("open", () => res({
         kind: "peer",
-        send(body) { const text = JSON.stringify(body); for (const c of conns) if (c.open) c.send(text); },
+        send(body) {
+          const text = JSON.stringify(body);
+          for (const c of conns) {
+            if (!c.open) continue;
+            // Nobody is reading at the other end: a world described a minute ago
+            // is no use to them when they wake.
+            if (body.t === "snap" && c.dataChannel && c.dataChannel.bufferedAmount > 200000) continue;
+            c.send(text);
+          }
+        },
         // One guest only: a welcome names a seat, and broadcasting it would
         // hand every guest the same one.
         sendTo(to, body) { for (const c of conns) if (c.open && c.peer === to) c.send(JSON.stringify(body)); },
@@ -14761,6 +15000,9 @@ GAME.CONFIG = {
         c.on("data", (d) => handler && handler(unpack(d), c.peer));
         c.on("close", () => conns.delete(c));
       });
+      // The matchmaker is only needed to let people in, but it hangs up on
+      // idle rooms, and then nobody could rejoin.
+      peer.on("disconnected", () => { if (!peer.destroyed) setTimeout(() => { try { peer.reconnect(); } catch (e) {} }, 1000); });
       peer.on("error", (e) => rej(e));
     }));
   }
@@ -14842,7 +15084,7 @@ GAME.CONFIG = {
       lines: GAME.Grapple.lineList(),
       hd: GAME.Director.netHud(), up1: GAME.Lives.net(), cn: GAME.Formations.net(),
       stage: GAME.Director.info().stage,
-      shop: GAME.Shop.isForgeUp() ? 1 : 0,
+      shop: GAME.Shop.isForgeUp() ? 1 : 0, ask: GAME.Shop.isOffer() ? 1 : 0, fg: GAME.Shop.panels(),
       over: GAME.isGameOver && GAME.isGameOver() ? 1 : 0,
       paused: GAME.isPaused && GAME.isPaused() ? 1 : 0,
       score: GAME.Score.get(),
@@ -14892,13 +15134,27 @@ GAME.CONFIG = {
         sendOne(from, { t: "welcome", slot: known.slot, shipId: mine0 ? mine0.id : 0, protocol: PROTOCOL, at: now() });
         return;
       }
-      const slot = GAME.Net.addRemotePlayer(from);
+      // Someone we already have a ship for, back on a new line: a phone that
+      // went to sleep, a crash, a dropped wifi. Same seat, same ship, exactly
+      // as they left it.
+      let slot = null;
+      for (const [old, q] of peers) if (body.who && q.who === body.who) {
+        slot = q.slot;
+        peers.delete(old);
+        if (now() - q.lastSeen > 3) GAME.Net.welcomeBack(slot);
+      }
+      if (!slot) {
+        slot = GAME.Net.addRemotePlayer(from);
+        if (GAME.isPlaying()) restore(GAME.Players.list().find((q) => q.source === slot), body.who);
+      }
       const mine = GAME.Players.list().find((q) => q.source === slot);
-      peers.set(from, { slot, lastSeen: now() });
+      peers.set(from, { slot, who: body.who, lastSeen: now() });
       sendOne(from, { t: "welcome", slot, shipId: mine ? mine.id : 0, protocol: PROTOCOL, at: now() });
       status = peers.size + " joined";
       return;
     }
+    if (body.t === "leave") { removePeer(from, "left"); return; }
+    if (body.t === "ping") { if (peers.has(from)) sendOne(from, { t: "pong" }); else sendOne(from, { t: "who" }); return; }
     if (body.t === "buy") {
       const peer = peers.get(from);
       if (peer) GAME.Shop.remoteBuy(shipIdOf(peer.slot), body.i, body.p);
@@ -14908,6 +15164,7 @@ GAME.CONFIG = {
       const peer = peers.get(from);
       if (!peer) return;
       peer.lastSeen = now();
+      if (peer.away) { peer.away = false; GAME.Net.remoteAway(peer.slot, false); }
       GAME.Input.setRemote(peer.slot, body.in);
     }
   }
@@ -14915,13 +15172,18 @@ GAME.CONFIG = {
   // --- guest --------------------------------------------------------------
   function onHostMessage(body) {
     if (!body) return;
+    heard = now();
+    if (body.t === "snap" || body.t === "state") heardWorld = heard;
+    if (body.t === "pong") return;
+    if (body.t === "who") { relink(); return; }   // it has forgotten us: introduce ourselves again
     if (body.t === "welcome") {
       myShip = body.shipId || 0;
       clockOffset = body.at - now();
       mySlot = body.slot || "";
       clearTimeout(helloTimer); helloTimer = null;
       status = "connected";
-      status = "connected";
+      lostAt = 0; relinking = false;
+      hostGameOver = false; buffer = []; arrivals = []; renderAt = 0;
       GAME.Net.becomeGuest(body.slot);
       return;
     }
@@ -14946,10 +15208,7 @@ GAME.CONFIG = {
       // the menu watching our friend play.
       GAME.Net.hostPlaying();
       hostIsPaused = !!body.paused;
-      if (!!body.shop !== hostInShop) {
-        hostInShop = !!body.shop;
-        GAME.Net.shopChanged(hostInShop);
-      }
+      hostInShop = !!body.shop; hostAsking = !!body.ask;
       if (!!body.over !== hostGameOver) {
         hostGameOver = !!body.over;
         GAME.Net.hostGameOver(hostGameOver);
@@ -14957,7 +15216,10 @@ GAME.CONFIG = {
       // One-shots are played as they arrive, not when the drawing clock
       // reaches them: they are a flash and a noise, and holding them back
       // would only lose them when the buffer rolls over.
-      if (body.bu && body.bu.length) {
+      // Not if they are old news, though: a phone waking up is handed every
+      // message it slept through, and would play the lot at once.
+      const stale = arrivals.length > 5 && now() - body.at - Math.min(...arrivals) > 0.8;
+      if (body.bu && body.bu.length && !stale) {
         replaying = true;
         try { GAME.Weapons.playBursts(body.bu); } catch (e) {}
         replaying = false;
@@ -15048,9 +15310,13 @@ GAME.CONFIG = {
         else link.send({ t: "state", over: GAME.isGameOver() ? 1 : 0, party: 1 + peers.size,
                          board: GAME.runBoard ? GAME.runBoard() : null });
       }
-      // A guest that has gone quiet hands its ship to the bots.
+      // A guest that has gone quiet lets go of the controls, or its ship would
+      // carry on doing whatever was held down when the line dropped.
       for (const [id, peer] of peers) {
-        if (now() - peer.lastSeen > 1.5) { GAME.Net.remoteAway(peer.slot, true); }
+        const quietFor = now() - peer.lastSeen;
+        if (quietFor > 600) { peer.lastSeen = now(); continue; }
+        if (quietFor > (GAME.isPlaying() ? GRACE_RUN : GRACE_MENU)) { removePeer(id, "lost connection"); continue; }
+        if (now() - peer.lastSeen > 1.5 && !peer.away) { peer.away = true; GAME.Net.remoteAway(peer.slot, true); }
       }
     } else if (mode === "joined") {
       inputAcc += dt;
@@ -15061,11 +15327,112 @@ GAME.CONFIG = {
       advanceRenderClock(dt);
       quiet = true;
       try { GAME.Net.drawSnapshot(framePair()); } finally { quiet = false; }
+      // Compared every frame rather than acted on once when it changes: a
+      // change that was missed, with the phone asleep say, puts itself right.
+      if (buffer.length && GAME.isPlaying() && GAME.Players.list().length && GAME.Shop.isForgeUp() !== hostInShop) GAME.Net.shopChanged(hostInShop);
+      watchLine();
     }
   }
 
+  // --- keeping the line ------------------------------------------------------
+  //
+  // A phone that locks its screen drops the connection without a word, and
+  // the page wakes up still believing in it. So a guest listens for silence:
+  // it asks, and if nothing comes back it dials the same room again and says
+  // who it is. The host answers a ping even when its own window is hidden,
+  // which is how "the host has looked away" is told from "the line is dead".
+  let who = "";
+  try { who = sessionStorage.getItem("superShipShooters.pilot") || ""; } catch (e) {}
+  if (!who) {
+    who = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    try { sessionStorage.setItem("superShipShooters.pilot", who); } catch (e) {}
+  }
+  let heard = 0, heardWorld = 0, lostAt = 0, relinking = false, lastLook = 0, lastPing = 0, dial = 0;
+  function watchLine() {
+    if (!mySlot && !lostAt) return;                            // still joining for the first time
+    const t = now();
+    if (t - lastLook > 1) heard = Math.max(heard, t - 1.5);      // just woke: a moment for the backlog to land
+    lastLook = t;
+    if (!link || relinking) return;
+    if (t - heardWorld > 1 && t - lastPing > 0.7) { lastPing = t; try { link.send({ t: "ping" }); } catch (e) {} }
+    if (t - heard > 3.2) relink();
+  }
+  function relink() {
+    if (relinking || mode !== "joined") return;
+    relinking = true;
+    if (!lostAt) lostAt = now();
+    const mine = ++dial, room = code;
+    if (link) { try { link.close(); } catch (e) {} link = null; }
+    const again = () => {
+      if (mine !== dial || mode !== "joined") return;
+      relinking = false;
+      if (now() - lostAt > 60) {
+        lastError = "lost the host and could not get back in — ask for the code and join again";
+        stop(); GAME.Net.lostHost();
+        return;
+      }
+      setTimeout(() => { if (mine === dial) relink(); }, 1200);
+    };
+    const make = useLocal() ? Promise.resolve(localLink(room, false)) : peerJoin(room);
+    let late = false;
+    const timer = setTimeout(() => { late = true; again(); }, 9000);
+    make.then((l) => {
+      if (late || mine !== dial || mode !== "joined") { l.close(); return; }
+      link = l;
+      l.onMessage(onHostMessage);
+      const hello = () => {
+        if (late || mine !== dial || !relinking || link !== l) return;
+        try { l.send({ t: "hello", protocol: PROTOCOL, who }); } catch (e) {}
+        setTimeout(hello, 700);
+      };
+      const done = setInterval(() => { if (!relinking || late || mine !== dial) { clearInterval(done); if (!relinking) clearTimeout(timer); } }, 200);
+      hello();
+    }).catch(() => { if (!late) { clearTimeout(timer); late = true; again(); } });
+  }
+  // Closing the tab counts as leaving too.
+  window.addEventListener("pagehide", () => { if (mode === "joined" && link) { try { link.send({ t: "leave" }); } catch (e) {} } });
+
+  // --- who is really here ----------------------------------------------------
+  //
+  // Someone who quits is gone at once. Someone who only goes quiet keeps their
+  // seat for a little while, in case it is just a phone going to sleep, and is
+  // then removed so the party never carries a ghost. What they had is put
+  // aside, and handed back if they turn up again during the same run.
+  const GRACE_RUN = 20, GRACE_MENU = 6;
+  let kept = new Map();
+  function removePeer(from, why) {
+    const q = peers.get(from);
+    if (!q) return;
+    peers.delete(from);
+    const p = GAME.Players.list().find((v) => v.source === q.slot);
+    if (p && q.who) kept.set(q.who, { upg: { ...p.upg }, artifacts: p.artifacts, lives: p.lives, hp: Math.max(1, p.hp),
+      weapons: p.weapons.map((w) => ({ ...w })) });
+    GAME.Net.pilotGone(q.slot, why);
+    status = peers.size ? peers.size + " joined" : "waiting for a friend";
+  }
+  function restore(p, who) {
+    const k = kept.get(who);
+    if (!p || !k) return;
+    kept.delete(who);
+    Object.assign(p.upg, k.upg); p.artifacts = k.artifacts; p.hp = k.hp;
+    if (k.lives > 0) p.lives = k.lives;
+    p.weapons.length = 0; for (const w of k.weapons) p.weapons.push(w);
+    GAME.Players.refreshChip(p);
+  }
+
+  function lineTrouble() {
+    if (mode !== "joined" || (!mySlot && !lostAt)) return null;
+    if (lostAt) return ["RECONNECTING", "getting you back to your ship"];
+    if (heardWorld && now() - heardWorld > 2) return now() - heard < 2
+      ? ["HOST IS AWAY", "their game window is hidden — it carries on when they come back"]
+      : ["RECONNECTING", "getting you back to your ship"];
+    return null;
+  }
+
   function stop() {
-    if (link) link.close();
+    dial++; lostAt = 0; relinking = false; heard = heardWorld = 0; hostAsking = false; hostGameOver = false;
+    if (link && mode === "joined") { try { link.send({ t: "leave" }); } catch (e) {} const l = link; setTimeout(() => l.close(), 250); }
+    else if (link) link.close();
     waiting = false;
     link = null; mode = "off"; peers = new Map(); buffer = []; code = ""; status = "";
     renderAt = 0; arrivals = []; drawDelay = 0.07; hostIsPaused = false; hostInShop = false;
@@ -15133,7 +15500,7 @@ GAME.CONFIG = {
         lastError = "the host never answered — are they still hosting that code?";
         status = "failed"; stop(); return;      // back to the buttons, ready to retry
       }
-      try { link.send({ t: "hello", protocol: PROTOCOL }); } catch (e) {}
+      try { link.send({ t: "hello", protocol: PROTOCOL, who }); } catch (e) {}
       status = "waiting for the host (" + tries + ")";
       helloTimer = setTimeout(ping, 600);
     };
@@ -15151,7 +15518,7 @@ GAME.CONFIG = {
     // Pilots in the party who are not sitting at this machine: the people
     // connected to us as host, or the host themselves if we joined.
     remoteSeats: () => (mode === "hosting" ? [...peers.values()].map((q) => q.slot) : []),
-    sendLaunch() { if (mode === "hosting" && link && peers.size) link.send({ t: "launch" }); },
+    sendLaunch() { kept = new Map(); if (mode === "hosting" && link && peers.size) link.send({ t: "launch" }); },
     noteFx: (k, x, y, a, b) => GAME.Weapons.noteFx(k, x, y, a, b),
     playingBack: () => replaying,
     partySize: () => (mode === "hosting" ? peers.size : mode === "joined" ? Math.max(1, hostParty) : 0),
@@ -15169,7 +15536,8 @@ GAME.CONFIG = {
     waitingForParty: () => mode === "hosting" && waiting && peers.size === 0,
     startAnyway() { waiting = false; },
     hostPaused: () => hostIsPaused,
-    hostShopping: () => hostInShop,
+    hostShopping: () => hostInShop, hostAsking: () => hostAsking,
+    lineTrouble,
     board: () => hostBoard,
     // Our own ship, found by seat in the newest snapshot. The id from the
     // welcome message is only a starting guess: the host hands out fresh ids
@@ -15594,7 +15962,11 @@ GAME.CONFIG = {
   }
 
   function quitToMenu() {
-    try { GAME.Progress.capture(0, true); } catch (e) {} // keep upgrades bought this run
+    // Quitting while in someone else's game leaves their party. It used to put
+    // up the menu and stay connected, neither in nor out, and none of what was
+    // on screen was this player's own run to save.
+    if (GAME.Net.isGuest()) GAME.Net.stop();
+    else try { GAME.Progress.capture(0, true); } catch (e) {} // keep upgrades bought this run
     resetWorld();
     paused = false;
     document.getElementById("pause-overlay").classList.add("hidden");
@@ -15696,7 +16068,12 @@ GAME.CONFIG = {
     GAME.Net.join(c).then(netRefresh).catch(netRefresh);
     netRefresh();
   });
-  btnLeave.addEventListener("click", () => { GAME.Net.stop(); netRefresh(); });
+  btnLeave.addEventListener("click", () => {
+    const guest = GAME.Net.isGuest();
+    GAME.Net.stop();
+    if (guest) GAME.Net.lostHost();          // the host's world goes with the host
+    netRefresh();
+  });
   setInterval(netRefresh, 500);
 
   let goPressed = false;
@@ -15720,6 +16097,29 @@ GAME.CONFIG = {
     remoteAway(src, away) {
       const p = GAME.Players.list().find((q) => q.source === src);
       if (p) p.netAway = !!away;
+      if (away) GAME.Input.setRemote(src, {});
+    },
+    // Back after a real absence: a few seconds of grace to find their feet.
+    welcomeBack(src) {
+      const p = GAME.Players.list().find((q) => q.source === src);
+      if (p && p.state === "ALIVE") { p.state = "RESPAWNING"; p.respawnTimer = GAME.CONFIG.respawnBlinkDuration; p.blinkTimer = 0; }
+    },
+    // Host: that pilot is not coming back for now. Take the ship off the board.
+    pilotGone(src, why) {
+      GAME.Input.clearRemote(src);
+      const p = GAME.Players.list().find((q) => q.source === src);
+      if (!p) return;
+      const id = p.id;
+      GAME.Players.removePlayer(p);
+      safe("forge-drop", () => GAME.Shop.dropPlayer(p));
+      if (state === "PLAYING") GAME.banner("P" + id + " " + why.toUpperCase(), "they can rejoin with the same code", "warn");
+    },
+    lostHost() {
+      resetWorld();
+      showMenuScores();
+      GAME.Menu.cursorReset();
+      paused = false;
+      state = "MENU";
     },
     // Guest: stop simulating, start mirroring. No ship is joined here — the
     // host owns the roster, and one of the ships on it is ours.
@@ -15812,6 +16212,7 @@ GAME.CONFIG = {
   const guestLiveEl = document.getElementById("guest-live");
   const hostForgeEl = document.getElementById("host-forge");
   const netWaitingEl = document.getElementById("net-waiting");
+  const netLostEl = document.getElementById("net-lost");
   let healHintT = 0;
   GAME.showHealHint = (mateId) => {
     healHintEl.textContent = (GAME.isTouch ? "TAP HEAL" : "CLICK THE STICK") + " TO HEAL P" + mateId;
@@ -15826,7 +16227,10 @@ GAME.CONFIG = {
     // A guest's pause stops nothing but their own view of the menu — warn
     // them, because the fight is carrying on without them.
     guestLiveEl.hidden = !(inRun && GAME.Net.isGuest() && paused && !GAME.Net.hostPaused());
-    hostForgeEl.hidden = !(inRun && GAME.Net.isGuest() && GAME.Net.hostShopping() && !paused);
+    hostForgeEl.hidden = !(inRun && GAME.Net.isGuest() && GAME.Net.hostAsking() && !paused);
+    const line = GAME.Net.lineTrouble();
+    netLostEl.hidden = !line;
+    if (line) { netLostEl.firstChild.nodeValue = line[0]; netLostEl.querySelector("small").textContent = line[1]; }
     // Hosting, door open, nobody through it: the world is held still.
     const waitingEl = netWaitingEl;
     const waitingNow = GAME.Net.waitingForParty() && state === "PLAYING" && !paused;
