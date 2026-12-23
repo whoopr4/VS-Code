@@ -4502,6 +4502,8 @@ GAME.CONFIG = {
   const keys = Object.create(null);
   window.addEventListener("keydown", (e) => {
     if (e.code === "AltLeft" || e.code === "AltRight") e.preventDefault(); // stop browser menu-focus
+    // Letters typed into a box are for the box: an R in a room code is not "rejoin".
+    if (e.target && e.target.tagName === "INPUT") return;
     keys[e.code] = true;
   });
   window.addEventListener("keyup", (e) => {
@@ -15006,7 +15008,8 @@ GAME.CONFIG = {
       const el = document.createElement("script");
       el.src = "https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js";
       el.onload = () => res();
-      el.onerror = () => rej(new Error("could not load PeerJS"));
+      // Not remembered as a failure: the next press of the button tries afresh.
+      el.onerror = () => { loadPeerJs.pending = null; el.remove(); rej(new Error("could not load the networking code — check this device is online, then try again")); };
       document.head.appendChild(el);
     });
     return loadPeerJs.pending;
@@ -15018,6 +15021,7 @@ GAME.CONFIG = {
     return loadPeerJs().then(() => new Promise((res, rej) => {
       const peer = new window.Peer(PREFIX + room);
       let handler = null;
+      setTimeout(() => { if (!peer.open && !peer.destroyed && !peer.disconnected) { try { peer.destroy(); } catch (e) {} rej(new Error("the matchmaker did not answer — check this device is online and try again")); } }, 11000);
       const conns = new Set();
       peer.on("open", () => res({
         kind: "peer",
@@ -15049,22 +15053,44 @@ GAME.CONFIG = {
     }));
   }
 
-  function peerJoin(room) {
+  // Whatever goes wrong, the line to the matchmaker is hung up again. It used
+  // to be left open on a failure, and the title screen's check for a game to
+  // rejoin fails most of the time, so they piled up one after another.
+  function peerJoin(room, say) {
+    const tell = say || (() => {});
     return loadPeerJs().then(() => new Promise((res, rej) => {
+      tell("calling the matchmaker…");
       const peer = new window.Peer();
-      let handler = null;
+      let handler = null, settled = false, reached = false;
+      const fail = (e) => {
+        if (settled) return;
+        settled = true; clearTimeout(timer);
+        try { peer.destroy(); } catch (x) {}
+        rej(e);
+      };
+      const timer = setTimeout(() => fail(new Error(reached
+        ? "found the matchmaker, but could not get a line through to the host — if either device is on a VPN, turn it off and try again"
+        : "the matchmaker did not answer — check this device is online and try again")), 11000);
       peer.on("open", () => {
+        reached = true;
+        tell("found the matchmaker, calling the host…");
         const c = peer.connect(PREFIX + room, { reliable: true });
-        c.on("open", () => res({
-          kind: "peer",
-          send(body) { if (c.open) c.send(JSON.stringify(body)); },
-          onMessage(fn) { handler = fn; },
-          close() { try { peer.destroy(); } catch (e) {} },
-        }));
+        c.on("open", () => {
+          if (settled) return;
+          settled = true; clearTimeout(timer);
+          res({
+            kind: "peer",
+            send(body) { if (c.open) c.send(JSON.stringify(body)); },
+            onMessage(fn) { handler = fn; },
+            close() { try { peer.destroy(); } catch (e) {} },
+          });
+        });
         c.on("data", (d) => handler && handler(unpack(d), "host"));
-        c.on("error", (e) => rej(e));
+        c.on("error", fail);
       });
-      peer.on("error", (e) => rej(e));
+      peer.on("error", (e) => fail(e && e.type === "peer-unavailable"
+        ? new Error("nobody is hosting " + room + " right now — check the code on the host's screen, it is new every time they host")
+        : e));
     }));
   }
 
@@ -15456,15 +15482,18 @@ GAME.CONFIG = {
   // going does it offer to take you back, as the same pilot.
   const PARTY_KEY = "superShipShooters.lastParty";
   function rememberParty() { try { localStorage.setItem(PARTY_KEY, JSON.stringify({ code, who, at: Date.now() })); } catch (e) {} }
-  let offerTo = null, probing = false;
+  // Only a few looks per visit to the page, and none once online play is in
+  // hand: it is a convenience and must never get in the way of a real join.
+  let offerTo = null, probing = false, looks = 0, hangUp = null, busy = false;
   function findParty() {
     let rec = null;
     try { rec = JSON.parse(localStorage.getItem(PARTY_KEY) || "null"); } catch (e) {}
     offerTo = null;
-    if (!rec || !rec.code || !rec.who || Date.now() - rec.at > 4 * 3600e3 || mode !== "off" || probing) return;
-    probing = true;
+    if (!rec || !rec.code || !rec.who || Date.now() - rec.at > 4 * 3600e3 || mode !== "off" || busy || probing || looks >= 4) return;
+    probing = true; looks++;
     let l = null, done = false;
-    const finish = () => { if (done) return; done = true; probing = false; if (l) l.close(); };
+    const finish = () => { if (done) return; done = true; probing = false; hangUp = null; if (l) l.close(); };
+    hangUp = finish;
     setTimeout(finish, 9000);
     (useLocal() ? Promise.resolve(localLink(rec.code, false)) : peerJoin(rec.code)).then((made) => {
       l = made;
@@ -15543,8 +15572,16 @@ GAME.CONFIG = {
   function stop() {
     dial++; lostAt = 0; relinking = false; heard = heardWorld = 0; hostAsking = false; hostGameOver = false;
     if (link && mode === "joined") { try { link.send({ t: "leave" }); } catch (e) {} const l = link; setTimeout(() => l.close(), 250); }
-    else if (link) link.close();
+    else if (link) { const l = link; setTimeout(() => l.close(), 250); }     // after the goodbye has gone out
     waiting = false;
+    // Closing the door on a party takes their ships with it: nobody can fly
+    // them any more, and hosting again would only add to them.
+    if (mode === "hosting") {
+      const seats = [...peers.values(), ...absent.values()].map((q) => q.slot);
+      if (link) { try { link.send({ t: "bye", why: "The host closed the game." }); } catch (e) {} }
+      mode = "off"; peers = new Map(); absent.clear();
+      for (const slot of seats) { GAME.autopilot.delete(slot); GAME.Net.pilotGone(slot, "left"); }
+    }
     link = null; mode = "off"; peers = new Map(); buffer = []; code = ""; status = "";
     renderAt = 0; arrivals = []; drawDelay = 0.07; hostIsPaused = false; hostInShop = false;
     mySlot = ""; clearTimeout(helloTimer); helloTimer = null;
@@ -15554,16 +15591,19 @@ GAME.CONFIG = {
 
   function host() {
     stop();
+    if (hangUp) hangUp();
+    offerTo = null; busy = true;
     waiting = true;                        // nothing moves until they are in
     code = makeCode();
-    status = "starting…";
+    status = "starting…"; lastError = "";
     const make = useLocal() ? Promise.resolve(localLink(code, true)) : peerHost(code);
     return make.then((l) => {
+      busy = false;
       link = l; mode = "hosting";
       status = "waiting for a friend";
       l.onMessage(onGuestMessage);
       return code;
-    }).catch((e) => { lastError = String(e && e.message || e); status = "failed"; throw e; });
+    }).catch((e) => { busy = false; waiting = false; lastError = String(e && e.message || e); status = "failed"; throw e; });
   }
 
   // Characters a code can never contain, so a misread 0-for-O or 8-for-B is
@@ -15576,6 +15616,8 @@ GAME.CONFIG = {
 
   function join(room) {
     stop();
+    if (hangUp) hangUp();
+    offerTo = null;
     code = (room || "").toUpperCase().trim();
     const bad = badCodeChars(code);
     if (bad.length) {
@@ -15583,20 +15625,26 @@ GAME.CONFIG = {
       status = "failed";
       return Promise.reject(new Error(lastError));
     }
-    status = "loading networking…";
-    const make = useLocal() ? Promise.resolve(localLink(code, false)) : peerJoin(code);
+    status = "loading networking…"; busy = true; lastError = "";
+    const mine = dial;
+    const make = useLocal() ? Promise.resolve(localLink(code, false)) : peerJoin(code, (t) => { if (mine === dial) status = t; });
     // Nothing worse than a button that does nothing: if we are still trying
     // after this long, say so and say where it got stuck.
     const giveUp = new Promise((_, rej) => setTimeout(() => {
       rej(new Error("gave up while " + status + " — check both devices are online and the code is right"));
-    }, 12000));
+    }, 15000));
     return Promise.race([make, giveUp]).then((l) => {
+      busy = false;
+      if (mine !== dial) { l.close(); return code; }      // pressed again, or moved on, meanwhile
       link = l; mode = "joined";
       status = "saying hello…";
       l.onMessage(onHostMessage);
       sayHello();
       return code;
-    }).catch((e) => { lastError = String(e && e.message || e); status = "failed"; stop(); throw e; });
+    }).catch((e) => {
+      if (mine === dial) { busy = false; lastError = String(e && e.message || e); stop(); }
+      throw e;
+    });
   }
 
   // Keep asking until the host answers. The reply (a welcome) is what sets
@@ -15624,6 +15672,7 @@ GAME.CONFIG = {
     mode: () => mode,
     code: () => code,
     status: () => status,
+    trying: () => busy,
     error: () => lastError,
     peerCount: () => peers.size,
     // Pilots in the party who are not sitting at this machine: the people
@@ -16143,7 +16192,19 @@ GAME.CONFIG = {
   const btnHost = document.getElementById("btn-host");
   const btnJoin = document.getElementById("btn-join");
   const btnLeave = document.getElementById("btn-leave");
+  // claude.ai does not let a page on it make connections, so online play can
+  // only ever fail there. Say so, and say where it does work.
+  const NO_ONLINE = /(^|\.)claude(usercontent)?\.(ai|com)$/i.test(location.hostname);
   function netRefresh() {
+    if (NO_ONLINE) {
+      btnHost.hidden = btnJoin.hidden = netCodeEl.hidden = btnLeave.hidden = true;
+      if (!netStatusEl.dataset.told) {
+        netStatusEl.dataset.told = "1";
+        netStatusEl.innerHTML = '<b style="color:#ff9a7a">Online play does not work on claude.ai</b><br>Everyone, host included, needs to open the game here:<br>' +
+          '<a style="color:#7fe9ff" target="_blank" rel="noopener" href="https://whoopr4.github.io/VS-Code/Super%20Ship%20Shooters/">whoopr4.github.io/VS-Code/Super Ship Shooters</a>';
+      }
+      return;
+    }
     const m = GAME.Net.mode();
     btnHost.hidden = m !== "off";
     btnJoin.hidden = m !== "off";
@@ -16154,6 +16215,8 @@ GAME.CONFIG = {
       netStatusEl.innerHTML = "Your code: <b>" + GAME.Net.code() + "</b><br>" + GAME.Net.status();
     } else if (m === "joined") {
       netStatusEl.textContent = "Joined " + GAME.Net.code() + " — " + GAME.Net.status();
+    } else if (GAME.Net.trying()) {
+      netStatusEl.textContent = GAME.Net.status() || "Connecting…";
     } else if (err) {
       netStatusEl.innerHTML = '<b style="color:#ff9a7a">Could not connect</b><br>' +
         String(err).replace(/[<>&]/g, "") +
