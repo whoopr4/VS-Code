@@ -15015,13 +15015,18 @@ GAME.CONFIG = {
     return loadPeerJs.pending;
   }
 
+  // PeerJS's own wording for "their server is not there" is often just "Error".
+  const plain = (e) => (e && /^(network|server-error|socket-error|socket-closed)$/.test(e.type)
+    ? new Error("the matchmaker (PeerJS, the free service that connects players) is not answering this device") : e);
   // The host registers itself under the room code so the guest can find it.
   const unpack = (d) => (typeof d === "string" ? JSON.parse(d) : d);
   function peerHost(room) {
     return loadPeerJs().then(() => new Promise((res, rej) => {
       const peer = new window.Peer(PREFIX + room);
       let handler = null;
-      setTimeout(() => { if (!peer.open && !peer.destroyed && !peer.disconnected) { try { peer.destroy(); } catch (e) {} rej(new Error("the matchmaker did not answer — check this device is online and try again")); } }, 11000);
+      let opened = false;
+      peer.on("open", () => { opened = true; });
+      setTimeout(() => { if (!opened && !peer.destroyed) { try { peer.destroy(); } catch (e) {} rej(new Error("the matchmaker did not answer — check this device is online and try again")); } }, 11000);
       const conns = new Set();
       peer.on("open", () => res({
         kind: "peer",
@@ -15035,6 +15040,7 @@ GAME.CONFIG = {
             c.send(text);
           }
         },
+        listed: () => peer.open,                 // can new people find this room right now?
         // One guest only: a welcome names a seat, and broadcasting it would
         // hand every guest the same one.
         sendTo(to, body) { for (const c of conns) if (c.open && c.peer === to) c.send(JSON.stringify(body)); },
@@ -15049,7 +15055,7 @@ GAME.CONFIG = {
       // The matchmaker is only needed to let people in, but it hangs up on
       // idle rooms, and then nobody could rejoin.
       peer.on("disconnected", () => { if (!peer.destroyed) setTimeout(() => { try { peer.reconnect(); } catch (e) {} }, 1000); });
-      peer.on("error", (e) => rej(e));
+      peer.on("error", (e) => rej(plain(e)));
     }));
   }
 
@@ -15061,7 +15067,7 @@ GAME.CONFIG = {
     return loadPeerJs().then(() => new Promise((res, rej) => {
       tell("calling the matchmaker…");
       const peer = new window.Peer();
-      let handler = null, settled = false, reached = false;
+      let handler = null, settled = false, reached = false, line = null;
       const fail = (e) => {
         if (settled) return;
         settled = true; clearTimeout(timer);
@@ -15069,12 +15075,14 @@ GAME.CONFIG = {
         rej(e);
       };
       const timer = setTimeout(() => fail(new Error(reached
-        ? "found the matchmaker, but could not get a line through to the host — if either device is on a VPN, turn it off and try again"
+        ? (line && line.peerConnection && line.peerConnection.remoteDescription
+          ? "the host answered, but this network would not let the two devices connect to each other"
+          : "found the matchmaker, but the host's game never answered — keep the game showing on the host's screen and try again")
         : "the matchmaker did not answer — check this device is online and try again")), 11000);
       peer.on("open", () => {
         reached = true;
         tell("found the matchmaker, calling the host…");
-        const c = peer.connect(PREFIX + room, { reliable: true });
+        const c = line = peer.connect(PREFIX + room, { reliable: true });
         c.on("open", () => {
           if (settled) return;
           settled = true; clearTimeout(timer);
@@ -15090,8 +15098,60 @@ GAME.CONFIG = {
       });
       peer.on("error", (e) => fail(e && e.type === "peer-unavailable"
         ? new Error("nobody is hosting " + room + " right now — check the code on the host's screen, it is new every time they host")
-        : e));
+        : plain(e)));
     }));
+  }
+
+  // --- connection check ------------------------------------------------------
+  // Walks through everything joining needs, one step at a time, and says which
+  // of them this device cannot do. `say` gets the report so far, as lines.
+  function check(room, say) {
+    const lines = [], put = (ok, t) => { lines.push((ok === null ? "– " : ok ? "✓ " : "✗ ") + t); say(lines.slice(), false); };
+    const within = (ms, p) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error("no answer")), ms))]);
+    const why = (e) => String(e && (e.type || e.message) || e);
+    let a = null, b = null;
+    const opened = (p) => within(9000, new Promise((ok, no) => { p.on("open", ok); p.on("error", no); }));
+    const gather = (servers, kind) => within(8000, new Promise((ok, no) => {
+      const pc = new RTCPeerConnection({ iceServers: servers });
+      const end = (f, v) => { try { pc.close(); } catch (e) {} f(v); };
+      pc.createDataChannel("x");
+      pc.onicecandidate = (e) => { if (e.candidate && e.candidate.type === kind) end(ok); else if (!e.candidate) end(no, new Error("none")); };
+      pc.createOffer().then((o) => pc.setLocalDescription(o)).catch((e) => end(no, e));
+    }));
+    const run = async () => {
+      try { await within(10000, loadPeerJs()); put(true, "networking code loaded"); }
+      catch (e) { put(false, "networking code did not load (" + why(e) + ")"); return; }
+      const t0 = now();
+      try { a = new window.Peer(); await opened(a); put(true, "matchmaker (PeerJS) answered in " + (now() - t0).toFixed(1) + "s"); }
+      catch (e) { put(false, "matchmaker (PeerJS) did not answer (" + why(e) + ")"); return; }
+      const ice = (a.options && a.options.config && a.options.config.iceServers) || [];
+      const urls = (sv) => [].concat(sv.urls || sv.url || []).join();
+      try {
+        b = new window.Peer(); await opened(b);
+        await within(9000, new Promise((ok, no) => {
+          a.on("connection", (c) => c.on("data", () => c.send("yes")));
+          const c = b.connect(a.id, { reliable: true });
+          c.on("open", () => c.send("hi")); c.on("data", ok); c.on("error", no); b.on("error", no);
+        }));
+        put(true, "this device can make game connections");
+      } catch (e) { put(false, "this device could not make a test connection to itself (" + why(e) + ")"); }
+      const stun = ice.filter((v) => /^stun/.test(urls(v))), turn = ice.filter((v) => /turn/.test(urls(v)));
+      try { await gather(stun, "srflx"); put(true, "can be reached from other networks"); }
+      catch (e) { put(false, "cannot be reached from other networks — both devices need the same WiFi"); }
+      try { await gather(turn, "relay"); put(true, "backup relay available"); }
+      catch (e) { put(null, "no backup relay (only matters if the direct line fails)"); }
+      if (room) {
+        let l = null;
+        try { l = await peerJoin(room); put(true, "reached the host of " + room); }
+        catch (e) { put(false, room + ": " + why(e)); }
+        if (l) l.close();
+      }
+    };
+    return run().catch((e) => put(false, "check stopped (" + why(e) + ")")).then(() => {
+      for (const p of [a, b]) if (p) { try { p.destroy(); } catch (e) {} }
+      say(lines.slice(), true);
+      return lines;
+    });
   }
 
   // Every sound the world makes goes to the party as well. A guest's own copy
@@ -15671,6 +15731,8 @@ GAME.CONFIG = {
     host, join, stop, update, findParty, rejoin, canRejoin: () => mode === "off" && !!offerTo,
     mode: () => mode,
     code: () => code,
+    listed: () => !(mode === "hosting" && link && link.listed && !link.listed()),
+    check,
     status: () => status,
     trying: () => busy,
     error: () => lastError,
@@ -16195,7 +16257,26 @@ GAME.CONFIG = {
   // claude.ai does not let a page on it make connections, so online play can
   // only ever fail there. Say so, and say where it does work.
   const NO_ONLINE = /(^|\.)claude(usercontent)?\.(ai|com)$/i.test(location.hostname);
+  // The check runs by itself after a failed join, and from its own button.
+  const btnCheck = document.createElement("button");
+  btnCheck.type = "button"; btnCheck.id = "btn-netcheck"; btnCheck.className = "menu-btn sound-btn"; btnCheck.textContent = "Connection check";
+  btnHost.parentElement.appendChild(btnCheck);
+  const netReport = document.createElement("div");
+  netReport.id = "net-report"; netReport.hidden = true;
+  netReport.style.cssText = "white-space:pre-line;text-align:left;font-size:12px;line-height:1.5;margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(4,10,24,0.7);user-select:text;-webkit-user-select:text";
+  btnHost.parentElement.insertAdjacentElement("afterend", netReport);
+  let checking = false;
+  function runCheck(room) {
+    if (checking) return;
+    checking = true; btnCheck.disabled = true; netReport.hidden = false; netReport.textContent = "Checking the connection…";
+    GAME.Net.check(room, (lines, done) => { netReport.textContent = lines.join("\n") + (done ? "" : "\nchecking…"); netReport.scrollIntoView({ block: "nearest" }); })
+      .then(() => { checking = false; btnCheck.disabled = false; });
+  }
+  const typedCode = () => { const c = (netCodeEl.value || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); return c.length === 4 ? c : ""; };
+  btnCheck.addEventListener("click", () => runCheck(GAME.Net.mode() === "off" ? typedCode() : ""));
   function netRefresh() {
+    if (NO_ONLINE) btnCheck.hidden = true;
+    if (GAME.Net.mode() === "joined") netReport.hidden = true;
     if (NO_ONLINE) {
       btnHost.hidden = btnJoin.hidden = netCodeEl.hidden = btnLeave.hidden = true;
       if (!netStatusEl.dataset.told) {
@@ -16212,7 +16293,8 @@ GAME.CONFIG = {
     btnLeave.hidden = m === "off";
     const err = GAME.Net.error();
     if (m === "hosting") {
-      netStatusEl.innerHTML = "Your code: <b>" + GAME.Net.code() + "</b><br>" + GAME.Net.status();
+      netStatusEl.innerHTML = "Your code: <b>" + GAME.Net.code() + "</b><br>" + (GAME.Net.listed() ? GAME.Net.status()
+        : '<b style="color:#ff9a7a">Nobody new can join right now</b> — lost touch with the matchmaker, trying to get back');
     } else if (m === "joined") {
       netStatusEl.textContent = "Joined " + GAME.Net.code() + " — " + GAME.Net.status();
     } else if (GAME.Net.trying()) {
@@ -16240,7 +16322,8 @@ GAME.CONFIG = {
     const c = (netCodeEl.value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (c.length < 4) { netStatusEl.textContent = "Type the host's four-character code."; return; }
     netStatusEl.textContent = "Connecting…";
-    GAME.Net.join(c).then(netRefresh).catch(netRefresh);
+    netReport.hidden = true;
+    GAME.Net.join(c).then(netRefresh).catch(() => { netRefresh(); runCheck(""); });
     netRefresh();
   });
   btnLeave.addEventListener("click", () => {
