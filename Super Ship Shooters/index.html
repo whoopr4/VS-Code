@@ -2311,7 +2311,8 @@ GAME.CONFIG = {
       }
     }
     const m = GAME.CONFIG.shipEdgeMargin;
-    playBounds = { minX: minX + m, maxX: maxX - m, minY: minY + m, maxY: maxY - m };
+    const len = 0.4;      // ships are longer than they are tall: keep the tail and its flame in view
+    playBounds = { minX: minX + m + len, maxX: maxX - m - len * 0.75, minY: minY + m, maxY: maxY - m };
   }
 
   // --- Layout ---------------------------------------------------------------
@@ -2345,6 +2346,21 @@ GAME.CONFIG = {
     const k = dist / BASE_CAM.length();
     camera.position.set(BASE_CAM.x * k, BASE_CAM.y * k, BASE_CAM.z * k);
     camera.lookAt(0, 0, 0);
+  }
+  // Tilted down, the camera shows less of the world along the bottom of the
+  // screen than along the top, and the play area was taken from the widest
+  // part: a ship low on the left could fly clean out of sight. So the camera
+  // stands in the same place but faces square on, and the lens is slid down
+  // to bring the middle back to the middle. Ships are seen from the same
+  // angle, and every edge of the play area is an edge of the screen.
+  function squareOn() {
+    camera.rotation.set(0, 0, 0);
+    camera.clearViewOffset();
+    camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
+    const mid = new THREE.Vector3(0, 0, 0).project(camera);
+    const vh = 1000, vw = vh * camera.aspect;
+    camera.setViewOffset(vw, vh, mid.x * vw / 2, -mid.y * vh / 2, vw, vh);
+    camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
   }
 
   // Desktop: the play area stops above the player cards instead of running
@@ -2412,7 +2428,7 @@ GAME.CONFIG = {
     } else {
       placeCamera(11); // landscape phone: zoomed in so ships are readable
     }
-    camera.updateProjectionMatrix();
+    squareOn();
     computePlayBounds();
     if (composer) {
       // EffectComposer keeps its own pixel ratio, and it starts at 1. Left
@@ -4677,6 +4693,7 @@ GAME.CONFIG = {
   // Everything this machine can be driven with, rolled into one. A guest
   // sends this: it has no idea whether the person at the other end is on a
   // keyboard, a phone's thumbsticks or a pad, and it shouldn't need to.
+  let inHand = GAME.isTouch ? "touch" : "keyboard";    // what they last flew with: tips name its buttons
   function sampleLocal() {
     const sources = ["keyboard"];
     if (GAME.isTouch) sources.push("touch");
@@ -4684,6 +4701,7 @@ GAME.CONFIG = {
     const out = { mx: 0, my: 0, ax: 0, ay: 0, f: 0, sp: 0, g: 0, r: 0, d: 0, c: 0, w: 0, y: 0 };
     for (const src of sources) {
       const one = sampleInput(src);
+      if (Math.hypot(one.mx, one.my) > 0.3 || one.c || one.g || one.r || one.sp || one.d) inHand = src;
       if (Math.hypot(one.mx, one.my) > Math.hypot(out.mx, out.my)) { out.mx = one.mx; out.my = one.my; }
       if (Math.hypot(one.ax, one.ay) > Math.hypot(out.ax, out.ay)) { out.ax = one.ax; out.ay = one.ay; }
       for (const k of ["f", "sp", "g", "r", "d", "c", "w", "y"]) if (one[k]) out[k] = 1;
@@ -4909,6 +4927,7 @@ GAME.CONFIG = {
     isGrappleHeld: bothBool(isGrappleHeld), isReelHeld: bothBool(isReelHeld),
     isReelPressedEdge: bothBool(isReelPressedEdge), isGrapplePressedEdge: bothBool(isGrapplePressedEdge),
     absorbJoin, clearPair, pollActivity, padPreferred, ownerOf,
+    deviceInHand: () => inHand,
     pairedWith: () => (pairOwner === null ? null : [pairOwner, pairPartner]),
   };
 })();
@@ -5529,6 +5548,10 @@ GAME.CONFIG = {
       if (!want.has(players[i].id)) removePlayer(players[i]);
     }
     updateJets(GAME.frameDt());
+    // Tips meant for this player: linking up, and healing on the hook.
+    const own = list.find((q) => q.id === GAME.Net.myShipId());
+    GAME.Formations.mirrorCue(!!(own && own.lk));
+    if (own && own.hl) GAME.showHealHint(own.hl, GAME.Input.deviceInHand());
     const laterById = new Map((listB || []).map((q) => [q.id, q]));
     for (const snap of list) {
       let p = players.find((q) => q.id === snap.id);
@@ -6439,6 +6462,20 @@ GAME.CONFIG = {
   function hideAllPrompts() {
     for (const el of promptEls.values()) el.style.display = "none";
   }
+  function showPrompt(p, text) {
+    const el = promptFor(p);
+    el.textContent = text;
+    el.style.display = "block";
+    const scr = GAME.worldToScreen(p.obj.mesh.position);
+    el.style.left = scr.x + "px";
+    el.style.top = (scr.y - 28) + "px";
+  }
+  // Guest side: the host says when there is someone close enough to link to.
+  function mirrorCue(on) {
+    hideAllPrompts();
+    const me = on && GAME.Players.list().find((p) => p.id === GAME.Net.myShipId());
+    if (me && me.state === "ALIVE") showPrompt(me, connectLabelFor(GAME.Input.deviceInHand()));
+  }
   function connectLabelFor(source) {
     if (source === "keyboard") return "Connect [E]";
     if (source === "touch") return "Connect [LINK]";
@@ -6494,6 +6531,7 @@ GAME.CONFIG = {
 
     hideAllPrompts();
 
+    for (const p of players) p.linkCue = false;
     for (const p of players) {
       if (p.state !== "ALIVE") continue;
       if (p.hook) continue; // grapple hook claims the link button entirely while out, held or not
@@ -6502,12 +6540,9 @@ GAME.CONFIG = {
         // Solo: look for someone to connect to.
         const target = GAME.isBot(p.source) ? null : findConnectTarget(p, players);
         if (target) {
-          const el = promptFor(p);
-          el.textContent = connectLabelFor(p.source);
-          el.style.display = "block";
-          const scr = GAME.worldToScreen(p.obj.mesh.position);
-          el.style.left = scr.x + "px";
-          el.style.top = (scr.y - 28) + "px";
+          // A remote player's tip goes to their own screen with the snapshot.
+          if (GAME.Input.isRemote(p.source)) p.linkCue = true;
+          else showPrompt(p, connectLabelFor(p.source));
 
           if (GAME.Input.isConnectPressedEdge(p.source)) {
             connect(p, target.formation, target.attachEnd);
@@ -6596,7 +6631,7 @@ GAME.CONFIG = {
     });
   }
   GAME.Formations = {
-    net, mirror,
+    net, mirror, mirrorCue,
     update, resetAll, handleDeath, isFreeAimGunner, getSpeedMultiplier, getPowerMultiplier, disengage,
     debugConnectorCount: () => allConnectorGroups.size, // used by automated tests
   };
@@ -10185,7 +10220,8 @@ GAME.CONFIG = {
       const pos = mate.obj.mesh.position;
       hook.line.geometry.setFromPoints([shipPos.clone(), pos.clone()]);
       hook.tip.position.copy(pos);
-      GAME.showHealHint(mate.id);
+      if (GAME.Input.isRemote(player.source)) player.healCue = { id: mate.id, at: performance.now() };
+      else GAME.showHealHint(mate.id, player.source);
       if (GAME.Input.isReelPressedEdge(player.source)) {
         hook.state = "HEALING";
         // The world steps several times a frame, so the press that starts a
@@ -15179,6 +15215,7 @@ GAME.CONFIG = {
     const m = p.obj.mesh.position;
     return { id: p.id, sr: p.source, x: r3(m.x), y: r3(m.y), hp: p.hp, st: p.state,
              c: p.color, rz: r3(p.obj.mesh.rotation.z), lv: p.lives, as: p.asking ? 1 : 0, bt: GAME.isBot(p.source) ? 1 : 0,
+             lk: p.linkCue ? 1 : 0, hl: p.healCue && performance.now() - p.healCue.at < 250 ? p.healCue.id : 0,
              ar: p.artifacts || 0, up: p.upg, wp: (p.weapons || []).map((w) => ({ t: w.type, a: w.ammo })),
              sp: GAME.Weapons.shipSpecials(p), an: GAME.Weapons.shipAnim(p) };
   }
@@ -16509,8 +16546,8 @@ GAME.CONFIG = {
   }
   const netLostEl = document.getElementById("net-lost");
   let healHintT = 0;
-  GAME.showHealHint = (mateId) => {
-    healHintEl.textContent = (GAME.isTouch ? "TAP HEAL" : "CLICK THE STICK") + " TO HEAL P" + mateId;
+  GAME.showHealHint = (mateId, source) => {
+    healHintEl.textContent = (source === "touch" ? "TAP HEAL" : source === "keyboard" ? "PRESS R" : "CLICK THE RIGHT STICK") + " TO HEAL P" + mateId;
     healHintT = 0.25;
   };
   function updateHints(dt) {
