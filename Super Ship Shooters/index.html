@@ -619,6 +619,7 @@
   @media (max-width: 820px) { .ctl-cols { grid-template-columns: 1fr; } }
   .save-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #c9ffe9; }
   .save-row[hidden] { display: none; }
+  #menu-rejoin { background: rgba(4,10,24,0.88); border: 1px solid #2fe6a0; border-radius: 10px; padding: 6px 8px 6px 14px; }
   .save-btn { font: inherit; font-size: 12px; font-weight: 800; padding: 6px 12px; color: var(--text-dim); background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.16); cursor: pointer; }
   .save-btn.on { color: #06110c; background: #3dffb0; border-color: #3dffb0; }
   body.touch .bp-hint { display: none; }
@@ -848,6 +849,10 @@
     <button type="button" class="bp-btn" data-bots="1" aria-label="More bots">+</button>
     <span class="bp-hint">− / + keys · X / Y on a gamepad</span>
     <button type="button" class="save-btn ctl-open" data-controls>Controls <span class="bp-hint">(C)</span></button>
+  </div>
+  <div class="save-row" id="menu-rejoin" hidden>
+    <span>Your last online game is still going</span>
+    <button type="button" class="save-btn on" id="btn-rejoin">Rejoin game <span class="bp-hint">(R)</span></button>
   </div>
   <div class="save-row" id="menu-save" hidden>
     <span id="menu-save-info"></span>
@@ -2390,6 +2395,7 @@ GAME.CONFIG = {
     }
     renderer.setPixelRatio(pixelRatioFor(w, h));
     renderer.setSize(w, h);
+    camera.clearViewOffset();
     camera.aspect = w / h;
 
     if (!isTouch) {
@@ -2419,7 +2425,7 @@ GAME.CONFIG = {
       bloomPass.resolution.set((w * ratio) / 2, (h * ratio) / 2);
     }
 
-    if (GAME.reapplyHostView) GAME.reapplyHostView();
+    if (GAME.followingHost && GAME.followingHost()) { GAME.reapplyHostView(); return; }
     // Landscape touch: keep ships out of the bottom strip where thumbs sit.
     if (touchUI && !portrait) {
       const span = playBounds.maxY - playBounds.minY;
@@ -2575,27 +2581,56 @@ GAME.CONFIG = {
     followRect = r;
     if (!same) applyHostView();
   };
+  // As close in as this screen allows. Looking slightly down turned the play
+  // area into a shape wider at one end, so ships met an invisible wall well
+  // short of the screen's edge at the other. Its real corners are tried at
+  // different distances until they just touch, then the picture is slid until
+  // they sit where they should.
+  const fitTmp = new THREE.Vector3();
+  function cornersAt(height) {
+    camera.clearViewOffset();
+    placeCamera(height);
+    // Stand in the same place but face the play area square on, and let the
+    // sideways shift of the lens below do the aiming. Ships are still seen from
+    // the same slight angle; the play area itself comes out a true rectangle,
+    // so its edges can sit right along the edges of the screen.
+    camera.rotation.set(0, 0, 0);
+    camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
+    const pad = 0.3;                                    // half a ship: positions are of its middle
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const x of [followRect.minX - pad, followRect.maxX + pad]) for (const y of [followRect.minY - pad, followRect.maxY + pad]) {
+      fitTmp.set(x, y, 0).project(camera);
+      x0 = Math.min(x0, fitTmp.x); x1 = Math.max(x1, fitTmp.x); y0 = Math.min(y0, fitTmp.y); y1 = Math.max(y1, fitTmp.y);
+    }
+    return { x0, x1, y0, y1 };
+  }
   function applyHostView() {
     if (!followRect) return;
-    const wantW = followRect.maxX - followRect.minX;
-    const wantH = followRect.maxY - followRect.minY;
-    if (!(wantW > 0 && wantH > 0)) return;
-    // Enough height to cover the host's height, and enough to cover its
-    // width once our own screen shape is taken into account.
-    // A little air at the sides, and more where a phone's camera notch or
-    // rounded corner would otherwise sit on top of the action.
-    const cs = getComputedStyle(insetProbe);
-    const inset = Math.max(parseFloat(cs.paddingLeft) || 0, parseFloat(cs.paddingRight) || 0);
-    const usable = Math.max(0.7, 1 - 2 * inset / Math.max(1, window.innerWidth));
-    placeCamera(Math.max(wantH, wantW * 1.03 / (camera.aspect * usable)));
+    if (!(followRect.maxX > followRect.minX && followRect.maxY > followRect.minY)) return;
+    // Keep clear of a camera notch; everything else is ours to use.
+    const cs = getComputedStyle(insetProbe), W = Math.max(1, window.innerWidth);
+    const left = (parseFloat(cs.paddingLeft) || 0) / W * 2, right = (parseFloat(cs.paddingRight) || 0) / W * 2;
+    const roomX = Math.max(1.2, 2 - left - right) - 0.012, roomY = 2 - 0.012;
+    let near = 3, far = 60;
+    for (let i = 0; i < 26; i++) {
+      const mid = (near + far) / 2, c = cornersAt(mid);
+      if (c.x1 - c.x0 <= roomX && c.y1 - c.y0 <= roomY) far = mid; else near = mid;
+    }
+    const c = cornersAt(far), spareY = 2 - (c.y1 - c.y0);
+    // Screens are never quite the same shape, so one direction has a little
+    // left over. Across it is shared out; up and down it all goes to the top,
+    // where the score and the player cards are, so they cover less of the game.
+    const sx = (-1 + left + 1 - right) / 2 - (c.x0 + c.x1) / 2;
+    const sy = spareY < 0.6 ? -1 + 0.006 - c.y0 : -(c.y0 + c.y1) / 2;
+    const vh = 1000, vw = vh * camera.aspect;
+    camera.setViewOffset(vw, vh, -sx * vw / 2, sy * vh / 2, vw, vh);
     camera.updateProjectionMatrix();
-    computePlayBounds();
     // The host decides where everything is, so take its play area as ours;
     // our own would disagree about where the edges are.
-    playBounds.minX = followRect.minX; playBounds.maxX = followRect.maxX;
-    playBounds.minY = followRect.minY; playBounds.maxY = followRect.maxY;
+    playBounds = { minX: followRect.minX, maxX: followRect.maxX, minY: followRect.minY, maxY: followRect.maxY };
   }
   GAME.reapplyHostView = applyHostView;
+  GAME.followingHost = () => !!followRect;
 })();
 
 
@@ -4515,7 +4550,9 @@ GAME.CONFIG = {
 
   // Bots ("bot1".."bot7") are a source like any other: the bot brain
   // (bots.js) writes into GAME.BotState[source] each frame.
-  GAME.isBot = (s) => typeof s === "string" && s.startsWith("bot");
+  // Seats whose player has dropped out for now; a bot flies them meanwhile.
+  GAME.autopilot = new Set();
+  GAME.isBot = (s) => typeof s === "string" && (s.startsWith("bot") || GAME.autopilot.has(s));
   GAME.BotState = {};
   const BS = (s) => GAME.BotState[s] || {};
 
@@ -5498,7 +5535,7 @@ GAME.CONFIG = {
         p.puppet = true;
       }
       p.puppet = true;
-      p.botView = GAME.isBot(snap.sr);
+      p.botView = !!snap.bt;
       const nxt = laterById.get(snap.id) || snap;
       if (snap.id === GAME.Net.myShipId()) {
         // Your own ship is drawn from the very newest word we have, rather
@@ -13291,7 +13328,8 @@ GAME.CONFIG = {
         if (b) activate(s, +b.dataset.i, b.dataset.p !== undefined ? +b.dataset.p : undefined);
       });
       forge.sessions.set(p, s);
-      if (GAME.isBot(p.source)) { autoShop(s); s.ready = true; panel.classList.add("is-bot"); }
+      if (GAME.isBot(p.source)) { if (!GAME.autopilot.has(p.source)) autoShop(s); s.ready = true;   // an absent player's artifacts are theirs to spend
+        panel.classList.add("is-bot"); }
       render(s);
     }
     layout();
@@ -13424,6 +13462,10 @@ GAME.CONFIG = {
     }, award, updateWorld, open, close, update, resetAll, offerForge,
     panels: () => (forge ? [...forge.sessions.values()].map((s) => [s.player.id, s.cursor, s.pick, s.ready ? 1 : 0]) : 0),
     isOffer: () => !!offer,
+    markReady(p, yes) {
+      const s = forge && !forge.closing && forge.sessions.get(p);
+      if (s) { s.ready = yes; render(s); checkDone(); }
+    },
     // Someone left with the Forge open: nobody should be kept waiting on them.
     dropPlayer(p) {
       const s = forge && forge.sessions.get(p);
@@ -13474,7 +13516,7 @@ GAME.CONFIG = {
     return true;
   }
   function remove() {
-    const b = bots();
+    const b = bots().filter((p) => p.source.startsWith("bot"));   // never someone's own ship
     if (!b.length) return false;
     const p = b[b.length - 1];
     brains.delete(p);
@@ -14165,7 +14207,7 @@ GAME.CONFIG = {
     else if (document.body.dataset.state === "MENU") root = document.body;   // title bits live in a few places
     if (!root) return [];
     const sel = root === document.body
-      ? "#menu-prompt, #touch-btn-join, #menu-bots button, .menu-extras button, #menu-save button"
+      ? "#menu-prompt, #touch-btn-join, #menu-bots button, .menu-extras button, #menu-rejoin button, #menu-save button"
       : "button";
     return Array.from(root.querySelectorAll(sel)).filter((el) => !el.hidden && visible(el));
   }
@@ -14900,7 +14942,7 @@ GAME.CONFIG = {
 // that will make a long-distance game feel good rather than merely work.
 // ===========================================================================
 (function () {
-  const PROTOCOL = 3;                       // bump on any change to the messages
+  const PROTOCOL = 4;                       // bump on any change to the messages
   const PREFIX = "superships-v1-";
   const CODE_CHARS = "ACDEFGHJKMNPQRTUVWXY349";   // no look-alikes
   const SNAPSHOT_HZ = 30;
@@ -15050,7 +15092,7 @@ GAME.CONFIG = {
   function shipState(p) {
     const m = p.obj.mesh.position;
     return { id: p.id, sr: p.source, x: r3(m.x), y: r3(m.y), hp: p.hp, st: p.state,
-             c: p.color, rz: r3(p.obj.mesh.rotation.z), lv: p.lives, as: p.asking ? 1 : 0,
+             c: p.color, rz: r3(p.obj.mesh.rotation.z), lv: p.lives, as: p.asking ? 1 : 0, bt: GAME.isBot(p.source) ? 1 : 0,
              ar: p.artifacts || 0, up: p.upg, wp: (p.weapons || []).map((w) => ({ t: w.type, a: w.ammo })),
              sp: GAME.Weapons.shipSpecials(p), an: GAME.Weapons.shipAnim(p) };
   }
@@ -15143,6 +15185,7 @@ GAME.CONFIG = {
         peers.delete(old);
         if (now() - q.lastSeen > 3) GAME.Net.welcomeBack(slot);
       }
+      if (!slot && body.who) { const mineAgain = reclaim(body.who, "who"); if (mineAgain) slot = mineAgain.slot; }
       if (!slot) {
         slot = GAME.Net.addRemotePlayer(from);
         if (GAME.isPlaying()) restore(GAME.Players.list().find((q) => q.source === slot), body.who);
@@ -15154,15 +15197,27 @@ GAME.CONFIG = {
       return;
     }
     if (body.t === "leave") { removePeer(from, "left"); return; }
-    if (body.t === "ping") { if (peers.has(from)) sendOne(from, { t: "pong" }); else sendOne(from, { t: "who" }); return; }
+    if (body.t === "gone") { dropOut(from); return; }
+    if (body.t === "ping") {
+      if (peers.has(from) && !body.probe) sendOne(from, { t: "pong" });
+      else sendOne(from, { t: "who", run: GAME.isPlaying() ? 1 : 0, yours: absent.has(body.who) || kept.has(body.who) ? 1 : 0 });
+      return;
+    }
     if (body.t === "buy") {
       const peer = peers.get(from);
       if (peer) GAME.Shop.remoteBuy(shipIdOf(peer.slot), body.i, body.p);
       return;
     }
     if (body.t === "input") {
-      const peer = peers.get(from);
-      if (!peer) return;
+      let peer = peers.get(from);
+      if (!peer) {
+        // The line never died, it was only quiet: straight back in.
+        const back = reclaim(from, "from");
+        if (!back) return;
+        peer = { slot: back.slot, who: back.who, lastSeen: now() };
+        peers.set(from, peer);
+        status = peers.size + " joined";
+      }
       peer.lastSeen = now();
       if (peer.away) { peer.away = false; GAME.Net.remoteAway(peer.slot, false); }
       GAME.Input.setRemote(peer.slot, body.in);
@@ -15184,6 +15239,7 @@ GAME.CONFIG = {
       status = "connected";
       lostAt = 0; relinking = false;
       hostGameOver = false; buffer = []; arrivals = []; renderAt = 0;
+      rememberParty();
       GAME.Net.becomeGuest(body.slot);
       return;
     }
@@ -15312,10 +15368,11 @@ GAME.CONFIG = {
       }
       // A guest that has gone quiet lets go of the controls, or its ship would
       // carry on doing whatever was held down when the line dropped.
+      if (absent.size && !GAME.isPlaying()) absent.clear();      // that run is over
       for (const [id, peer] of peers) {
         const quietFor = now() - peer.lastSeen;
         if (quietFor > 600) { peer.lastSeen = now(); continue; }
-        if (quietFor > (GAME.isPlaying() ? GRACE_RUN : GRACE_MENU)) { removePeer(id, "lost connection"); continue; }
+        if (quietFor > (GAME.isPlaying() ? GRACE_RUN : GRACE_MENU)) { dropOut(id); continue; }
         if (now() - peer.lastSeen > 1.5 && !peer.away) { peer.away = true; GAME.Net.remoteAway(peer.slot, true); }
       }
     } else if (mode === "joined") {
@@ -15389,16 +15446,70 @@ GAME.CONFIG = {
       hello();
     }).catch(() => { if (!late) { clearTimeout(timer); late = true; again(); } });
   }
-  // Closing the tab counts as leaving too.
-  window.addEventListener("pagehide", () => { if (mode === "joined" && link) { try { link.send({ t: "leave" }); } catch (e) {} } });
+  // A closed tab may well be a phone tidying up, or a mistake: the ship waits.
+  window.addEventListener("pagehide", () => { if (mode === "joined" && link) { try { link.send({ t: "gone" }); } catch (e) {} } });
+
+  // --- back to a game already going ------------------------------------------
+  //
+  // Which party this device was last in, kept past closing the browser. On the
+  // title screen it quietly rings that room; only if the run is really still
+  // going does it offer to take you back, as the same pilot.
+  const PARTY_KEY = "superShipShooters.lastParty";
+  function rememberParty() { try { localStorage.setItem(PARTY_KEY, JSON.stringify({ code, who, at: Date.now() })); } catch (e) {} }
+  let offerTo = null, probing = false;
+  function findParty() {
+    let rec = null;
+    try { rec = JSON.parse(localStorage.getItem(PARTY_KEY) || "null"); } catch (e) {}
+    offerTo = null;
+    if (!rec || !rec.code || !rec.who || Date.now() - rec.at > 4 * 3600e3 || mode !== "off" || probing) return;
+    probing = true;
+    let l = null, done = false;
+    const finish = () => { if (done) return; done = true; probing = false; if (l) l.close(); };
+    setTimeout(finish, 9000);
+    (useLocal() ? Promise.resolve(localLink(rec.code, false)) : peerJoin(rec.code)).then((made) => {
+      l = made;
+      if (done) { l.close(); return; }
+      l.onMessage((b) => { if (b && b.t === "who" && !done) { if (b.run && mode === "off") offerTo = rec; finish(); } });
+      l.send({ t: "ping", probe: 1, who: rec.who });
+    }).catch(finish);
+  }
+  function rejoin() {
+    const rec = offerTo;
+    if (!rec) return Promise.reject(new Error("no game to go back to"));
+    offerTo = null;
+    who = rec.who;
+    try { sessionStorage.setItem("superShipShooters.pilot", who); } catch (e) {}
+    return join(rec.code);
+  }
 
   // --- who is really here ----------------------------------------------------
   //
-  // Someone who quits is gone at once. Someone who only goes quiet keeps their
-  // seat for a little while, in case it is just a phone going to sleep, and is
-  // then removed so the party never carries a ghost. What they had is put
-  // aside, and handed back if they turn up again during the same run.
-  const GRACE_RUN = 20, GRACE_MENU = 6;
+  // Someone who quits is gone at once, and what they had is put aside in case
+  // they turn up again during the same run. Someone who only goes quiet — a
+  // sleeping phone, a crash, a closed tab — gets a few seconds to come right,
+  // and then a bot flies their ship. Either way they are no longer counted in
+  // the party, and either way the ship is theirs again if they return.
+  const GRACE_RUN = 4, GRACE_MENU = 6;
+  let absent = new Map();                         // who -> { slot, from }
+  function dropOut(from) {
+    const q = peers.get(from);
+    if (!q) return;
+    if (!GAME.isPlaying() || !q.who || !GAME.Players.list().some((v) => v.source === q.slot)) { removePeer(from, "disconnected"); return; }
+    peers.delete(from);
+    absent.set(q.who, { slot: q.slot, from });
+    GAME.Net.botTakes(q.slot);
+    status = peers.size ? peers.size + " joined" : "waiting for a friend";
+  }
+  // Their ship, if a bot is minding it for them.
+  function reclaim(key, by) {
+    for (const [w, a] of absent) if (by === "who" ? w === key : a.from === key) {
+      absent.delete(w);
+      if (!GAME.Players.list().some((v) => v.source === a.slot)) return null;
+      GAME.Net.botHandsBack(a.slot);
+      return { slot: a.slot, who: w };
+    }
+    return null;
+  }
   let kept = new Map();
   function removePeer(from, why) {
     const q = peers.get(from);
@@ -15509,7 +15620,7 @@ GAME.CONFIG = {
   }
 
   GAME.Net = Object.assign(GAME.Net || {}, {
-    host, join, stop, update,
+    host, join, stop, update, findParty, rejoin, canRejoin: () => mode === "off" && !!offerTo,
     mode: () => mode,
     code: () => code,
     status: () => status,
@@ -15518,7 +15629,7 @@ GAME.CONFIG = {
     // Pilots in the party who are not sitting at this machine: the people
     // connected to us as host, or the host themselves if we joined.
     remoteSeats: () => (mode === "hosting" ? [...peers.values()].map((q) => q.slot) : []),
-    sendLaunch() { kept = new Map(); if (mode === "hosting" && link && peers.size) link.send({ t: "launch" }); },
+    sendLaunch() { kept = new Map(); absent.clear(); if (mode === "hosting" && link && peers.size) link.send({ t: "launch" }); },
     noteFx: (k, x, y, a, b) => GAME.Weapons.noteFx(k, x, y, a, b),
     playingBack: () => replaying,
     partySize: () => (mode === "hosting" ? peers.size : mode === "joined" ? Math.max(1, hostParty) : 0),
@@ -15940,6 +16051,7 @@ GAME.CONFIG = {
 
   // One place that clears every system — used by quit, game over, and new game.
   function resetWorld() {
+    GAME.autopilot.clear();
     stepAcc = 0;
     GAME.resetIds();
     GAME.Rand.newSeed();
@@ -16104,6 +16216,28 @@ GAME.CONFIG = {
       const p = GAME.Players.list().find((q) => q.source === src);
       if (p && p.state === "ALIVE") { p.state = "RESPAWNING"; p.respawnTimer = GAME.CONFIG.respawnBlinkDuration; p.blinkTimer = 0; }
     },
+    // Host: a pilot has dropped out. A bot takes the stick until they return.
+    botTakes(src) {
+      const p = GAME.Players.list().find((q) => q.source === src);
+      if (!p) return;
+      GAME.Input.clearRemote(src);
+      GAME.BotState[src] = {};
+      GAME.autopilot.add(src);
+      GAME.Players.refreshChip(p);
+      GAME.Shop.markReady(p, true);
+      GAME.banner("PLAYER " + p.id + " DISCONNECTED", "a bot is flying their ship until they rejoin", "warn");
+    },
+    botHandsBack(src) {
+      const p = GAME.Players.list().find((q) => q.source === src);
+      GAME.autopilot.delete(src);
+      delete GAME.BotState[src];
+      GAME.Input.setRemote(src, {});
+      if (!p) return;
+      GAME.Players.refreshChip(p);
+      GAME.Shop.markReady(p, false);
+      GAME.Net.welcomeBack(src);
+      GAME.banner("PLAYER " + p.id + " IS BACK", "", "clear");
+    },
     // Host: that pilot is not coming back for now. Take the ship off the board.
     pilotGone(src, why) {
       GAME.Input.clearRemote(src);
@@ -16112,7 +16246,7 @@ GAME.CONFIG = {
       const id = p.id;
       GAME.Players.removePlayer(p);
       safe("forge-drop", () => GAME.Shop.dropPlayer(p));
-      if (state === "PLAYING") GAME.banner("P" + id + " " + why.toUpperCase(), "they can rejoin with the same code", "warn");
+      if (state === "PLAYING") GAME.banner("PLAYER " + id + " " + why.toUpperCase(), "they can rejoin with the same code", "warn");
     },
     lostHost() {
       resetWorld();
@@ -16212,6 +16346,21 @@ GAME.CONFIG = {
   const guestLiveEl = document.getElementById("guest-live");
   const hostForgeEl = document.getElementById("host-forge");
   const netWaitingEl = document.getElementById("net-waiting");
+  const rejoinRow = document.getElementById("menu-rejoin"), rejoinBtn = document.getElementById("btn-rejoin");
+  function goRejoin() {
+    const label = rejoinBtn.innerHTML; rejoinBtn.disabled = true; rejoinBtn.textContent = "Rejoining…";
+    GAME.Net.rejoin().catch(() => {}).then(() => { rejoinBtn.disabled = false; rejoinBtn.innerHTML = label; });
+  }
+  rejoinBtn.addEventListener("click", (e) => { e.stopPropagation(); rejoinBtn.blur(); goRejoin(); });
+  // Ring the last room now, and again every so often while on the title screen.
+  let ringT = 0.5;
+  function watchRejoin(dt) {
+    if (state !== "MENU" || GAME.Net.mode() !== "off") { rejoinRow.hidden = true; ringT = Math.min(ringT, 1.5); return; }
+    ringT -= dt;
+    if (ringT <= 0) { ringT = 20; GAME.Net.findParty(); }
+    rejoinRow.hidden = !(GAME.Net.canRejoin() || rejoinBtn.disabled);
+    if (GAME.Net.canRejoin() && GAME.Input.isKeyPressedEdge("KeyR")) goRejoin();
+  }
   const netLostEl = document.getElementById("net-lost");
   let healHintT = 0;
   GAME.showHealHint = (mateId) => {
@@ -16219,6 +16368,7 @@ GAME.CONFIG = {
     healHintT = 0.25;
   };
   function updateHints(dt) {
+    watchRejoin(dt);
     if (healHintT > 0) { healHintT -= dt; healHintEl.hidden = false; } else healHintEl.hidden = true;
     // A guest's screen is the host's world, so when the host pauses, it stops
     // dead. Say so, rather than leaving them wondering if it crashed.
