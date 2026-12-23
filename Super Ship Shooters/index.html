@@ -2418,6 +2418,7 @@ GAME.CONFIG = {
       bloomPass.resolution.set((w * ratio) / 2, (h * ratio) / 2);
     }
 
+    if (GAME.reapplyHostView) GAME.reapplyHostView();
     // Landscape touch: keep ships out of the bottom strip where thumbs sit.
     if (touchUI && !portrait) {
       const span = playBounds.maxY - playBounds.minY;
@@ -2548,6 +2549,43 @@ GAME.CONFIG = {
   GAME.scene = scene;
   GAME.camera = camera;
   GAME.getPlayBounds = () => playBounds;
+
+  // --- Matching the host's view -------------------------------------------
+  //
+  // Every machine framed its own camera from its own screen shape, so with a
+  // locked shared camera two players were looking at different slices of the
+  // world: things the host could see sat off the edge of a phone, which is
+  // why part of the picture seemed cut off.
+  //
+  // A guest is told the rectangle the host can see and shows at least that
+  // much. Where the screens are shaped differently it shows a little extra
+  // rather than less, so nothing the host can see is ever missing.
+  let followRect = null;
+  GAME.followHostView = (r) => {
+    if (!r) { if (followRect) { followRect = null; onResize(); } return; }
+    const same = followRect && Math.abs(followRect.minX - r.minX) < 0.01
+      && Math.abs(followRect.maxX - r.maxX) < 0.01
+      && Math.abs(followRect.minY - r.minY) < 0.01
+      && Math.abs(followRect.maxY - r.maxY) < 0.01;
+    followRect = r;
+    if (!same) applyHostView();
+  };
+  function applyHostView() {
+    if (!followRect) return;
+    const wantW = followRect.maxX - followRect.minX;
+    const wantH = followRect.maxY - followRect.minY;
+    if (!(wantW > 0 && wantH > 0)) return;
+    // Enough height to cover the host's height, and enough to cover its
+    // width once our own screen shape is taken into account.
+    placeCamera(Math.max(wantH, wantW / camera.aspect));
+    camera.updateProjectionMatrix();
+    computePlayBounds();
+    // The host decides where everything is, so take its play area as ours;
+    // our own would disagree about where the edges are.
+    playBounds.minX = followRect.minX; playBounds.maxX = followRect.maxX;
+    playBounds.minY = followRect.minY; playBounds.maxY = followRect.maxY;
+  }
+  GAME.reapplyHostView = applyHostView;
 })();
 
 
@@ -4523,6 +4561,23 @@ GAME.CONFIG = {
     return !!(pad && pad.buttons[0] && pad.buttons[0].pressed);
   }
 
+  // B on a pad, Escape at the keyboard, the on-screen Back: "I'm out".
+  function isBackHeldRaw(source) {
+    if (source === "keyboard") return !!keys["Escape"];
+    if (GAME.isBot(source)) return false;
+    if (source === "touch") return !!GAME.TouchState.back;
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pad = pads && pads[source];
+    return !!(pad && pad.buttons[1] && pad.buttons[1].pressed);
+  }
+  const prevBackState = Object.create(null);
+  function isBackPressedEdge(source) {
+    const held = isBackHeldRaw(source);
+    const was = !!prevBackState[source];
+    prevBackState[source] = held;
+    return held && !was;
+  }
+
   const prevJoinState = Object.create(null);
   function isJoinPressedEdge(source) {
     const held = isJoinHeldRaw(source);
@@ -4795,7 +4850,7 @@ GAME.CONFIG = {
   GAME.Input = {
     isDodgePressedEdge: bothBool(isDodgePressedEdge), isFindPressedEdge: bothBool(isFindPressedEdge),
     getMovement: bothVector(getMovement), isFireHeld: bothBool(isFireHeld),
-    isJoinPressedEdge, connectedGamepadIndices, isKeyPressedEdge,
+    isJoinPressedEdge, isBackPressedEdge, connectedGamepadIndices, isKeyPressedEdge,
     getAim: bothVector(getAim), isSpecialPressedEdge: bothBool(isSpecialPressedEdge),
     isSpecialHeld: bothBool(isSpecialHeldRaw),
     setRemote, clearRemote, sample: sampleInput, sampleLocal, isRemote: (src) => remoteInput.has(src),
@@ -5194,6 +5249,21 @@ GAME.CONFIG = {
     player.fx = { trails: [makeTrail(player.color), makeTrail(player.color)], ring: makeChargeRing(player.color), readyFlash: 0, wasCharging: false };
     return player.fx;
   }
+  // Everything about how a ship looks, with nothing about what it decides.
+  // The host calls this as part of its normal update; a guest calls it with
+  // the values that arrived over the wire.
+  function drawShip(player, throttle01, dt) {
+    GAME.updateShipVisual(player.obj, throttle01, dt);
+    if (player.dodgeTimer > 0) {
+      const t = Math.min(1, 1 - Math.max(0, player.dodgeTimer) / CONFIG.dodgeDuration);
+      applyDodgeLoop(player, t);
+    }
+    updateDodgeFx(player, dt);
+    updateHeatBar(player);
+    if (player.critical) applyCriticalBlink(player, dt);
+    else player.ring.material.opacity = 0;
+  }
+
   function updateDodgeFx(player, dt) {
     const fx = ensureDodgeFx(player);
     const mesh = player.obj.mesh;
@@ -5438,6 +5508,7 @@ GAME.CONFIG = {
       if (cur.up) Object.assign(p.upg, cur.up);
       if (cur.wp) { p.weapons.length = 0; for (const w of cur.wp) p.weapons.push({ type: w.t, ammo: w.a }); }
       try { GAME.Weapons.puppetShipSpecials(p, cur.sp); } catch (e) {}
+      try { GAME.Weapons.puppetShipAnim(p, cur.an, GAME.frameDt()); } catch (e) {}
       refreshChip(p);
     }
   }
@@ -6060,6 +6131,7 @@ GAME.CONFIG = {
   }
 
   GAME.Players = {
+    drawShip,
     puppetShips,
     requestLife, canGiveLife, giveLife,
     updateAll, allOut, resetAll, takeDamage, crash, kill, join, refreshChip, healTick, isInvulnerable, isArmed, tryFrontShield, removePlayer,
@@ -10578,7 +10650,7 @@ GAME.CONFIG = {
   let teleportSwirls = [];
   const teleportRingGeo = new THREE.RingGeometry(0.92, 1.0, 40);
 
-  function spawnTeleportTrail(a, b) {
+  function spawnTeleportTrail_mirrored(a, b) {
     // A wavy chain of small rotating puffs instead of a straight bar, so the
     // path back to the new spot reads as "swirly."
     const dist = a.distanceTo(b);
@@ -10615,7 +10687,7 @@ GAME.CONFIG = {
     }
   }
 
-  function spawnSwirl(position) {
+  function spawnSwirl_mirrored(position) {
     const mk = (dir) => new THREE.Mesh(teleportRingGeo, new THREE.MeshBasicMaterial({
       color: TELEPORT_HOLO, transparent: true, opacity: 0.9, side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending, depthWrite: false,
@@ -10643,6 +10715,17 @@ GAME.CONFIG = {
         teleportSwirls.splice(i, 1);
       }
     }
+  }
+
+  // The wormhole's swirl and the streak between its ends are drawn and gone,
+  // so they travel as one-shots like the sword's flashes.
+  function spawnSwirl(pos) {
+    noteBurst2("swirl", pos);
+    return spawnSwirl_mirrored(pos);
+  }
+  function spawnTeleportTrail(from, to) {
+    noteBurst2("tptrail", from, to);
+    return spawnTeleportTrail_mirrored(from, to);
   }
 
   function doTeleport(player, powerMul) {
@@ -11433,6 +11516,11 @@ GAME.CONFIG = {
         GAME.Effects.raw.spark(new THREE.Vector3(b.x, b.y, 0), b.a);
       } else if (b.k === "text") {
         GAME.Effects.raw.floatText(new THREE.Vector3(b.x, b.y, 0), b.a, b.b);
+      } else if (b.k === "swirl") {
+        spawnSwirl_mirrored(new THREE.Vector3(b.x, b.y, 0));
+      } else if (b.k === "tptrail") {
+        spawnTeleportTrail_mirrored(new THREE.Vector3(b.x, b.y, 0), new THREE.Vector3(b.x2, b.y2, 0));
+        GAME.Audio.teleport && GAME.Audio.teleport();
       } else if (b.k === "swordarc") {
         spawnSwordArc({ x: b.x, y: b.y }, b.ang, b.r || 0.5);
       }
@@ -11524,6 +11612,34 @@ GAME.CONFIG = {
 
   // A ship's own special state: the shield bubble round it and the sword it
   // is holding up ready to strike.
+  function shipAnim(p) {
+    const q = (v) => Math.round(v * 1000) / 1000;
+    return {
+      dt: q(p.dodgeTimer || 0), dc: q(p.dodgeCooldown || 0), ds: p.dodgeSign || 1,
+      dx: q((p.dodgeDir && p.dodgeDir.x) || 0), dy: q((p.dodgeDir && p.dodgeDir.y) || 0),
+      rx: q(p.obj.mesh.rotation.x || 0),
+      sp: q(p.spin || 0), ht: q(p.heat || 0), oh: p.overheated ? 1 : 0,
+      cr: p.critical ? 1 : 0, fs: p.fshieldUp ? 1 : 0, sw: q(p.swordT || 0),
+      vis: p.obj.mesh.visible ? 1 : 0,
+      th: q(Math.min(1, Math.hypot(p.velocity.x, p.velocity.y) / CONFIG.shipMaxSpeed)),
+    };
+  }
+  function puppetShipAnim(p, a, dt) {
+    if (!a) return;
+    p.dodgeTimer = a.dt; p.dodgeCooldown = a.dc; p.dodgeSign = a.ds;
+    p.dodgeDir = { x: a.dx, y: a.dy };
+    p.spin = a.sp; p.heat = a.ht; p.overheated = !!a.oh;
+    p.critical = !!a.cr; p.fshieldUp = !!a.fs; p.swordT = a.sw;
+    // A ship that has been shot down is hidden on the host. Without this it
+    // stayed on a guest's screen for ever, parked where it died.
+    p.obj.mesh.visible = !!a.vis;
+    p.obj.mesh.rotation.x = a.rx;
+    // Now run the ship's own drawing code, the same code the host runs, so
+    // the barrel roll, its trails, the thrusters, the overheat bar and the
+    // critical flash all happen here without being sent one by one.
+    GAME.Players.drawShip(p, a.th, dt);
+  }
+
   function shipSpecials(p) {
     const h = swordHolds.get(p);
     return { sh: p.shieldTimer > 0 ? Math.round(p.shieldTimer * 100) / 100 : 0,
@@ -11554,7 +11670,7 @@ GAME.CONFIG = {
   }
   GAME.Weapons = {
     prewarm, netSpecials, puppetSpecials, clearViews, takeBursts, playBursts, noteFx,
-    updateViews, shipSpecials, puppetShipSpecials,
+    updateViews, shipSpecials, puppetShipSpecials, shipAnim, puppetShipAnim,
     update, resetAll: resetAllWithViews, list: () => pickups, collectPickup, spawnPickup,
     byId: (id) => pickups.find((q) => q.id === id) || null,
     // Guest side: the weapons lying about the level.
@@ -12273,8 +12389,20 @@ GAME.CONFIG = {
     });
   }
   let wallViews = new Map();
-  function puppetSolids(list) {
-    const want = new Map((list || []).map((q) => [q.i, q]));
+  // Walls scroll past constantly, so a guest blends between the two
+  // snapshots either side of the moment it is drawing — exactly as it does
+  // for ships and enemies. Set straight from one snapshot they would step
+  // thirty times a second, which on a wall filling the screen is far more
+  // obvious than on a small ship.
+  function puppetSolids(list, listB, k) {
+    const later = new Map((listB || []).map((q) => [q.i, q]));
+    const blend = (sn) => {
+      const n2 = later.get(sn.i);
+      if (!n2 || k === undefined) return sn;
+      return { ...sn, x: sn.x + (n2.x - sn.x) * k, y: sn.y + (n2.y - sn.y) * k,
+               w: sn.w + ((n2.w || sn.w) - sn.w) * k, h: sn.h + ((n2.h || sn.h) - sn.h) * k };
+    };
+    const want = new Map((list || []).map((q) => [q.i, blend(q)]));
     for (const [id, v] of wallViews) {
       if (want.has(id)) continue;
       scene.remove(v.group);
@@ -14429,7 +14557,7 @@ GAME.CONFIG = {
     return { id: p.id, sr: p.source, x: r3(m.x), y: r3(m.y), hp: p.hp, st: p.state,
              c: p.color, rz: r2(p.obj.mesh.rotation.z), lv: p.lives,
              ar: p.artifacts || 0, up: p.upg, wp: (p.weapons || []).map((w) => ({ t: w.type, a: w.ammo })),
-             sp: GAME.Weapons.shipSpecials(p) };
+             sp: GAME.Weapons.shipSpecials(p), an: GAME.Weapons.shipAnim(p) };
   }
   function snapshot() {
     const es = [];
@@ -14454,6 +14582,8 @@ GAME.CONFIG = {
       t: "snap", at: now(),
       sp: GAME.Weapons.netSpecials(),
       tr: GAME.Terrain.netSolids(),
+      vw: (() => { const b = GAME.getPlayBounds();
+        return { minX: r3(b.minX), maxX: r3(b.maxX), minY: r3(b.minY), maxY: r3(b.maxY) }; })(),
       bu: GAME.Weapons.takeBursts(),
       ships: GAME.Players.list().map(shipState),
       enemies: es, eb, pb, pickups: pk,
@@ -14678,6 +14808,7 @@ GAME.CONFIG = {
     link = null; mode = "off"; peers = new Map(); buffer = []; code = ""; status = "";
     renderAt = 0; hostIsPaused = false; hostInShop = false;
     mySlot = ""; clearTimeout(helloTimer); helloTimer = null;
+    if (GAME.followHostView) GAME.followHostView(null);
     GAME.Net.leftGame();
   }
 
@@ -15400,7 +15531,8 @@ GAME.CONFIG = {
       safe("net-orbs", () => GAME.Shop.puppetOrbs(a.orbs || []));
       safe("net-lines", () => GAME.Grapple.puppetLines(a.lines || []));
       safe("net-specials", () => GAME.Weapons.puppetSpecials(b.sp || a.sp || []));
-      safe("net-terrain", () => GAME.Terrain.puppetSolids(b.tr || a.tr || []));
+      safe("net-terrain", () => GAME.Terrain.puppetSolids(a.tr || [], b.tr || [], k));
+      safe("net-view", () => GAME.followHostView(b.vw || a.vw || null));
     },
   });
 
@@ -15778,7 +15910,7 @@ GAME.CONFIG = {
       menuPromptEl.textContent = GAME.Net.isGuest()
         ? "Connected — waiting for the host to launch"
         : ready
-          ? ready + " pilot" + (ready > 1 ? "s" : "") + " ready — more players press A / Enter to join · press again to LAUNCH"
+          ? ready + " pilot" + (ready > 1 ? "s" : "") + " ready — more players press A / Enter to join · press again to LAUNCH · B / Esc to drop out"
           : "Press A (gamepad) or Enter (keyboard) to join";
       const asking = GAME.Progress.askKeys(dt);
       const rawStart = (GAME.Title.isLaunching() || viewingControls || asking || GAME.Net.isGuest())
@@ -15797,6 +15929,14 @@ GAME.CONFIG = {
         } else if (lobbyHumans.length < humansCap) {
           lobbyHumans.push(startSource);
         }
+      }
+      // Joining the lobby was a one-way door: once in, there was no way
+      // back out. B on a pad (or Escape at the keyboard) takes that player
+      // out again.
+      for (const src of lobbyHumans.slice()) {
+        if (!GAME.Input.isBackPressedEdge(src)) continue;
+        const at = lobbyHumans.indexOf(src);
+        if (at >= 0) lobbyHumans.splice(at, 1);
       }
       GAME.Title.update(dt);
       GAME.setView(GAME.Title.scene, GAME.Title.camera);
