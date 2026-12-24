@@ -620,6 +620,11 @@
   .save-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #c9ffe9; }
   .save-row[hidden] { display: none; }
   /* Flight School */
+  #net-wififix { margin: 10px 0; padding: 10px 12px; border-radius: 8px; background: rgba(255,210,87,0.12); border: 1px solid rgba(255,210,87,0.6); font-size: 13px; line-height: 1.45; text-align: left; color: #ffeec2; }
+  #net-wififix[hidden] { display: none; }
+  #net-wififix button { margin-top: 8px; background: #ffd257 !important; color: #1b1503 !important; text-shadow: none; }
+  #net-status b[style] { letter-spacing: normal; }
+  body.paused #player-bar { visibility: hidden; }      /* on phones it sat on top of the pause screen */
   body.school #net-panel, body.school #test-panel, body.school #boss-bar { display: none !important; }
   #btn-tutorial.on { color: #06131a; background: #ffd257; border-color: #ffd257; }
   body.school #pause-overlay { z-index: 44; }
@@ -19173,6 +19178,24 @@ GAME.CONFIG = {
   netReport.id = "net-report"; netReport.hidden = true;
   netReport.style.cssText = "white-space:pre-line;text-align:left;font-size:12px;line-height:1.5;margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(4,10,24,0.7);user-select:text;-webkit-user-select:text";
   btnHost.parentElement.insertAdjacentElement("afterend", netReport);
+  // Browsers hide a device's home address behind a made-up name, and some home
+  // WiFi won't look those names up, so two devices in the same house can't
+  // find each other while a friend across the country gets straight in. A page
+  // that has been allowed the microphone isn't given the made-up name. Nothing
+  // is recorded: the microphone is let go of the moment the answer is yes.
+  const wifiFix = document.createElement("div");
+  wifiFix.id = "net-wififix"; wifiFix.hidden = true;
+  wifiFix.innerHTML = '<b>In the same house as the host?</b> Your browser is hiding this device from your own WiFi. Allowing the microphone turns that off. Nothing is recorded, the game lets go of it right away.<br><button type="button" class="menu-btn sound-btn">Allow and try again</button><span></span>';
+  netStatusEl.insertAdjacentElement("afterend", wifiFix);
+  const canFix = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  let fixTried = false;
+  wifiFix.querySelector("button").addEventListener("click", (e) => {
+    e.currentTarget.blur(); const note = wifiFix.querySelector("span"); note.textContent = " Waiting for your yes…";
+    navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => {
+      s.getTracks().forEach((t) => t.stop()); fixTried = true; note.textContent = "";
+      if (typedCode()) btnJoin.click(); else { wifiFix.hidden = true; }
+    }).catch(() => { note.textContent = " The browser said no. Tap the icon beside the web address, then Permissions, and allow the microphone. Or turn off WiFi on this phone and join on cell data."; });
+  });
   let checking = false;
   function runCheck(room) {
     if (checking) return;
@@ -19200,6 +19223,7 @@ GAME.CONFIG = {
     netCodeEl.hidden = m !== "off";
     btnLeave.hidden = m === "off";
     const err = GAME.Net.error();
+    wifiFix.hidden = !(m === "off" && !GAME.Net.trying() && /would not let/.test(err || "") && canFix() && !fixTried);
     if (m === "hosting") {
       netStatusEl.innerHTML = "Your code: <b>" + GAME.Net.code() + "</b><br>" + (GAME.Net.listed() ? GAME.Net.status()
         : '<b style="color:#ff9a7a">Nobody new can join right now</b> — lost touch with the matchmaker, trying to get back');
@@ -19209,8 +19233,8 @@ GAME.CONFIG = {
       netStatusEl.textContent = GAME.Net.status() || "Connecting…";
     } else if (err) {
       netStatusEl.innerHTML = '<b style="color:#ff9a7a">Could not connect</b><br>' +
-        String(err).replace(/[<>&]/g, "") +
-        '<br><span style="opacity:0.75">Both devices need to be online — being on the same WiFi is not enough on its own.</span>';
+        String(err).replace(/[<>&]/g, "") + '<br><span style="opacity:0.75">' + (!/would not let/.test(err) ? "Both devices need to be online — being on the same WiFi is not enough on its own."
+          : fixTried ? "Still blocked. On this phone, turn off WiFi and join on cell data." : "") + "</span>";
     } else {
       netStatusEl.textContent = "Not connected";
     }
