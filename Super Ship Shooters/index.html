@@ -421,6 +421,9 @@
     text-shadow: 0 0 8px currentColor, 0 1px 2px #000;
     pointer-events: none; z-index: 17; white-space: nowrap;
   }
+  .float-text.big { font-size: 24px; font-weight: 900; letter-spacing: 0.22em; animation: ship-name 0.35s cubic-bezier(.2,1.6,.4,1) both; }
+  @keyframes ship-name { from { letter-spacing: 0.9em; filter: blur(5px); } to { letter-spacing: 0.22em; filter: none; } }
+  .gun-prompt { position: fixed; z-index: 16; white-space: nowrap; pointer-events: none; font-size: 13px; letter-spacing: 0.06em; color: #eafffb; background: rgba(4, 34, 32, 0.88); border-color: #35ffe0; }
   .pk-label {
     position: fixed; left: 0; top: 0; pointer-events: none; z-index: 9; white-space: nowrap;
     font-size: 12px; font-weight: 900; letter-spacing: 0.1em;
@@ -1076,6 +1079,8 @@
       <button type="button" data-act="art">+5 artifacts each</button>
       <button type="button" data-act="clear">Clear enemies</button>
       <button type="button" data-act="fill">Fill my specials</button>
+      <button type="button" data-act="link">Link everyone</button>
+      <button type="button" data-act="gun">Charge main gun</button>
     </div>
     <div class="tp-sec">Give me a special (full ammo)</div>
     <div class="tp-icons" id="tp-specials"></div>
@@ -3676,7 +3681,7 @@ GAME.CONFIG = {
 
     group.scale.setScalar(GAME.CONFIG.shipVisualScale);
     return {
-      mesh: group, tilt, wingPivots,
+      mesh: group, tilt, wingPivots, canopy: [canopy, canopyFrame],
       glowSprite,
       materials: [paintMat, wingMat],
       flames: [mainFlame, flameTop, flameBottom],
@@ -3943,23 +3948,23 @@ GAME.CONFIG = {
   // Floating label that drifts up from a world position and fades out
   // (e.g. "+LASER" on pickup). Plain DOM, projected from 3D each frame.
   const floaters = [];
-  function floatText(worldPos, text, cssColor) {
+  function floatText(worldPos, text, cssColor, big) {
     const el = document.createElement("div");
-    el.className = "float-text";
+    el.className = "float-text" + (big ? " big" : "");
     el.textContent = text;
     el.style.color = cssColor || "#fff";
     document.body.appendChild(el);
-    floaters.push({ el, pos: worldPos.clone(), life: 1.1, maxLife: 1.1 });
+    floaters.push({ el, pos: worldPos.clone(), life: big ? 1.7 : 1.1, maxLife: big ? 1.7 : 1.1, big });
   }
   function updateFloaters(dt) {
     for (let i = floaters.length - 1; i >= 0; i--) {
       const f = floaters[i];
       f.life -= dt;
-      f.pos.y += dt * 0.9;
+      f.pos.y += dt * (f.big ? 0.3 : 0.9);
       const scr = GAME.worldToScreen(f.pos);
       f.el.style.left = scr.x + "px";
       f.el.style.top = scr.y + "px";
-      f.el.style.opacity = Math.max(0, f.life / f.maxLife);
+      f.el.style.opacity = f.big ? Math.max(0, Math.min(1, f.life / 0.5)) : Math.max(0, f.life / f.maxLife);
       if (f.life <= 0) { f.el.remove(); floaters.splice(i, 1); }
     }
   }
@@ -4292,6 +4297,7 @@ GAME.CONFIG = {
       noiseBuffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
       const data = noiseBuffer.getChannelData(0);
       for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      setTimeout(hallNode, 1500);
     }
     if (ctx.state === "suspended") ctx.resume();
     return true;
@@ -4668,9 +4674,98 @@ GAME.CONFIG = {
   // A big creature, and a rail gun: plain versions, for when the files are off.
   function roar() { sweep("sawtooth", 130, 45, 1.1, 0.09); noise(1.0, 0.06, 900); }
   function dock() { impact(); sweep('square', 120, 60, 0.18, 0.04); }
+  // --- Big ships -----------------------------------------------------------
+  // A big empty space for the loudest things to ring in.
+  let hall = null;
+  function hallNode() {
+    if (hall) return hall;
+    const sec = 2.6, n = Math.floor(ctx.sampleRate * sec), b = ctx.createBuffer(2, n, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) { const d = b.getChannelData(c); let lp = 0; for (let i = 0; i < n; i++) { const k = i / n; lp += ((Math.random() * 2 - 1) - lp) * (0.6 - 0.5 * k); d[i] = lp * Math.pow(1 - k, 2.6); } }
+    hall = ctx.createConvolver(); hall.buffer = b; const g = ctx.createGain(); g.gain.value = 0.55; hall.connect(g); g.connect(master);
+    return hall;
+  }
+  function bus(level, wet, drive) {
+    const g = ctx.createGain(), out = ctx.createGain(); out.gain.value = level; let node = g;
+    if (drive) { const w = ctx.createWaveShaper(), c = new Float32Array(1024); for (let i = 0; i < 1024; i++) c[i] = Math.tanh((i / 511.5 - 1) * drive) / Math.tanh(drive); w.curve = c; w.oversample = "2x"; g.connect(w); node = w; }
+    node.connect(out); out.connect(master); if (wet) { const s = ctx.createGain(); s.gain.value = wet; out.connect(s); s.connect(hallNode()); }
+    return g;
+  }
+  // One voice: a pitch path and a loudness path, each a list of [seconds, value].
+  function voice(to, type, t0, pitch, loud, o) {
+    o = o || {}; const g = ctx.createGain(), end = t0 + loud[loud.length - 1][0]; let src;
+    if (type === "noise") { src = ctx.createBufferSource(); src.buffer = noiseBuffer; src.loop = true; } else {
+      src = ctx.createOscillator(); src.type = type; pitch.forEach(([t, f], i) => (i ? src.frequency.exponentialRampToValueAtTime(f, t0 + t) : src.frequency.setValueAtTime(f, t0)));
+      if (o.vib) { const l = ctx.createOscillator(), lg = ctx.createGain(); l.type = o.vibType || "sine"; l.frequency.value = o.vib; lg.gain.value = o.depth; l.connect(lg); lg.connect(src.frequency); l.start(t0); l.stop(end + 0.05); }
+    }
+    let node = src;
+    if (o.filter || type === "noise") {
+      const f = ctx.createBiquadFilter(); f.type = o.filter || "bandpass"; f.Q.value = o.q || 1;
+      const path = type === "noise" ? pitch : o.cut; path.forEach(([t, v], i) => (i ? f.frequency.exponentialRampToValueAtTime(v, t0 + t) : f.frequency.setValueAtTime(v, t0))); node.connect(f); node = f;
+    }
+    if (o.trem) { const a = ctx.createGain(), l = ctx.createOscillator(), lg = ctx.createGain(); a.gain.value = 0.6; l.type = o.tremType || "sine"; l.frequency.value = o.trem; lg.gain.value = 0.4; l.connect(lg); lg.connect(a.gain); l.start(t0); l.stop(end + 0.05); node.connect(a); node = a; }
+    loud.forEach(([t, v], i) => (i ? g.gain.linearRampToValueAtTime(Math.max(0.0001, v), t0 + t) : g.gain.setValueAtTime(Math.max(0.0001, v), t0)));
+    node.connect(g); g.connect(to); src.start(t0, type === "noise" ? Math.random() * 0.8 : 0); src.stop(end + 0.05);
+  }
+  // Ships changing shape: servos winding in steps, plates ratcheting over each
+  // other, a run of clanks, and one heavy lock at the end. Longer for bigger.
+  function transform(n) {
+    if (!ensureContext()) return;
+    const t = ctx.currentTime + 0.01, k = Math.min(8, n || 2), out = bus(0.5, 0.3, 1.6), steps = 3 + k, gap = 0.085, len = steps * gap;
+    let f = 210 - k * 9;
+    for (let i = 0; i < steps; i++) {
+      const at = t + i * gap, up = i % 3 !== 2, a = f, b = f * (up ? 1.9 : 0.55); f *= up ? 1.12 : 0.8;
+      voice(out, "sawtooth", at, [[0, a], [0.06, b], [0.08, b * 0.94]], [[0, 0], [0.008, 0.62], [0.055, 0.46], [0.08, 0]], { filter: "bandpass", q: 2.5, cut: [[0, a * 3], [0.08, b * 4]], vib: 58, vibType: "square", depth: a * 0.22 });
+      voice(out, "square", at, [[0, b * 2.01], [0.05, a * 2.02]], [[0, 0], [0.005, 0.11], [0.05, 0]], { filter: "highpass", cut: [[0, 900], [0.05, 900]] });
+      for (let q = 0; q < 3; q++) voice(out, "noise", at + q * 0.02, [[0, 3600 - q * 700], [0.015, 2400]], [[0, 0.5], [0.016, 0]], { q: 5 });
+      if (i % 2) { const m = 330 + Math.random() * 260; voice(out, "triangle", at + 0.03, [[0, m], [0.12, m * 0.97]], [[0, 0.3], [0.13, 0]]); voice(out, "triangle", at + 0.03, [[0, m * 2.76], [0.07, m * 2.7]], [[0, 0.18], [0.08, 0]]); }
+    }
+    const e = t + len;
+    voice(out, "sine", e, [[0, 150 - k * 6], [0.3, 38]], [[0, 0.75], [0.12, 0.5], [0.45, 0]]); voice(out, "noise", e, [[0, 1500], [0.2, 240]], [[0, 0.6], [0.05, 0.24], [0.3, 0]], { filter: "lowpass" });
+    for (const m of [196, 541, 1043]) voice(out, "triangle", e, [[0, m], [0.5, m * 0.985]], [[0, 0.13], [0.55, 0]]);
+    voice(out, "sawtooth", e + 0.06, [[0, 90], [0.5, 46]], [[0, 0], [0.05, 0.16], [0.5, 0]], { filter: "lowpass", cut: [[0, 900], [0.5, 160]], vib: 24, depth: 9 });
+  }
+  // The hull letting go: a crack, the metal screaming, and the boom under it.
+  function hullBreak(middle) {
+    if (!ensureContext()) return;
+    const t = ctx.currentTime + 0.01, out = bus(middle ? 0.62 : 0.42, 0.45, 2.2);
+    voice(out, "noise", t, [[0, 5200], [0.08, 900]], [[0, 0.9], [0.03, 0.35], [0.14, 0]], { filter: "lowpass" });
+    voice(out, "sine", t, [[0, 120], [0.7, 26]], [[0, 0.8], [0.2, 0.6], [1.1, 0]]);
+    for (const [f, at, d] of [[310, 0.06, 0.62], [452, 0.16, 0.5], [233, 0.3, 0.55]]) voice(out, "sawtooth", t + at, [[0, f], [d * 0.4, f * 1.35], [d, f * 0.5]], [[0, 0], [0.05, 0.15], [d * 0.7, 0.1], [d, 0]], { filter: "bandpass", q: 6, cut: [[0, f * 2.2], [d, f * 1.3]], vib: 31, depth: f * 0.13 });
+    voice(out, "noise", t + 0.1, [[0, 700], [0.7, 260]], [[0, 0], [0.1, 0.4], [0.8, 0]], { q: 0.8, trem: 17, tremType: "square" });
+  }
+  function gunReady() {
+    if (!ensureContext()) return;
+    const t = ctx.currentTime + 0.01, out = bus(0.36, 0.3);
+    voice(out, "sine", t, [[0, 98], [0.7, 104]], [[0, 0], [0.08, 0.4], [0.8, 0]]);
+    [[392, 0], [588, 0.11], [784, 0.22]].forEach(([f, at]) => { voice(out, "triangle", t + at, [[0, f], [0.5, f]], [[0, 0], [0.012, 0.22], [0.5, 0]]); voice(out, "sine", t + at, [[0, f * 2.005], [0.4, f * 2]], [[0, 0], [0.01, 0.1], [0.4, 0]]); });
+  }
+  // Everything being dragged in: a climb that doesn't seem to stop, then a held breath.
+  function gunCharge(sec) {
+    if (!ensureContext()) return;
+    const t = ctx.currentTime + 0.01, d = sec || 0.95, out = bus(0.5, 0.35, 1.8), h = d * 0.93;
+    voice(out, "sawtooth", t, [[0, 55], [h, 330]], [[0, 0], [h * 0.8, 0.26], [h, 0.34], [d, 0]], { filter: "lowpass", cut: [[0, 200], [h, 3800]], vib: 21, depth: 14 });
+    voice(out, "sawtooth", t, [[0, 83], [h, 497]], [[0, 0], [h, 0.2], [d, 0]], { filter: "bandpass", q: 2, cut: [[0, 300], [h, 2600]] });
+    voice(out, "sine", t, [[0, 300], [h, 2100]], [[0, 0], [h, 0.13], [d, 0]], { vib: 33, depth: 60 });
+    voice(out, "noise", t, [[0, 260], [h, 5200]], [[0, 0], [h * 0.6, 0.12], [h, 0.5], [d, 0]], { q: 1.4 });
+  }
+  // The beam: a slam, then a torn, howling roar with the whole floor under it,
+  // that sags and dies as it runs out.
+  function gunFire(sec) {
+    if (!ensureContext()) return;
+    const t = ctx.currentTime + 0.005, d = sec || 3, e = d - 0.35, out = bus(0.66, 0.4, 2.6), low = bus(0.6, 0.15);
+    voice(low, "sine", t, [[0, 170], [0.35, 47], [e, 39], [d + 0.3, 24]], [[0, 0.9], [0.4, 0.7], [e, 0.6], [d + 0.4, 0]]);
+    voice(out, "noise", t, [[0, 7000], [0.35, 700]], [[0, 0.9], [0.06, 0.5], [0.5, 0]], { filter: "lowpass" });
+    for (const [m, v] of [[1, 0.22], [1.008, 0.22], [1.498, 0.12], [2.01, 0.1]]) voice(out, "sawtooth", t, [[0, 290 * m], [0.28, 98 * m], [e, 88 * m], [d + 0.3, 34 * m]], [[0, 0], [0.02, v], [e, v * 0.9], [d + 0.35, 0]], { filter: "lowpass", cut: [[0, 6000], [0.4, 2100], [e, 1500], [d + 0.3, 200]], vib: 29, depth: 9 * m, trem: 41 });
+    voice(out, "sawtooth", t + 0.04, [[0, 1240], [0.45, 690], [e, 560], [d + 0.2, 170]], [[0, 0], [0.05, 0.2], [0.6, 0.12], [e, 0.1], [d + 0.2, 0]], { filter: "bandpass", q: 4, cut: [[0, 1900], [0.5, 1250], [d, 700]], vib: 12.5, depth: 46 });
+    voice(out, "square", t + 0.04, [[0, 1873], [0.45, 1035], [e, 838], [d + 0.2, 250]], [[0, 0], [0.05, 0.07], [e, 0.045], [d + 0.2, 0]], { filter: "bandpass", q: 5, cut: [[0, 2600], [0.5, 1700], [d, 900]], vib: 17, depth: 70 });
+    voice(out, "noise", t, [[0, 3200], [0.4, 1500], [e, 1100], [d + 0.3, 200]], [[0, 0], [0.05, 0.42], [e, 0.32], [d + 0.4, 0]], { q: 0.7, trem: 23 });
+  }
+  function pdZap() { sweep("square", 2300, 700, 0.07, 0.022); noise(0.05, 0.03, 6000); }
+
   function lancer() { sweep("sawtooth", 1800, 70, 0.3, 0.07); noise(0.2, 0.08, 4000); }
   GAME.Audio = {
     quiet: () => !ctx || ctx.state !== "running",
+    transform, hullBreak, gunCharge, gunReady, gunFire, pdZap,
     roar, lancer, dock, deathGag, extraLife, ctxInfo, ready, eliteWarning,
     swordSwing, minigunHeat, minigunVent, waveStart, bossWarning, stageClear, dodge, beacon, shotgun, minigunShot, minigunMotor, playerShot, enemyShot, impact, explosion, pickup, laserBeam, nukeLaunch, teleport, empLaunch, empZap, mineArm, shieldUp, shieldDown };
 })();
@@ -5618,7 +5713,33 @@ GAME.CONFIG = {
   }
 
   // --- Aim line for free-aim gunners in a linked ship ------------------------
+  // Everyone who isn't flying gets a ball turret, up through where the canopy
+  // was: a dome in their colour and a gun, turned the way they are aiming.
+  const BALL = { x: 0.2, y: 0.057, z: 0.2 }, SV = CONFIG.shipVisualScale;
+  const ballAt = (player) => { const p = player.obj.mesh.position; return { x: p.x + BALL.x * SV, y: p.y + BALL.y * SV }; };
+  const ballGeo = { dome: new THREE.SphereGeometry(0.135, 20, 14), ring: new THREE.TorusGeometry(0.15, 0.03, 8, 24), band: new THREE.TorusGeometry(0.137, 0.014, 6, 24), box: new THREE.BoxGeometry(0.16, 0.12, 0.09),
+    barrel: new THREE.CylinderGeometry(0.02, 0.026, 0.3, 10).rotateZ(-Math.PI / 2), tip: new THREE.SphereGeometry(0.03, 8, 6), eye: new THREE.BoxGeometry(0.05, 0.1, 0.03) };
+  const ballSteel = GAME.shade3D(new THREE.MeshStandardMaterial({ color: 0x9aa6bd, metalness: 0.55, roughness: 0.35, envMapIntensity: 0.8 }), { form: true, rim: 0xffffff, rimStrength: 0.5 });
+  function updateBall(player, active, angle) {
+    if (!active && !player.ball) return;
+    if (!player.ball) {
+      const g = new THREE.Group(), head = new THREE.Group(), pt = GAME.shipPaint(player.color), add = (to, geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x || 0, y || 0, z || 0); to.add(m); return m; };
+      add(g, ballGeo.ring, GAME.shipMetal, 0, 0, -0.04); add(head, ballGeo.dome, ballSteel); add(head, ballGeo.band, pt.trim).rotation.x = Math.PI / 2; add(head, ballGeo.band, pt.trim, 0, 0, 0.02);
+      add(head, ballGeo.box, GAME.shipMetal, 0.12, 0, 0.03); add(head, ballGeo.eye, pt.trim, 0.06, 0, 0.13);
+      for (const y of [0.035, -0.035]) { add(head, ballGeo.barrel, GAME.shipMetal, 0.3, y, 0.04); add(head, ballGeo.tip, pt.trim, 0.45, y, 0.04); }
+      g.add(head); g.position.set(BALL.x, BALL.y, BALL.z); player.obj.mesh.add(g);
+      player.ball = { g, head, pt, k: 0, t: performance.now() };
+    }
+    const b = player.ball, now = performance.now(), dt = Math.min(0.05, (now - b.t) / 1000); b.t = now;
+    b.k = THREE.MathUtils.clamp(b.k + (active ? dt / 0.35 : -dt / 0.25), 0, 1);
+    const q = b.k - 1, pop = b.k <= 0 ? 0 : Math.max(0.01, 1 + 2.4 * q * q * q + 1.4 * q * q);
+    b.g.visible = b.k > 0; b.g.scale.setScalar(pop); b.g.position.z = BALL.z - 0.22 * (1 - b.k);
+    for (const m of player.obj.canopy || []) m.visible = b.k < 0.3;
+    let d = (angle - player.obj.mesh.rotation.z - b.head.rotation.z) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2;
+    b.head.rotation.z += d * Math.min(1, dt * 22);
+  }
   function updateAimLine(player, active, dx, dy, aiming) {
+    updateBall(player, active, Math.atan2(dy, dx));
     if (!active && !player.aimLine) return;
     if (!player.aimLine) {
       const m = new THREE.MeshBasicMaterial({ color: player.color, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
@@ -5629,13 +5750,14 @@ GAME.CONFIG = {
     const L = player.aimLine;
     L.visible = active;
     if (!active) return;
-    const p = player.obj.mesh.position;
-    L.position.set(p.x, p.y, 0.2);
+    const p = ballAt(player), al = Math.hypot(dx, dy) || 1;
+    L.position.set(p.x + dx / al * 0.2, p.y + dy / al * 0.2, 0.2);
     L.rotation.z = Math.atan2(dy, dx);
     L.scale.set(aiming ? 1.7 : 1.0, 0.035, 1);
     L.material.opacity = aiming ? 0.75 : 0.25;
   }
   function removeAimLine(player) {
+    if (player.ball) { player.ball.g.parent && player.ball.g.parent.remove(player.ball.g); for (const m of Object.values(player.ball.pt)) m.dispose(); player.ball = null; }
     if (!player.aimLine) return;
     GAME.scene.remove(player.aimLine); player.aimLine.material.dispose(); player.aimLine = null;
   }
@@ -6092,6 +6214,7 @@ GAME.CONFIG = {
   // Ship destroyed: lose a life.
   function destroyShip(player, reason) {
     GAME.Grapple.cancelHookFor(player);
+    GAME.Bonus.lost(player);
     try {
       GAME.Formations.handleDeath(player);
     } catch (err) {
@@ -6198,7 +6321,7 @@ GAME.CONFIG = {
     if (player.hp <= 0) {
       destroyShip(player);
     } else {
-      player.hp = Math.max(0, player.hp - (amount || 1));
+      player.hp = Math.max(0, player.hp - GAME.Bonus.share(player, amount || 1));
       GAME.Effects.spark(player.obj.mesh.position.clone(), 0xff8a5f);
       GAME.Audio.impact();
       if (player.hp <= 0) setCritical(player);
@@ -6224,7 +6347,8 @@ GAME.CONFIG = {
     if (player.hp <= 0) {
       destroyShip(player);
     } else {
-      setCritical(player);
+      const left = player.hp - GAME.Bonus.share(player, player.hp);
+      if (left > 0) player.hp = left; else setCritical(player);
       GAME.Effects.explode(player.obj.mesh.position.clone(), 0xff9a4d, 0.7);
       GAME.Audio.explosion(false);
     }
@@ -6369,6 +6493,7 @@ GAME.CONFIG = {
         player.ring.material.opacity = 0;
         GAME.Effects.beacon(() => player.obj.mesh.position, player.color, "P" + player.id, CONFIG.respawnBlinkDuration);
         GAME.Audio.beacon();
+        GAME.Bonus.relaunch(player);
         updateRespawnFx(player, 0);
         refreshChip(player);
       }
@@ -6519,8 +6644,10 @@ GAME.CONFIG = {
       if (GAME.Formations.isFreeAimGunner(player)) {
         const aim = GAME.Input.getAim(player.source);
         if (Math.hypot(aim.x, aim.y) > 0.3) { dx = aim.x; dy = aim.y; }
-      }
-      firePrimary(player, mesh.position, dx, dy, powerMul);
+        // Out of the end of the turret's barrel, whichever way it points.
+        const l = Math.hypot(dx, dy) || 1, q = ballAt(player);
+        firePrimary(player, { x: q.x + dx / l * 0.14 - CONFIG.bulletNoseOffset, y: q.y + dy / l * 0.14 }, dx, dy, powerMul);
+      } else firePrimary(player, mesh.position, dx, dy, powerMul);
     }
     updateFrontShield(player, dt);
     // Aim line: shows linked gunners where they're pointing.
@@ -6760,7 +6887,7 @@ GAME.CONFIG = {
   // and at eight it is a carrier.
   //
   // All in ship-sized units, nose along +X, +Z at the camera.
-  const CLASS = [, , "TWIN", "GUNSHIP", "FRIGATE", "DESTROYER", "CRUISER", "BATTLECRUISER", "CARRIER"];
+  const CLASS = [, , "FIGHTER", "GUNSHIP", "FRIGATE", "DESTROYER", "CRUISER", "BATTLECRUISER", "CARRIER"];
   const LANE = [0, 0, 0.46, 0.46, 0.38, 0.35, 0.32, 0.295, 0.275];
   // Where each ship sits, bottom to top, from the middle of the formation.
   function layout(n) {
@@ -6979,6 +7106,13 @@ GAME.CONFIG = {
       k.add(new THREE.CylinderGeometry(0.06, 0.06, 0.03, 16), "ice", end + 1.01, 0, deck + 0.1, { rz: Math.PI / 2 });
       module(k, 6, 0.55, 0.95, { x: -1.2 });
     }
+    if (n >= 8) {
+      const k = kit(mats), x = half[0][0];
+      for (let i = 0; i < 4; i++) k.add(new THREE.TorusGeometry(0.27 - i * 0.012, 0.045, 8, 28), i % 2 ? "plate" : "light", x + 0.12 + i * 0.17, 0, deck - 0.05, { ry: Math.PI / 2 });
+      for (const sg of sides) { k.box("dark", x + 0.4, 0.3 * sg, deck - 0.05, 0.85, 0.07, 0.16); k.box("ice", x + 0.4, 0.3 * sg, deck + 0.04, 0.7, 0.025, 0.02); }
+      k.add(new THREE.CylinderGeometry(0.11, 0.15, 0.5, 18), "dark", x + 0.2, 0, deck - 0.05, { rz: Math.PI / 2 });
+      module(k, 8, 0.6, 1, { x: -0.8 });
+    }
     // Turrets that look about.
     const spots = n < 6 ? [] : n === 6 ? [[-0.35, W + 0.26]] : n === 7 ? [[-0.35, W + 0.26], [F + 2.45, 0.62]] : [[0.0, W + 0.28], [-1.1, W + 0.32], [F + 1.05, 1.1]];
     for (const [x, y] of spots) for (const sg of sides) {
@@ -7024,7 +7158,7 @@ GAME.CONFIG = {
   function poseCapital(v, f, dt) {
     v.t = Math.min(BUILD_TIME * 1.9, v.t + dt);
     const t = v.t / (BUILD_TIME * 1.25), M = f.members, lead = f.pilot.obj.mesh, T = performance.now() / 1000;
-    v.root.visible = M.every((m) => m.obj.mesh.visible);
+    v.root.visible = M.some((m) => m.obj.mesh.visible);
     let x = 0, y = 0; for (const m of M) { x += m.obj.mesh.position.x / v.n; y += m.obj.mesh.position.y / v.n; }
     v.body.position.set(x, y, 0);
     v.body.rotation.set(-0.12 + lead.rotation.x * 0.5, lead.rotation.y * 0.5, lead.rotation.z * 0.5);
@@ -7042,26 +7176,31 @@ GAME.CONFIG = {
     });
     const sp = f.pilot.velocity ? f.pilot.velocity.length() / 6 : 0.4, thrust = 0.6 + 0.35 * Math.min(1, sp);
     v.flames.forEach((fl, i) => fl.group.scale.set(thrust * (0.88 + 0.12 * Math.sin(T * 50 + i * 2)) * (t > 0.8 || v.was ? 1 : 0.01), 1, 1));
-    for (const q of v.turrets) q.o.rotation.z = Math.sin(T * 0.7 + q.ph) * 0.5 + Math.sin(T * 0.31 + q.ph * 2) * 0.3;
+    for (const q of v.turrets) if (q.busy > T) q.o.rotation.z = q.look; else q.o.rotation.z = Math.sin(T * 0.7 + q.ph) * 0.5 + Math.sin(T * 0.31 + q.ph * 2) * 0.3;
     for (const q of v.spinners) q.rotation.z = T * 1.6;
     if (v.decks) for (const d of v.decks.dots) { const k = (T * 0.55 + d.ph) % 1; d.s.position.set(v.decks.a + (v.decks.b - v.decks.a) * k * k, 0.76 * d.sg, -0.28); d.s.material.opacity = 0.9 * Math.min(1, k * 4) * Math.min(1, (1 - k) * 6); }
     // Escorts: off the deck, round the ship, and home again.
-    for (const d of v.drones) {
-      const a = (T * 0.09 + d.ph) * Math.PI * 2 * d.sg, rx = (v.reach - v.tail) / 2 + 1.5, cx = (v.reach + v.tail) / 2 + 0.6, ry = 2.9, px = cx + Math.cos(a) * rx, py = Math.sin(a) * ry;
-      d.o.visible = t > 1; d.o.position.set(px, py, 0.35 + 0.25 * Math.sin(a * 2)); d.o.rotation.z = Math.atan2(Math.cos(a) * ry * d.sg, -Math.sin(a) * rx * d.sg); d.o.rotation.x = 0.5 * d.sg; d.o.scale.setScalar(1.15);
-    }
+    const crew = f.bn && f.bn.drones;
+    v.drones.forEach((d, i) => {
+      const q = crew && crew[i]; d.o.visible = t > 0.8 && !!q; if (!q) return;
+      const lx = (q.x - x) / S, ly = (q.y - y) / S, k = d.seen ? Math.min(1, dt * 24) : 1; d.seen = true;
+      d.o.position.x += (lx - d.o.position.x) * k; d.o.position.y += (ly - d.o.position.y) * k; d.o.position.z = 0.3;
+      let turn = (q.a - d.o.rotation.z) % (Math.PI * 2); if (turn > Math.PI) turn -= Math.PI * 2; if (turn < -Math.PI) turn += Math.PI * 2;
+      d.o.rotation.z += turn * k; d.o.rotation.x = clamp1(turn * 3); d.o.scale.setScalar(1.35);
+    });
     const hit = Math.max(0, 1 - Math.abs(t - 0.45) / 0.2); v.flash.material.opacity = hit * (v.was ? 0.45 : 0.8); v.flash.scale.set(4 + hit * (3 + v.n), 2 + hit * 4, 1);
     if (!v.clunk && t > 0.4) {
       v.clunk = true;
       if (!GAME.Net.isGuest()) GAME.Audio.dock();
-      GAME.Effects.floatText(new THREE.Vector3(x, y + heightOf(v.n) / 2 + 0.7, 0), CLASS[Math.min(8, v.n)] + " CLASS", "#bfe6ff", true);
+      nameIt(M);
     }
     const e = THREE.MathUtils.clamp((t - 0.95) / 0.45, 0, 1); v.ring.visible = e > 0 && e < 1; v.ring.position.set(x, y, 0.1); v.ring.scale.setScalar(0.5 + e * (1.6 + 0.35 * v.n)); v.ring.material.opacity = 0.8 * (1 - e);
   }
+  const clamp1 = (a) => Math.max(-1, Math.min(1, a));
   function scrapCapital(v) {
     GAME.scene.remove(v.root);
     v.root.traverse((o) => { if (o.isMesh && o.userData.own) o.geometry.dispose(); });
-    for (const q of v.paints.values()) for (const m of [q.paint, q.deep, q.trim]) m.dispose();
+    if (!v.wrecked) disposePaint(v);
     for (const m of v.own) m.dispose();
     for (const fl of v.flames) fl.group.traverse((o) => { if (o.isMesh) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   }
@@ -7091,13 +7230,117 @@ GAME.CONFIG = {
     return made;
   }
 
+  // --- Coming apart ----------------------------------------------------------
+  // A ship lost out of a big hull takes the middle with it: the hull is cut in
+  // two along where that ship was, the halves are dragged apart by whoever is
+  // still flying them, burn along the tear, and blow. Only then do the
+  // survivors' own, smaller hulls close up.
+  const WRECK_TIME = 0.85;
+  let wrecks = [];
+  // One side of a mesh list, cut along a line; `side` is which half to keep.
+  function slice(meshes, inv, y0, slope, gap, side) {
+    const byMat = new Map(), M = new THREE.Matrix4(), N = new THREE.Matrix3(), p = new THREE.Vector3(), nn = new THREE.Vector3();
+    for (const mesh of meshes) {
+      M.multiplyMatrices(inv, mesh.matrixWorld); N.getNormalMatrix(M);
+      const A = mesh.geometry.attributes, P = A.position, Q = A.normal, U = A.uv, pa = P.array, na = Q.array, ua = U.array, e = M.elements, m = N.elements;
+      if (!byMat.has(mesh.material)) byMat.set(mesh.material, { P: [], N: [], U: [] });
+      const out = byMat.get(mesh.material), push = (v) => { out.P.push(v[0], v[8] ? v[1] - side * (0.05 + 0.09 * Math.abs(((v[0] * 3.7) % 1 + 1) % 1 - 0.5)) : v[1], v[2]); out.N.push(v[3], v[4], v[5]); out.U.push(v[6], v[7]); };
+      for (let i = 0; i < P.count; i += 3) {
+        let lo = 1e9, hi = -1e9;
+        for (let k = i; k < i + 3; k++) { const X = pa[k * 3], Y = pa[k * 3 + 1], Z = pa[k * 3 + 2], q = side * (e[1] * X + e[5] * Y + e[9] * Z + e[13] - y0 - slope * (e[0] * X + e[4] * Y + e[8] * Z + e[12])) - gap; if (q < lo) lo = q; if (q > hi) hi = q; }
+        if (hi < 0) continue;
+        if (lo >= 0) {
+          for (let k = i; k < i + 3; k++) {
+            const X = pa[k * 3], Y = pa[k * 3 + 1], Z = pa[k * 3 + 2], a = na[k * 3], b = na[k * 3 + 1], c = na[k * 3 + 2];
+            out.P.push(e[0] * X + e[4] * Y + e[8] * Z + e[12], e[1] * X + e[5] * Y + e[9] * Z + e[13], e[2] * X + e[6] * Y + e[10] * Z + e[14]);
+            out.N.push(m[0] * a + m[3] * b + m[6] * c, m[1] * a + m[4] * b + m[7] * c, m[2] * a + m[5] * b + m[8] * c); out.U.push(ua[k * 2], ua[k * 2 + 1]);
+          }
+          continue;
+        }
+        const v = [], d = [];
+        for (let k = 0; k < 3; k++) {
+          p.fromBufferAttribute(P, i + k).applyMatrix4(M); nn.fromBufferAttribute(Q, i + k).applyMatrix3(N).normalize();
+          v.push([p.x, p.y, p.z, nn.x, nn.y, nn.z, U.getX(i + k), U.getY(i + k), 0]); d.push(side * (p.y - y0 - slope * p.x) - gap);
+        }
+        if (d[0] < 0 && d[1] < 0 && d[2] < 0) continue;
+        const poly = [];
+        for (let k = 0; k < 3; k++) {
+          const j = (k + 1) % 3; if (d[k] >= 0) poly.push(v[k]);
+          if ((d[k] < 0) !== (d[j] < 0)) { const u = d[k] / (d[k] - d[j]), q = v[k].map((a, z) => a + (v[j][z] - a) * u); q[8] = 1; poly.push(q); }
+        }
+        for (let k = 1; k + 1 < poly.length; k++) { push(poly[0]); push(poly[k]); push(poly[k + 1]); }
+      }
+    }
+    const g = new THREE.Group();
+    for (const [mat, o] of byMat) if (o.P.length) {
+      const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(o.P, 3)); geo.setAttribute("normal", new THREE.Float32BufferAttribute(o.N, 3)); geo.setAttribute("uv", new THREE.Float32BufferAttribute(o.U, 2));
+      g.add(new THREE.Mesh(geo, mat));
+    }
+    return g;
+  }
+  const mean = (ps) => { let x = 0, y = 0; for (const p of ps) { x += p.obj.mesh.position.x / ps.length; y += p.obj.mesh.position.y / ps.length; } return { x, y }; };
+  function wreck(v, ids, who) {
+    const by = new Map(GAME.Players.list().map((p) => [String(p.id), p])), i = ids.indexOf(who), body = v.body;
+    const L = layout(ids.length), y0 = L[i].y / S, x0 = L[i].x / S, slope = (Math.random() < 0.5 ? -1 : 1) * (0.05 + Math.random() * 0.08);
+    body.updateMatrixWorld(true); const inv = body.matrixWorld.clone().invert(), meshes = [];
+    v.root.traverse((o) => { if (o.isMesh && o.userData.own && o.visible && !v.drones.some((d) => d.o === o.parent)) meshes.push(o); });
+    const W = { t: 0, ids, halves: [], v, line: { x0: v.tail * S, x1: v.reach * S, y0: (y0 - slope * x0) * S, slope }, fire: 0, middle: i > 0 && i < ids.length - 1, at: { x: body.position.x, y: body.position.y } };
+    for (const side of [1, -1]) {
+      const crew = (side > 0 ? ids.slice(i + 1) : ids.slice(0, i)).map((k) => by.get(k)).filter((p) => p && p.obj.mesh.visible);
+      const g = slice(meshes, inv, y0 - slope * x0, slope, LANE[Math.min(8, ids.length)] / S * 0.3, side); g.scale.setScalar(S); g.position.copy(body.position); g.rotation.copy(body.rotation); GAME.scene.add(g);
+      W.halves.push({ g, side, crew, from: crew.length ? mean(crew) : null, base: g.position.clone(), n: crew.length });
+    }
+    v.wrecked = true;                                     // the wreck has the paint now
+    wrecks.push(W);
+    const raw = GAME.Effects.raw, V = (x, y) => new THREE.Vector3(W.at.x + x, W.at.y + y, 0.3);
+    for (let k = 0; k < 5; k++) { const x = W.line.x0 + (W.line.x1 - W.line.x0) * (k + 0.5) / 5; raw.explode(V(x, W.line.y0 + slope * x), k % 2 ? 0xffb060 : 0xff6a2a, 0.75); }
+    if (W.middle) raw.floatText(V(0, heightOf(ids.length) / 2 + 0.6), "HULL BREACH!", "#ff7a4a", true);
+    if (!GAME.Net.isGuest()) GAME.Audio.hullBreak(W.middle ? 1 : 0);
+  }
+  function runWrecks(dt) {
+    const raw = GAME.Effects.raw;
+    for (let i = wrecks.length - 1; i >= 0; i--) {
+      const W = wrecks[i]; W.t += dt; const k = Math.min(1, W.t / WRECK_TIME), pull = k * k;
+      for (const h of W.halves) {
+        const crew = h.crew.filter((p) => p.obj.mesh.visible), c = crew.length === h.n && h.n ? mean(crew) : null, free = !h.n;
+        const dx = c ? c.x - h.from.x : 0, dy = c ? c.y - h.from.y : 0;
+        h.g.position.set(h.base.x + dx - (free ? 1.6 * pull : 0.12 * pull), h.base.y + dy + h.side * (free ? 1.1 : 0.3) * (0.25 * Math.min(1, k * 6) + pull), h.base.z - 0.3 * pull);
+        h.g.rotation.z = h.side * (free ? 0.9 : 0.16) * pull; h.g.rotation.x = -0.12 + h.side * 0.5 * pull;
+      }
+      W.fire -= dt;
+      if (W.fire <= 0) {                                  // the torn edges burn
+        W.fire = 0.05;
+        for (const h of W.halves) { const x = W.line.x0 + Math.random() * (W.line.x1 - W.line.x0), p = new THREE.Vector3(h.g.position.x + x, h.g.position.y + W.line.y0 + W.line.slope * x + h.side * 0.1, 0.4); raw.spark(p, 0xffa040); if (Math.random() < 0.3) raw.explode(p, 0xff7a2a, 0.35); }
+      }
+      if (k >= 1) {
+        for (const h of W.halves) {
+          const span = (h.side > 0 ? 1 : -1) * heightOf(W.v.n) / 2;
+          for (let q = 0; q < 4; q++) raw.explode(new THREE.Vector3(h.g.position.x + (W.line.x0 + (W.line.x1 - W.line.x0) * (0.15 + 0.23 * q)) * 0.8, h.g.position.y + span * (0.35 + Math.random() * 0.6), 0.2), q % 2 ? 0xffc27a : 0xff7a3a, 0.7);
+          GAME.scene.remove(h.g); h.g.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
+        }
+        if (!GAME.Net.isGuest()) GAME.Audio.explosion(true);
+        disposePaint(W.v); wrecks.splice(i, 1);
+      }
+    }
+  }
+  function clearWrecks() { for (const W of wrecks) { for (const h of W.halves) { GAME.scene.remove(h.g); h.g.traverse((o) => { if (o.isMesh) o.geometry.dispose(); }); } disposePaint(W.v); } wrecks = []; }
+  function disposePaint(v) { for (const q of v.paints.values()) for (const m of [q.paint, q.deep, q.trim]) m.dispose(); }
+
   const views = new Map();                     // "ids, bottom to top" -> the ship built for them
   function drawCombined(list, dt) {
-    const want = new Set(), linked = new Set();
+    const want = new Set(list.map((f) => f.members.map((m) => m.id).join())), linked = new Set();
+    for (const [key, v] of views) if (!want.has(key)) {
+      // Did it come apart because somebody was shot out of it?
+      const ids = key.split(","), who = ids.find((k) => { const p = GAME.Players.list().find((q) => String(q.id) === k); return p && (p.state === "WAITING_RESPAWN" || p.state === "OUT"); });
+      if (who === undefined || v.t < 0.5) continue;
+      if (v.capital) { wreck(v, ids, who); scrapCombined(v); views.delete(key); }
+      else for (const J of v.joints) GAME.Effects.raw.explode(J.o.position.clone(), 0xffa050, 0.6);
+    }
     for (const f of list) {
       const key = f.members.map((m) => m.id).join();
-      want.add(key);
       let v = views.get(key);
+      // Not until the wreckage they are flying out of has cleared.
+      if (!v && wrecks.some((w) => f.members.some((m) => w.ids.includes(String(m.id))))) { f.members.forEach((m) => { linked.add(m); m.wingFold = [1, 1]; }); continue; }
       if (!v) {
         v = f.members.length > 3 ? buildCapital(f.members) : buildCombined(f.members);
         // Growing from two ships to three keeps the joins that were already
@@ -7116,6 +7359,7 @@ GAME.CONFIG = {
       else f.members.forEach((m, i) => { linked.add(m); m.wingFold = [i < f.members.length - 1 ? 1 : 0, i > 0 ? 1 : 0]; });
     }
     for (const [key, v] of views) if (!want.has(key)) { scrapCombined(v); views.delete(key); }
+    runWrecks(dt);
     // Wings fold in as ships join and spring back out as they part.
     for (const p of GAME.Players.list()) {
       if (!p.obj || !p.obj.wingPivots) continue;
@@ -7126,6 +7370,7 @@ GAME.CONFIG = {
     }
   }
   function pose(v, f, dt) {
+    if (!v.moved) { v.moved = true; if (!GAME.Net.isGuest()) GAME.Audio.transform(f.members.length); }
     if (v.capital) { poseCapital(v, f, dt); return; }
     v.t = Math.min(BUILD_TIME + 0.6, v.t + dt);
     const t = v.t / BUILD_TIME, M = f.members, lead = f.pilot.obj.mesh, spin = (o) => { o.rotation.copy(lead.rotation); };
@@ -7156,14 +7401,18 @@ GAME.CONFIG = {
       W.hinge.rotation.x = (W.top ? 1 : -1) * (0.22 + 1.1 * (1 - Math.min(1, open)));
     }
     for (const q of v.extra) { const k = over(t, 0.55, 1.05); q.o.visible = k > 0.02; q.o.position.set(0, q.sg * 0.5 * (1 - Math.min(1, k)), q.sg ? 0 : -0.3 * (1 - Math.min(1, k))); q.o.scale.setScalar(Math.max(0.02, k)); }
-    if (!v.clunk && t > 0.36) { v.clunk = true; if (!GAME.Net.isGuest()) GAME.Audio.dock(); }
+    if (!v.clunk && t > 0.36) { v.clunk = true; if (!GAME.Net.isGuest()) GAME.Audio.dock(); nameIt(f.members); }
     // Finished: a ring runs out from the middle.
     const e = THREE.MathUtils.clamp((t - 0.92) / 0.5, 0, 1), a = M[0].obj.mesh.position, b = M[M.length - 1].obj.mesh.position;
     v.ring.visible = e > 0 && e < 1; v.ring.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, 0.1);
     v.ring.scale.setScalar(0.4 + e * (1.2 + 0.4 * M.length)); v.ring.material.opacity = 0.8 * (1 - e);
     v.white.color.setScalar(0.8 + 0.2 * Math.sin(performance.now() * 0.005));
   }
+  function nameIt(M) {
+    const c = mean(M); GAME.Effects.raw.floatText(new THREE.Vector3(c.x, c.y + heightOf(M.length) / 2 + 0.55, 0), CLASS[Math.min(8, M.length)], "#c9ecff", true);
+  }
   function dropCombined() {
+    clearWrecks();
     for (const v of views.values()) scrapCombined(v);
     views.clear();
     for (const p of GAME.Players.list()) if (p.obj && p.obj.wingPivots) { p.foldNow = [0, 0]; GAME.foldWings(p.obj, 0, 0); }
@@ -7180,13 +7429,8 @@ GAME.CONFIG = {
 
   // --- Query helpers used by players.js / weapons.js --------------------------
   // Linked-ship guns: one ship fires forward, everyone else aims freely.
-  //  2 ships: the pilot fires forward, the ship that joined aims.
-  //  3+: the middle ship fires forward, all the others aim.
-  function forwardGunner(f) {
-    const n = f.members.length;
-    if (n <= 2) return f.pilot;
-    return f.members[Math.floor((n - 1) / 2)];
-  }
+  // The one flying fires straight ahead; everyone else has a turret.
+  function forwardGunner(f) { return f.pilot; }
   function isFreeAimGunner(player) {
     const f = player.formation;
     if (!f || f.members.length < 2) return false;
@@ -7195,7 +7439,7 @@ GAME.CONFIG = {
 
   function getSpeedMultiplier(formation) {
     const extra = formation.members.length - 1;
-    return Math.max(CONFIG.formationMinSpeedMultiplier, 1 - extra * CONFIG.formationSpeedPerExtraShip);
+    return Math.max(CONFIG.formationMinSpeedMultiplier, 1 - extra * CONFIG.formationSpeedPerExtraShip) * (GAME.Bonus.firing(formation) ? 0.55 : 1);
   }
 
   function getPowerMultiplier(formation) {
@@ -7219,7 +7463,7 @@ GAME.CONFIG = {
     recomputeOffsets(newFormation);
   }
 
-  function splitFormationAt(formation, idx) {
+  function splitFormationAt(formation, idx, torn) {
     const removed = formation.members[idx];
     const below = formation.members.slice(0, idx);
     const above = formation.members.slice(idx + 1);
@@ -7230,6 +7474,12 @@ GAME.CONFIG = {
     // whichever ship is now at the break point to pilot.
     finalizeGroup(below, formation.pilot, true);   // break point is "below"'s top end
     finalizeGroup(above, formation.pilot, false);  // break point is "above"'s bottom end
+    // Torn apart by a death: the pieces are thrown clear of each other, with a
+    // beat to take it in before anything can hit them.
+    if (torn && below.length && above.length) for (const [g, sg] of [[below, -1], [above, 1]]) {
+      g[0].formation.pilot.velocity.y += sg * 5.5;
+      for (const m of g) m.swordT = Math.max(m.swordT || 0, 0.7);
+    }
     formation.members = []; // retire the old object — stale references now see nothing
 
     GAME.Effects.spark(removed.obj.mesh.position.clone(), 0xffffff);
@@ -7238,7 +7488,7 @@ GAME.CONFIG = {
   function handleDeath(player) {
     const f = player.formation;
     if (f.members.length <= 1) return;
-    splitFormationAt(f, f.members.indexOf(player));
+    splitFormationAt(f, f.members.indexOf(player), true);
   }
 
   function disengage(player) {
@@ -7427,11 +7677,45 @@ GAME.CONFIG = {
       const members = row.slice(1).map((id) => by.get(id)).filter(Boolean);
       if (members.length > 1) fs.push({ members, pilot: by.get(row[0]) || members[0] });
     }
+    for (const f of fs) f.bn = GAME.Bonus.rowFor(f.pilot.id);
+    shown = fs;
     const linked = new Set(fs.flatMap((f) => f.members));
     for (const p of by.values()) p.linkedView = linked.has(p);
     drawCombined(fs, GAME.frameDt());
   }
+  // --- What the bonuses need to know about the shape of a big ship, in world units.
+  let shown = [];                                        // guest side: who is joined, as last drawn
+  const shape = (n) => { const L = layout(n), W = L[n - 1].y / S, F = Math.max(...L.map((q) => q.x)) / S + 0.62, B = Math.min(...L.map((q) => q.x)) / S - 0.6, half = outline(n, W, F, B); return { W, F, B, half, pts: mirrorY(half) }; };
+  const shapes_ = new Map(), shapeOf = (n) => { n = Math.min(8, n); if (!shapes_.has(n)) shapes_.set(n, shape(n)); return shapes_.get(n); };
+  function gunSpec(n) {
+    const q = shapeOf(n), x = q.half[0][0];
+    if (n >= 8) return { x: (x + 0.72) * S, hh: heightOf(8) / 2 + 0.3, min: 0.17, fun: 1.9 };
+    return { x: (x + 1.08) * S, hh: n === 7 ? 0.74 : 0.52, min: 0.3, fun: 1.0 };
+  }
+  function hullHit(f, x, y, r) {
+    const c = mean(f.members), q = shapeOf(f.members.length).pts, X = (x - c.x) / S, Y = (y - c.y) / S, R = r / S;
+    if (inside(q, X, Y)) return true;
+    for (let i = 0; i < 8; i++) if (inside(q, X + Math.cos(i * Math.PI / 4) * R, Y + Math.sin(i * Math.PI / 4) * R)) return true;
+    return false;
+  }
+  // The nearest of the ship's turrets swings round to look at something.
+  function aimTurret(f, to) {
+    const c = mean(f.members), v = views.get(f.members.map((m) => m.id).join()); let best = null, bd = 1e9;
+    for (const q of (v && v.turrets) || []) { const x = c.x + q.o.position.x * S, y = c.y + q.o.position.y * S, d = Math.hypot(x - to.x, y - to.y); if (d < bd) { bd = d; best = { q, x, y }; } }
+    if (!best) return c;
+    const a = Math.atan2(to.y - best.y, to.x - best.x); best.q.look = a; best.q.busy = performance.now() / 1000 + 0.35;
+    return { x: best.x + Math.cos(a) * 0.24, y: best.y + Math.sin(a) * 0.24 };
+  }
+  function linkAll() {                                    // test tool: everyone aboard, a human flying
+    const all = GAME.Players.list().filter((p) => p.state === "ALIVE").slice(0, 8); if (all.length < 2) return;
+    const me = all.find((p) => !GAME.isBot(p.source)) || all[0], rest = all.filter((p) => p !== me), mid = Math.floor((all.length - 1) / 2);
+    for (const p of all) GAME.Grapple.cancelHookFor(p);
+    GAME.Formations.debugLink([...rest.slice(0, mid), me, ...rest.slice(mid)]);
+  }
   GAME.Formations = {
+    gunSpec, hullHit, aimTurret, linkAll, dock: connect, shown: () => shown, centre: (f) => mean(f.members), aimAt: aimTurret,
+    deckSpec: () => { const F = shapeOf(8).F; return { a: (F + 0.95) * S, b: (F + 3.5) * S, y: 0.76 * S }; },
+    wingGun: (n) => (n === 3 ? 0.36 : 0.42),
     net, mirror, mirrorCue,
     // How tall a formation of this many is, and how far its ships reach either
     // side of the one steering.
@@ -10945,7 +11229,7 @@ GAME.CONFIG = {
             dmg = CONFIG.shotgunDamageNear + (CONFIG.shotgunDamageFar - CONFIG.shotgunDamageNear) * fade;
           }
           const applied = hurt(enemy, dmg, hitC.tag);
-          GAME.Stats.hit(bullet.owner, applied);
+          GAME.Stats.hit(bullet.owner, applied); if (applied > 0) GAME.Bonus.landed(bullet.owner, applied);
           if (bullet.owner && applied > 0) enemy.lastHitBy = bullet.owner;
           if (enemy.onHit) enemy.onHit(enemy, hitC.tag);
           // Shotgun pellets blast regular ships backward (bosses/elites barely budge).
@@ -10968,6 +11252,13 @@ GAME.CONFIG = {
           if (enemy.health <= 0) break;
         }
       }
+    }
+
+    // Four ships and up: small stuff simply breaks on the hull.
+    for (const f of GAME.Bonus.ramming()) for (const e of enemies) {
+      if (e.health <= 0 || e.sizeCategory !== "small" || e.noRam || e.parent || isHooked(e) || !GAME.Formations.hullHit(f, e.obj.mesh.position.x, e.obj.mesh.position.y, hitRadiusOf(e))) continue;
+      e.health = 0; e.lastHitBy = f.pilot;
+      GAME.Effects.spark(e.obj.mesh.position.clone(), 0xbfe0ff); GAME.Audio.impact();
     }
 
     // Ramming: small/medium enemies are destroyed, the player crashes. The
@@ -11094,14 +11385,14 @@ GAME.CONFIG = {
     const out = [];
     for (const e of enemies) {
       if (e.health <= 0) continue;
-      let best = Infinity;
+      let best = Infinity, by = y;
       for (const c of circlesOf(e)) {
         const d = Math.abs(y - c.y);
         if (d > c.r + hh || c.x + c.r < x0) continue;
         const dd = Math.min(d, c.r);
-        best = Math.min(best, c.x - Math.sqrt(c.r * c.r - dd * dd));
+        const hx = c.x - Math.sqrt(c.r * c.r - dd * dd); if (hx < best) { best = hx; by = c.y; }
       }
-      if (best < Infinity) out.push({ x: Math.max(x0 + 0.1, best), y, size: e.sizeCategory === "boss" ? 1.45 : e.sizeCategory === "medium" ? 0.95 : 0.7 });
+      if (best < Infinity) out.push({ x: Math.max(x0 + 0.1, best), y, at: by, size: e.sizeCategory === "boss" ? 1.45 : e.sizeCategory === "medium" ? 0.95 : 0.7 });
     }
     return out;
   }
@@ -11671,6 +11962,11 @@ GAME.CONFIG = {
           break;
         }
       }
+    }
+
+    for (const f of GAME.Bonus.ramming()) for (const h of hazards) {
+      if (h.dead || !(h.piece || h.scale < CONFIG.smallRockScale) || !GAME.Formations.hullHit(f, h.mesh.position.x, h.mesh.position.y, radiusOf(h))) continue;
+      h.dead = true; GAME.Effects.explode(h.mesh.position.clone(), 0xffb37f, 0.5 + h.scale); GAME.Audio.explosion(false);
     }
 
     // Ships vs asteroids: asteroid fully explodes, ship crashes.
@@ -12778,8 +13074,9 @@ GAME.CONFIG = {
         const v = (n * STREAM_SEG + i) * 2;
         pos.setXYZ(v, here[0] - dy * w, here[1] + dx * w, 0); pos.setXYZ(v + 1, here[0] + dy * w, here[1] - dx * w, 0);
         const k = glow * (1 - u * 0.75) * (0.62 + 0.38 * Math.sin(u * 14 - t * 30 + st.ph)), white = Math.max(0, 1 - u * 3.5);
-        col.setXYZ(v, 1.25 * k, (0.1 + 0.8 * white) * k, (0.16 + 0.75 * white) * k);
-        col.setXYZ(v + 1, 1.25 * k, (0.1 + 0.8 * white) * k, (0.16 + 0.75 * white) * k);
+        if (im.teal) { col.setXYZ(v, (0.1 + 0.85 * white) * k, 1.2 * k, (0.85 + 0.2 * white) * k); col.setXYZ(v + 1, (0.1 + 0.85 * white) * k, 1.2 * k, (0.85 + 0.2 * white) * k); }
+        else { col.setXYZ(v, 1.25 * k, (0.1 + 0.8 * white) * k, (0.16 + 0.75 * white) * k);
+        col.setXYZ(v + 1, 1.25 * k, (0.1 + 0.8 * white) * k, (0.16 + 0.75 * white) * k); }
         prev = here;
       }
     });
@@ -13864,6 +14161,7 @@ GAME.CONFIG = {
     updatePickups(dt, bounds);
 
     for (const p of GAME.Players.list()) {
+      if (GAME.Bonus.trigger(p)) { GAME.Input.isSpecialPressedEdge(p.source); p.specialLatch = true; if (swordHolds.has(p)) dropSwordHold(p); dropTeleMark(p); continue; }
       if (p.weapons.length > 1 && GAME.Input.isSwapPressedEdge(p.source)) {
         p.weapons.push(p.weapons.shift());
         GAME.Players.refreshChip(p);
@@ -14048,6 +14346,7 @@ GAME.CONFIG = {
       // The explosion and the noise of each of these arrive on their own, so
       // only the part that belongs to the weapon is drawn here.
       if (b.k === "nuke") addShockwave(b.x, b.y, b.r);
+      else if (b.k === "zap") { GAME.Bonus.zap({ x: b.x, y: b.y }, { x: b.x2, y: b.y2 }); for (const f of GAME.Formations.shown()) if (f.members.length > 6) GAME.Formations.aimTurret(f, { x: b.x2, y: b.y2 }); }
       else if (b.k === "clang") swordShock(b.x, b.y, b.r);
       else if (b.k === "emp") spawnEmpBlast(new THREE.Vector3(b.x, b.y, 0), b.r);
       else if (b.k === "mine") spawnMineBlastRing(new THREE.Vector3(b.x, b.y, 0), b.r);
@@ -14226,6 +14525,7 @@ GAME.CONFIG = {
     views = new Map();
   }
   GAME.Weapons = {
+    impact: { make: makeImpact, lay: layoutImpact, drop: dropImpact }, noteZap: (a, b) => noteBurst2("zap", a, b),
     bubbleOf, ramWave: (x, y) => swordShock(x, y, 1.3),
     prewarm, netSpecials, puppetSpecials, clearViews, takeBursts, playBursts, noteFx, noteSound,
     updateViews, shipSpecials, puppetShipSpecials, shipAnim, puppetShipAnim,
@@ -15751,6 +16051,339 @@ GAME.CONFIG = {
       layout(); if (!forge.closing) checkDone();
     },
     isOpen: () => !!forge || !!offer, isForgeUp: () => !!forge, items: ITEMS };
+})();
+
+// ===========================================================================
+// BONUSES — what a combined ship gets for being big and slow. Each size keeps
+// everything the smaller ones had:
+//   2 shared shield   a hit is split with the healthiest ship in the chain
+//   3 broadside       the guns out on the wings pick their own targets
+//   4 ram armour      small ships and small rocks break on the hull
+//   5 repair crew     five quiet seconds, then everyone slowly heals
+//   6 main gun        shots that land charge it; both triggers let it go
+//   7 point defence   turrets pick off shots that get close
+//   8 fighters        they fly out and fight, and a pilot who was shot down
+//                     comes back out of the hangar and docks again
+//
+// The host decides all of it and sends how charged the gun is and where the
+// fighters are; every screen draws the rest for itself.
+// ===========================================================================
+(function () {
+  const CONFIG = GAME.CONFIG, scene = GAME.scene, S = CONFIG.shipVisualScale;
+  const WIND = 0.95, FIRE = 3.2, NEED = 26, FASTEST = 11;           // seconds, seconds, hits per ship, seconds
+  const POWER = { 6: 40, 7: 52, 8: 66 }, TEAL = 0x35ffe0;
+  const size = (f) => f.members.length, clamp = THREE.MathUtils.clamp;
+  const st = (f) => f.bn || (f.bn = { charge: 0, inflow: 0, gun: 0, gunT: 0, quiet: 0, heal: 0, side: 0.6, flank: 0, pd: 0, readyT: 0, drones: null });
+  const at = (p) => p.obj.mesh.position;
+  const teams = () => { const out = new Set(); for (const p of GAME.Players.list()) if (p.formation && p.formation.members.length > 1) out.add(p.formation); return out; };
+
+  // --- 2: shared shield --------------------------------------------------------
+  // How much of a hit this ship keeps. The rest goes to whoever has most left,
+  // and never finishes them off.
+  function share(p, amount) {
+    const f = p.formation; if (!f || size(f) < 2) return amount;
+    st(f).quiet = 0;
+    let mate = null;
+    for (const m of f.members) if (m !== p && m.state === "ALIVE" && m.hp > 1 && (!mate || m.hp > mate.hp)) mate = m;
+    if (!mate || p.hp <= 0) return amount;
+    const part = Math.min(amount / 2, mate.hp - 0.5);
+    mate.hp -= part;
+    GAME.Effects.spark(at(mate).clone(), 0x8fd8ff);
+    GAME.Players.refreshChip(mate);
+    return amount - part;
+  }
+
+  // --- 4: ram armour -----------------------------------------------------------
+  function ramming() { return [...teams()].filter((f) => size(f) >= 4 && f.pilot.state === "ALIVE"); }
+
+  // --- 6: the main gun ---------------------------------------------------------
+  function landed(owner, amount) {
+    const f = owner && owner.formation; if (!f || size(f) < 6) return;
+    const b = st(f); if (b.gun || b.charge >= 1) return;
+    b.inflow = Math.min(24, b.inflow + Math.min(1, amount || 0));
+  }
+  function fire(f) {
+    const b = st(f); b.gun = 1; b.gunT = 0; b.charge = 1;
+    GAME.Audio.gunCharge(WIND); GAME.Stats.special(f.pilot);
+  }
+  // Both triggers together, by the pilot. True while the special trigger
+  // belongs to the gun, so the pilot's own special doesn't go off as well.
+  function trigger(p) {
+    const sp = GAME.Input.isSpecialHeld(p.source), fr = GAME.Input.isFireHeld(p.source), both = sp && fr;
+    const fresh = both && !p.gunBoth; p.gunBoth = both;
+    if (p.gunLatch) { if (!sp) p.gunLatch = false; return true; }
+    const f = p.formation;
+    if (!fresh || !f || size(f) < 6 || f.pilot !== p || p.state !== "ALIVE" || st(f).charge < 1 || st(f).gun) return false;
+    fire(f); p.gunLatch = true; return true;
+  }
+  function runGun(f, dt) {
+    const b = st(f), g = GAME.Formations.gunSpec(size(f)), c = GAME.Formations.centre(f);
+    if (!b.gun) {
+      if (b.charge < 1) {
+        const need = NEED * size(f), got = Math.min(b.inflow, need / FASTEST * dt);
+        b.inflow -= got; b.charge = Math.min(1, b.charge + got / need);
+        if (b.charge >= 0.9999) { b.charge = 1; b.readyT = 0; GAME.Audio.gunReady(); }
+      } else {
+        b.readyT += dt;
+        // A bot at the wheel lets go as soon as there's something to hit.
+        if (GAME.isBot(f.pilot.source) && b.readyT > 1.2 && GAME.Enemies.list().some((e) => e.health > 0 && Math.abs(at2(e).y - c.y) < g.hh && at2(e).x > c.x)) fire(f);
+      }
+      return;
+    }
+    b.gunT += dt;
+    if (b.gun === 1) { if (b.gunT >= WIND) { b.gun = 2; b.gunT = 0; GAME.Audio.gunFire(FIRE); } return; }
+    if (b.gunT >= FIRE) { b.gun = 0; b.gunT = 0; b.charge = 0; b.inflow = 0; return; }
+    const open = clamp(b.gunT / 0.15, 0, 1) * clamp((FIRE - b.gunT) / 0.3, 0, 1), hh = g.hh * open;
+    const x0 = c.x + g.x, x1 = Math.min(GAME.getPlayBounds().maxX + 3, x0 + b.gunT * 60), y0 = c.y - hh, y1 = c.y + hh;
+    b.spk = (b.spk || 0) - dt; const sp = b.spk <= 0; if (sp) b.spk = 0.1;
+    GAME.Enemies.damageRect(x0, x1, y0, y1, (POWER[Math.min(8, size(f))] || 40) * dt, sp);
+    GAME.Hazards.damageRect(x0, x1, y0, y1);
+    GAME.Enemies.removeBulletsWhere((q) => q.x > x0 && q.x < x1 && q.y > y0 && q.y < y1);
+  }
+  const at2 = (e) => e.obj.mesh.position;
+  function nearest(x, y, range, fn) {
+    const far = GAME.getPlayBounds().maxX + 0.3; let best = null, bd = range;
+    for (const e of GAME.Enemies.list()) {
+      if (e.health <= 0 || e.sliced || at2(e).x > far || (fn && !fn(e))) continue;
+      const d = Math.hypot(at2(e).x - x, at2(e).y - y); if (d < bd) { bd = d; best = e; }
+    }
+    return best;
+  }
+  const shoot = (x, y, tx, ty, owner, life) => {
+    const l = Math.hypot(tx - x, ty - y) || 1;
+    GAME.fireBullet(x - CONFIG.bulletNoseOffset, y, owner.color, (tx - x) / l, (ty - y) / l, life, { owner });
+    GAME.Stats.shot(owner);
+  };
+
+  // --- 8: the fighters ---------------------------------------------------------
+  const CREW = [5, 2, 6, 1];
+  function runFighters(f, dt) {
+    const b = st(f), c = GAME.Formations.centre(f), deck = GAME.Formations.deckSpec();
+    if (!b.drones) b.drones = CREW.map((who, i) => ({ who, x: c.x, y: c.y, vx: 0, vy: 0, a: 0, s: 0, t: -0.5 * i, cool: 0, sg: i % 2 ? -1 : 1 }));
+    b.clock = (b.clock || 0) + dt;
+    b.drones.forEach((d, i) => {
+      const home = { x: c.x + deck.a, y: c.y + deck.y * d.sg }, owner = f.members[d.who] || f.pilot;
+      d.t += dt; d.cool -= dt;
+      if (d.s === 0) {                                    // on the runway, then away down it
+        const k = clamp((d.t - 1.4) / 0.55, 0, 1);
+        d.x = home.x + (deck.b - deck.a) * k * k; d.y = home.y; d.a = 0;
+        if (k >= 1) { d.s = 1; d.t = 0; d.vx = 8; d.vy = 0; }
+        return;
+      }
+      const foe = d.s === 1 ? nearest(d.x, d.y, 9, (e) => !e.parent || e.health > 0) : null, w = b.clock * 0.09 + i / 4;
+      let gx, gy;
+      if (d.s === 2) { gx = home.x - 0.1; gy = home.y; if (Math.hypot(gx - d.x, gy - d.y) < 0.35 || d.t > 4) { d.s = 0; d.t = 0; return; } }
+      else if (foe) { const q = at2(foe), a = b.clock * 2.1 * d.sg + i * 1.7, r = 1.25 + (foe.sizeCategory === "boss" ? 1.1 : 0); gx = q.x - 0.5 + Math.cos(a) * r; gy = q.y + Math.sin(a) * r; }
+      else { const a = w * Math.PI * 2 * d.sg; gx = c.x + 0.4 + Math.cos(a) * 2.6; gy = c.y + Math.sin(a) * 1.45; }
+      const dx = gx - d.x, dy = gy - d.y, l = Math.hypot(dx, dy) || 1, sp = Math.min(foe ? 8 : 5, l * 4), k = Math.min(1, dt * 5);
+      d.vx += (dx / l * sp - d.vx) * k; d.vy += (dy / l * sp - d.vy) * k; d.x += d.vx * dt; d.y += d.vy * dt;
+      const want = foe ? Math.atan2(at2(foe).y - d.y, at2(foe).x - d.x) : Math.atan2(d.vy, d.vx);
+      let turn = (want - d.a) % (Math.PI * 2); if (turn > Math.PI) turn -= Math.PI * 2; if (turn < -Math.PI) turn += Math.PI * 2;
+      d.a += turn * Math.min(1, dt * 9);
+      if (foe && d.cool <= 0 && Math.abs(turn) < 0.5) { d.cool = 0.42; shoot(d.x, d.y, at2(foe).x, at2(foe).y, owner, 0.5); }
+      if (d.s === 1 && d.t > 10 && foe) { d.s = 2; d.t = 0; }        // out of ammo: back for more
+    });
+  }
+  // Shot down out of a full carrier: straight back out of whatever is left of it.
+  function lost(p) { p.redock = p.formation && size(p.formation) >= 8 ? p.formation.members.filter((m) => m !== p) : null; }
+  function relaunch(p) {
+    const mates = p.redock; p.redock = null; p.launch = null; if (!mates) return;
+    let best = null;
+    for (const f of teams()) if (size(f) < 8 && f.members.some((m) => mates.includes(m)) && (!best || size(f) > size(best))) best = f;
+    if (!best) return;
+    const c = GAME.Formations.centre(best);
+    p.launch = { f: best, t: 0, sg: p.id % 2 ? 1 : -1 }; at(p).set(c.x, c.y, 0);
+    GAME.Effects.floatText(new THREE.Vector3(c.x, c.y + 0.9, 0), "P" + p.id + " RELAUNCHED", "#" + p.color.toString(16).padStart(6, "0"));
+  }
+  function runLaunch(p, dt) {
+    const L = p.launch, f = L.f, n = size(f);
+    if (n < 2 || n >= 8 || p.state === "WAITING_RESPAWN" || p.state === "OUT" || size(p.formation) > 1) { p.launch = null; return; }
+    L.t += dt / 1.15; const k = Math.min(1, L.t), c = GAME.Formations.centre(f), up = GAME.Formations.heightOf(n) / 2 + 0.5;
+    at(p).set(c.x + 0.2 + Math.sin(k * Math.PI * 0.86) * 2.7, c.y + L.sg * up * k * k, 0); p.velocity.set(0, 0);
+    if (k >= 1) { p.launch = null; GAME.Formations.dock(p, f, L.sg > 0 ? "top" : "bottom"); }
+  }
+
+  function update(dt) {
+    for (const p of GAME.Players.list()) if (p.launch) runLaunch(p, dt);
+    for (const f of teams()) {
+      const n = size(f), b = st(f);
+      if (n >= 3 && (b.side -= dt) <= 0) {                // wing guns, turn and turn about
+        b.side = 0.3; b.flank ^= 1;
+        const m = f.members[b.flank ? n - 1 : 0], x = at(m).x + 0.12, y = at(m).y + (b.flank ? 1 : -1) * GAME.Formations.wingGun(n), foe = m.state === "ALIVE" ? nearest(x, y, 6.5) : null;
+        if (foe) shoot(x, y, at2(foe).x, at2(foe).y, m, 0.45);
+      }
+      if (n >= 5) {
+        b.quiet += dt; b.heal -= dt;
+        if (b.quiet > 5 && b.heal <= 0) {
+          b.heal = 0.5;
+          for (const m of f.members) if (m.state === "ALIVE" && m.hp < CONFIG.maxHealth && GAME.Players.healTick(m, 0.2)) GAME.Effects.spark(at(m).clone(), 0x5dff9a);
+        }
+      }
+      if (n >= 6) runGun(f, dt);
+      if (n >= 7 && (b.pd -= dt) <= 0) {
+        let hit = null, hd = 1.9;
+        for (const q of GAME.Enemies.bullets()) for (const m of f.members) { const d = Math.hypot(q.mesh.position.x - at(m).x, q.mesh.position.y - at(m).y); if (d < hd) { hd = d; hit = q; } }
+        if (hit) {
+          b.pd = 0.5; const to = { x: hit.mesh.position.x, y: hit.mesh.position.y }, from = GAME.Formations.aimTurret(f, to);
+          GAME.Enemies.removeBulletsWhere((q) => q === hit.mesh.position);
+          zap(from, to); GAME.Weapons.noteZap(from, to); GAME.Audio.pdZap();
+        } else b.pd = 0.06;
+      }
+      if (n >= 8) runFighters(f, dt); else b.drones = null;
+    }
+    draw([...teams()], dt);
+    runZaps(dt);
+  }
+
+  // --- What it looks like ------------------------------------------------------
+  const dot = (() => { const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d"), r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    r.addColorStop(0, "rgba(255,255,255,1)"); r.addColorStop(0.3, "rgba(255,255,255,0.5)"); r.addColorStop(1, "rgba(255,255,255,0)"); g.fillStyle = r; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+  const zapGeo = new THREE.PlaneGeometry(1, 1); let zaps = [];
+  function zap(a, b) {
+    const m = new THREE.Mesh(zapGeo, new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    const dx = b.x - a.x, dy = b.y - a.y; m.position.set(a.x + dx / 2, a.y + dy / 2, 0.4); m.rotation.z = Math.atan2(dy, dx); m.scale.set(Math.hypot(dx, dy), 0.045, 1);
+    scene.add(m); zaps.push({ m, t: 0.16 });
+    GAME.Effects.raw.spark(new THREE.Vector3(b.x, b.y, 0), 0xffd27a);
+  }
+  function runZaps(dt) {
+    for (let i = zaps.length - 1; i >= 0; i--) { const z = zaps[i]; z.t -= dt; z.m.material.opacity = Math.max(0, z.t / 0.16); if (z.t <= 0) { scene.remove(z.m); z.m.material.dispose(); zaps.splice(i, 1); } }
+  }
+
+  // The beam: a white-hot core with ropes of light wound round it, some of them
+  // coming loose. Measured in beam half-widths across and world units along.
+  const beamMat = () => new THREE.ShaderMaterial({
+    uniforms: { uT: { value: 0 }, uLen: { value: 10 }, uHH: { value: 1 }, uOpen: { value: 0 }, uFun: { value: 1 }, uMin: { value: 0.3 }, uHead: { value: 0 }, uFade: { value: 1 } },
+    transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+    fragmentShader: `precision highp float; varying vec2 vUv; uniform float uT, uLen, uHH, uOpen, uFun, uMin, uHead, uFade;
+      float h(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+      float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+      float fbm(vec2 p){ return 0.55 * n(p) + 0.3 * n(p * 2.1 + 7.3) + 0.15 * n(p * 4.3 + 1.7); }
+      void main(){
+        float X = vUv.x * uLen, x = X / uHH, Y = (vUv.y - 0.5) * 3.6;
+        float wide = mix(uMin, 1.0, smoothstep(0.0, 1.0, X / uFun)) * uOpen; if (wide < 0.01) discard;
+        float r = Y / wide, t = uT, flow = fbm(vec2(x * 1.1 - t * 9.0, r * 1.6 + 3.0)), fine = fbm(vec2(x * 2.6 - t * 17.0, r * 4.5));
+        float ar = abs(r + (flow - 0.5) * 0.75 + (fine - 0.5) * 0.3);
+        float body = smoothstep(1.08, 0.25, ar), core = exp(-pow(r + (flow - 0.5) * 0.3, 2.0) * (11.0 + 3.0 * sin(t * 31.0))), ropes = 0.0, loose = 0.0;
+        for (int i = 0; i < 5; i++) {
+          float fi = float(i), wob = (n(vec2(x * 0.55 - t * 5.0, fi * 5.3)) - 0.5), a = x * (0.8 + 0.13 * fi) - t * (11.0 + fi * 1.7) + fi * 2.4 + wob * 3.4, y = sin(a) * (0.5 + 0.12 * fi) + wob * 0.55;
+          float thick = 7.0 + 9.0 * n(vec2(x * 1.3 - t * 9.0, fi * 3.1));
+          ropes += (0.35 + 0.65 * max(0.0, cos(a))) * (0.35 + 1.1 * fine) * exp(-pow((r - y) * thick, 2.0));
+        }
+        for (int i = 0; i < 3; i++) {
+          float a = -x * 0.85 + t * 8.0 + float(i) * 2.1, y = sin(a) * (1.12 + 0.42 * sin(x * 0.45 - t * 3.0 + float(i) * 2.0));
+          loose += exp(-pow((r - y) * 15.0, 2.0)) * smoothstep(0.25, 0.75, n(vec2(x * 0.8 - t * 6.0, float(i) * 9.0)));
+        }
+        vec3 teal = mix(vec3(0.05, 0.95, 0.42), vec3(0.03, 0.62, 0.72), smoothstep(0.0, 6.0, x + flow * 2.0));
+        float cloud = pow(fine * 0.55 + flow * 0.6, 2.2) * 2.4;
+        vec3 c = teal * body * (0.12 + cloud) + vec3(0.3, 1.0, 0.86) * ropes * 0.9 + vec3(0.25, 0.95, 1.0) * loose * 0.8 + vec3(0.9, 1.0, 0.97) * core * (0.75 + 0.5 * fine);
+        c += vec3(0.02, 0.32, 0.3) * exp(-ar * ar * 1.5);
+        float head = 1.0 - smoothstep(uHead - 1.2, uHead, X), edge = smoothstep(1.8, 1.45, abs(Y));
+        gl_FragColor = vec4(c * head * edge * uFade, 1.0);
+      }`,
+  });
+  const MOTES = 110, looks = new Map();
+  function makeLook() {
+    const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(MOTES * 6), 3)); g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(MOTES * 6), 3));
+    const motes = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })); motes.frustumCulled = false;
+    const sprite = (c) => new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, color: c, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, toneMapped: false }));
+    const beam = new THREE.Mesh(zapGeo, beamMat()), glow = sprite(TEAL), hot = sprite(0xffffff); beam.visible = false; beam.frustumCulled = false; beam.renderOrder = 4; glow.renderOrder = hot.renderOrder = 7;
+    const hg = new THREE.BufferGeometry(); hg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(MOTES * 3), 3));
+    const heads = new THREE.Points(hg, new THREE.PointsMaterial({ map: dot, color: 0x7dffe9, size: 0.16, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true })); heads.frustumCulled = false; motes.add(heads);
+    scene.add(motes, glow, hot, beam);
+    const el = document.createElement("div"); el.className = "connect-prompt gun-prompt"; el.style.display = "none"; document.getElementById("connect-prompts").parentNode.appendChild(el);
+    return { motes, heads, glow, hot, beam, el, impacts: [], seen: 0, list: Array.from({ length: MOTES }, () => ({ k: 9 })) };
+  }
+  function dropLook(L) {
+    scene.remove(L.motes, L.glow, L.hot, L.beam); L.motes.geometry.dispose(); L.heads.geometry.dispose(); for (const o of [L.motes, L.heads, L.glow, L.hot, L.beam]) o.material.dispose();
+    for (const im of L.impacts) GAME.Weapons.impact.drop(im); L.el.remove();
+  }
+  const LABEL = { keyboard: "SPACE + F", touch: "SPECIAL" };
+  let shaking = false;
+  function draw(fs, dt) {
+    const T = performance.now() / 1000, used = new Set(); let quake = 0;
+    for (const f of fs) {
+      const n = size(f), b = f.bn; if (n < 6 || !b) continue;
+      const key = f.pilot.id; used.add(key); let L = looks.get(key); if (!L) looks.set(key, L = makeLook());
+      const g = GAME.Formations.gunSpec(n), c = GAME.Formations.centre(f), mx = c.x + g.x, my = c.y, ready = b.charge >= 1 && !b.gun;
+      // Drawing power in: a few motes as it nears full, a storm just before it goes.
+      const pull = b.gun === 1 ? 1 : b.gun === 2 ? 0 : ready ? 0.42 : clamp((b.charge - 0.55) / 0.45, 0, 1) * 0.4, R = 0.7 + g.hh * 1.25;
+      const pos = L.motes.geometry.attributes.position, col = L.motes.geometry.attributes.color, hp = L.heads.geometry.attributes.position;
+      L.list.forEach((m, i) => {
+        m.k += dt * (b.gun === 1 ? 2.6 : 1.25);
+        if (m.k >= 1) { if (i < MOTES * pull) { m.k = Math.random() * 0.3; m.a = Math.random() * Math.PI * 2; m.r = R * (0.55 + Math.random() * 0.6); m.w = 1.2 + Math.random() * 1.6; } else m.k = 9; }
+        const p = (k) => { const q = Math.max(0, 1 - k * k), a = m.a + m.w * k; return [mx + Math.cos(a) * m.r * q, my + Math.sin(a) * m.r * q]; };
+        if (m.k >= 1) { pos.setXYZ(i * 2, 0, 0, -99); pos.setXYZ(i * 2 + 1, 0, 0, -99); hp.setXYZ(i, 0, 0, -99); return; }
+        const u = p(m.k), v = p(Math.max(0, m.k - 0.09)), s = Math.min(1, m.k * 4);
+        hp.setXYZ(i, u[0], u[1], 0.41); pos.setXYZ(i * 2, u[0], u[1], 0.4); pos.setXYZ(i * 2 + 1, v[0], v[1], 0.4); col.setXYZ(i * 2, 0.5 * s, s, 0.92 * s); col.setXYZ(i * 2 + 1, 0, 0.12 * s, 0.1 * s);
+      });
+      pos.needsUpdate = col.needsUpdate = hp.needsUpdate = true;
+      // The muzzle: glows with the charge, blinks when it's full.
+      const blink = ready ? 0.35 + 0.65 * (Math.sin(T * 9) > 0 ? 1 : 0.15) : 1, wind = b.gun === 1 ? b.gunT / WIND : 0, on = b.gun === 2;
+      const live = on ? Math.min(1, b.gunT / 0.1, (FIRE - b.gunT) / 0.3) : 0;
+      L.glow.position.set(mx, my, 0.42); L.hot.position.set(mx, my, 0.43);
+      L.glow.scale.setScalar(on ? (1.5 + g.hh * 1.7) * (0.92 + Math.random() * 0.16) : (0.25 + 0.75 * b.charge) * (0.55 + g.hh * 0.45) * (1 + 1.6 * wind)); L.glow.material.opacity = on ? 0.75 * Math.max(0, live) : (b.charge * 0.55 + 0.4 * wind) * blink;
+      L.hot.scale.setScalar(on ? 0.7 + g.hh * 0.8 : 0.14 + 0.22 * b.charge + 0.6 * wind); L.hot.material.opacity = on ? Math.max(0, live) : (ready ? 0.95 : b.charge * 0.5 + 0.5 * wind) * blink;
+      L.beam.visible = on;
+      const since = L.beamT === undefined || !on ? 0.016 : dt;
+      if (on) {
+        const u = L.beam.material.uniforms, len = GAME.getPlayBounds().maxX + 14 - mx, open = clamp(b.gunT / 0.16, 0, 1) * clamp((FIRE - b.gunT) / 0.35, 0, 1);
+        u.uT.value = T % 100; u.uLen.value = len; u.uHH.value = g.hh; u.uOpen.value = open * (1 + 0.05 * Math.sin(T * 43)); u.uFun.value = g.fun; u.uMin.value = g.min; u.uHead.value = b.gunT * 60; u.uFade.value = Math.min(1, open * 1.5);
+        L.beam.position.set(mx + len / 2, my, 0.36); L.beam.scale.set(len, g.hh * 3.6, 1);
+        quake = Math.max(quake, open * (n - 4));
+      }
+      const hits = on ? GAME.Enemies.beamContacts(mx, my, g.hh).concat(GAME.Terrain.beamContacts(mx, my, g.hh)).filter((q) => q.x < GAME.getPlayBounds().maxX + 0.5 && q.x < mx + b.gunT * 60).sort((p, q) => p.x - q.x).slice(0, 4) : [];
+      while (L.impacts.length < hits.length) { const im = GAME.Weapons.impact.make(); im.teal = true; im.glow.material.color.setHex(0x10e0c0); im.star.material.color.setHex(0x8fffe8); im.star2.material.color.setHex(0xd8fff8); L.impacts.push(im); }
+      L.impacts.forEach((im, i) => GAME.Weapons.impact.lay(im, hits[i] && { x: hits[i].x, y: my + (hits[i].at === undefined ? 0 : hits[i].at - my) * 0.8, size: hits[i].size * (0.75 + g.hh * 0.55) }, 1, since));
+      L.beamT = on ? b.gunT : undefined;
+      // The word: on the pilot's own screen, with their own buttons.
+      if (ready && !L.told) { L.told = true; L.show = 5; } if (!ready) L.told = false;
+      L.show = Math.max(0, (L.show || 0) - dt); if (ready && L.show <= 0 && (L.again = (L.again || 0) + dt) > 7) { L.again = 0; L.show = 3; }
+      const mine = GAME.Net.isGuest() ? f.pilot.id === GAME.Net.myShipId() : !GAME.isBot(f.pilot.source) && !GAME.Input.isRemote(f.pilot.source), src = GAME.Net.isGuest() ? GAME.Input.deviceInHand() : f.pilot.source;
+      const up = ready && L.show > 0 && document.body.dataset.state === "PLAYING"; L.el.style.display = up ? "block" : "none";
+      if (up) {
+        const text = "MAIN GUN READY" + (mine ? " · " + (LABEL[src] || "LT + RT") : ""); if (L.el.textContent !== text) L.el.textContent = text;
+        const s = GAME.worldToScreen(new THREE.Vector3(c.x, c.y - GAME.Formations.heightOf(n) / 2 - 0.75, 0)); L.el.style.left = s.x + "px"; L.el.style.top = s.y + "px";
+      }
+    }
+    for (const [k, L] of looks) if (!used.has(k)) { dropLook(L); looks.delete(k); }
+    if (quake > 0 || shaking) {
+      shaking = quake > 0; const q = () => ((Math.random() - 0.5) * quake * 2.2).toFixed(1);
+      GAME.renderer.domElement.style.transform = shaking ? "translate(" + q() + "px," + q() + "px)" : "";
+    }
+  }
+
+  // --- Over the wire: [pilot, charge, gun, seconds, then x y angle for each fighter]
+  const r2 = (v) => Math.round(v * 100) / 100;
+  function net() {
+    const out = [];
+    for (const f of teams()) if (size(f) >= 6 && f.bn) out.push([f.pilot.id, r2(f.bn.charge), f.bn.gun, r2(f.bn.gunT), ...(f.bn.drones || []).flatMap((d) => [r2(d.x), r2(d.y), r2(d.a)])]);
+    return out;
+  }
+  let rows = new Map();
+  function receive(list) {
+    const now = new Map();
+    for (const q of list || []) {
+      const b = rows.get(q[0]) || {}, word = q.join(); 
+      if (b.word !== word) {                               // the beam runs on our own clock between words
+        b.word = word; b.charge = q[1]; b.gun = q[2]; b.gunT = q[3]; b.drones = [];
+        for (let i = 4; i + 2 < q.length; i += 3) b.drones.push({ x: q[i], y: q[i + 1], a: q[i + 2] });
+      }
+      now.set(q[0], b);
+    }
+    rows = now;
+  }
+  function mirror() { const dt = GAME.frameDt(); draw(GAME.Formations.shown(), dt); runZaps(dt); }
+  function resetAll() {
+    for (const L of looks.values()) dropLook(L); looks.clear(); rows.clear();
+    for (const z of zaps) { scene.remove(z.m); z.m.material.dispose(); } zaps = [];
+    shaking = false; GAME.renderer.domElement.style.transform = "";
+    for (const p of GAME.Players.list()) { p.launch = p.redock = null; p.gunLatch = false; if (p.formation) p.formation.bn = null; }
+  }
+  // Compile the beam while loading, not in the middle of the big moment.
+  function prewarm() { const L = makeLook(); L.beam.visible = true; return () => dropLook(L); }
+  GAME.Bonus = { share, ramming, landed, trigger, lost, relaunch, update, net, receive, mirror, rowFor: (id) => rows.get(id) || null, resetAll, zap, prewarm,
+    firing: (f) => !!(f.bn && f.bn.gun), fill() { for (const f of teams()) if (size(f) >= 6 && !st(f).gun) { st(f).charge = 0.97; st(f).inflow = 24; } } };
 })();
 
 
@@ -18179,7 +18812,7 @@ GAME.CONFIG = {
 // that will make a long-distance game feel good rather than merely work.
 // ===========================================================================
 (function () {
-  const PROTOCOL = 6;                       // bump on any change to the messages
+  const PROTOCOL = 7;                       // bump on any change to the messages
   const PREFIX = "superships-v1-";
   const CODE_CHARS = "ACDEFGHJKMNPQRTUVWXY349";   // no look-alikes
   const SNAPSHOT_HZ = 30;
@@ -18467,7 +19100,7 @@ GAME.CONFIG = {
       })),
       orbs: GAME.Shop.orbList().map((o) => ({ x: r2(o.mesh.position.x), y: r2(o.mesh.position.y) })),
       lines: GAME.Grapple.lineList(),
-      hd: GAME.Director.netHud(), up1: GAME.Lives.net(), cn: GAME.Formations.net(),
+      hd: GAME.Director.netHud(), up1: GAME.Lives.net(), cn: GAME.Formations.net(), bn: GAME.Bonus.net(),
       stage: GAME.Director.info().stage,
       shop: GAME.Shop.isForgeUp() ? 1 : 0, ask: GAME.Shop.isOffer() ? 1 : 0, fg: GAME.Shop.panels(),
       over: GAME.isGameOver && GAME.isGameOver() ? 1 : 0,
@@ -19166,7 +19799,7 @@ GAME.CONFIG = {
     safe(() => E.fireEnemyBullet(0, 0, -1, 0, 1));
     safe(() => GAME.Hazards.spawnRock(0, 0, { carry: true }));
     safe(() => GAME.Hazards.spawnField(1));
-    safe(() => GAME.Weapons.prewarm());
+    safe(() => GAME.Weapons.prewarm()); safe(() => GAME.Bonus.prewarm());
     safe(() => { GAME.Effects.explode(new THREE.Vector3(0, 0, 0), 0xffffff, 1); GAME.Effects.spark(new THREE.Vector3(0, 0, 0), 0xffffff); });
     const ships = [];
     safe(() => {
@@ -19428,7 +20061,7 @@ GAME.CONFIG = {
     GAME.Tally.reset();
     GAME.Stats.reset();
     GAME.Grapple.resetAll();
-    GAME.Formations.resetAll();
+    GAME.Bonus.resetAll(); GAME.Formations.resetAll();
     GAME.Players.resetAll();
     GAME.Enemies.resetAll();
     GAME.Hazards.resetAll();
@@ -19769,8 +20402,10 @@ GAME.CONFIG = {
       safe("net-enemies", () => GAME.Enemies.puppetEnemies(a.enemies, b.enemies, k));
       safe("net-bolas", () => GAME.Enemies.puppetBolas(a.bo || [], b.bo, k));
       safe("net-1up", () => GAME.Lives.mirror(b.up1));
+      safe("net-bonus", () => GAME.Bonus.receive(b.bn));
       safe("net-links", () => GAME.Formations.mirror(b.cn || []));
       safe("net-ships", () => GAME.Players.puppetShips(a.ships, b.ships, k));
+      safe("net-gun", () => GAME.Bonus.mirror());
       safe("net-eb", () => GAME.Enemies.puppetBullets(a.eb || [], b.eb, k));
       safe("net-pb", () => GAME.Net.puppetShots(a.pb || [], b.pb, k));
       safe("net-rocks", () => GAME.Hazards.puppetRocks(a.rocks || [], b.rocks, k));
@@ -19930,7 +20565,9 @@ GAME.CONFIG = {
         else if (a === "clear") {
           for (const en of GAME.Enemies.list()) if (en.sizeCategory !== "boss") { en.health = 0; en.noScore = true; }
           GAME.Enemies.removeBulletsWhere(() => true);
-        } else if (a === "fill") for (const p of humans()) GAME.Weapons.fill(p);
+        } else if (a === "link") { GAME.Formations.linkAll(); paused = false; }
+        else if (a === "gun") { GAME.Bonus.fill(); paused = false; }
+        else if (a === "fill") for (const p of humans()) GAME.Weapons.fill(p);
       }
     } else if (give) {
       markTest();
@@ -20086,6 +20723,7 @@ GAME.CONFIG = {
     safe("formations", () => GAME.Formations.update(dt));
     safe("bullets", () => GAME.updateBullets(dt));
     safe("weapons", () => GAME.Weapons.update(dt));
+    safe("bonuses", () => GAME.Bonus.update(dt));
     safe("lives", () => GAME.Lives.update(dt));
     safe("director", () => GAME.Director.update(dt));
     safe("enemies", () => GAME.Enemies.updateAll(dt));
