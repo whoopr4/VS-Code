@@ -619,6 +619,68 @@
   @media (max-width: 820px) { .ctl-cols { grid-template-columns: 1fr; } }
   .save-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #c9ffe9; }
   .save-row[hidden] { display: none; }
+  /* Flight School */
+  body.school #net-panel, body.school #test-panel, body.school #boss-bar { display: none !important; }
+  #btn-tutorial.on { color: #06131a; background: #ffd257; border-color: #ffd257; }
+  body.school #pause-overlay { z-index: 44; }
+  body.touch #tut { z-index: 32; }
+  body.school #wave-banner { top: 50%; }
+  @media (orientation: portrait) { body.touch #menu-bots { left: 8px !important; transform: none !important; } body.touch #btn-intro { display: none; } }
+  @media (orientation: landscape) { body.touch #menu-bots { left: calc(14px + env(safe-area-inset-left, 0px)) !important; transform: none !important; max-width: 30vw; flex-wrap: wrap; justify-content: flex-start !important; } }
+  #tut { position: fixed; z-index: 19; left: 50%; top: calc(62px + env(safe-area-inset-top, 0px)); transform: translateX(-50%); width: min(820px, 96vw); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
+  #tut[hidden] { display: none; }
+  .tt-talk { --who: #7fc4ff; width: min(640px, 100%); display: flex; gap: 12px; align-items: center; padding: 8px 12px 8px 8px; box-sizing: border-box; min-height: 74px; position: relative;
+    background: rgba(6,12,26,0.88); border: 1px solid var(--who); border-radius: 10px; opacity: 0; transform: translateY(-8px); transition: opacity 0.18s ease, transform 0.18s ease; }
+  .tt-talk.up { opacity: 1; transform: none; pointer-events: auto; cursor: pointer; }
+  .tt-talk.right { flex-direction: row-reverse; padding: 8px 8px 8px 14px; }
+  .tt-face { flex: none; width: 60px; height: 60px; border-radius: 8px; overflow: hidden; border: 2px solid var(--who); }
+  .tt-face svg, .tl-face svg { display: block; width: 100%; height: 100%; }
+  .tt-face .mouth { transform-box: fill-box; transform-origin: center; transform: scaleY(0.25); }
+  .talking .tt-face .mouth { animation: tt-mouth 0.19s steps(2, jump-none) infinite alternate; }
+  .talking .tt-face svg { animation: tt-bob 0.38s ease-in-out infinite alternate; }
+  .tt-face .eyes { transform-box: fill-box; transform-origin: center; animation: tt-blink 3.4s infinite; }
+  @keyframes tt-mouth { from { transform: scaleY(0.2); } to { transform: scaleY(1.15); } }
+  @keyframes tt-bob { to { transform: translateY(-2.5px); } }
+  @keyframes tt-blink { 0%, 94%, 100% { transform: none; } 97% { transform: scaleY(0.08); } }
+  .tt-body { flex: 1; min-width: 0; text-align: left; }
+  .tt-name { font-size: 12px; font-weight: 800; letter-spacing: 0.06em; color: var(--who); }
+  .tt-name i { font-weight: 600; opacity: 0.75; letter-spacing: 0; }
+  .tt-text { margin: 2px 0 0; min-height: 2.6em; font-size: 16px; line-height: 1.3; color: #f2f7ff; }
+  .tt-next { position: absolute; right: 12px; bottom: 5px; font-size: 11px; color: var(--text-dim); }
+  .tt-goal { display: flex; align-items: center; gap: 12px; padding: 7px 14px; border-radius: 8px; background: #ffd257; color: #1b1503; font-size: 15px; font-weight: 600; }
+  .tt-goal[hidden] { display: none; }
+  .tt-goal em { font-style: normal; font-weight: 900; }
+  .tt-goal kbd { font: inherit; font-weight: 800; padding: 1px 7px; border-radius: 5px; background: #1b1503; color: #ffe9a8; white-space: nowrap; }
+  .tt-count { font-weight: 900; white-space: nowrap; }
+  .tt-count:empty { display: none; }
+  .tt-row { display: flex; align-items: center; justify-content: center; gap: 8px; max-width: 100%; }
+  .tt-btns { display: flex; flex: none; gap: 6px; pointer-events: auto; }
+  .tt-btns button { font: inherit; font-size: 12px; font-weight: 700; padding: 5px 11px; color: #cfdcf5; background: rgba(6,12,26,0.7); border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; cursor: pointer; }
+  /* Above the touch sticks (z 30) but the pause screen still covers it. */
+  #tut-list { z-index: 42; padding: 14px; overflow-y: auto; justify-content: safe center; background: rgba(3,5,12,0.82); }
+  .tl-card { width: min(760px, 96vw); display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  .tl-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; text-align: center; }
+  .tl-head h2 { margin: 0; font-size: 26px; letter-spacing: 0.04em; color: #ffd257; }
+  .tl-head p { margin: 4px 0 0; font-size: 14px; color: #c9d6ee; }
+  .tl-face { flex: none; width: 74px; height: 74px; border-radius: 10px; overflow: hidden; border: 2px solid rgba(255,255,255,0.3); }
+  .tl-go.menu-btn { background: #ffd257; color: #1b1503; border-color: #ffd257; text-shadow: none; font-size: 17px; }
+  .tl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 8px; width: 100%; }
+  .tl-grid button { font: inherit; text-align: left; padding: 9px 12px; border-radius: 8px; color: #eaf2ff; background: rgba(20,34,66,0.8); border: 1px solid rgba(127,196,255,0.35); cursor: pointer; }
+  .tl-grid button.ok { border-color: rgba(125,255,198,0.55); }
+  .tl-grid b { font-size: 15px; } .tl-grid i { color: #7dffc6; font-style: normal; }
+  .tl-grid small { display: block; margin-top: 2px; font-size: 12px; color: #a9b9d6; }
+  .tl-grid button:hover, #tut-list button.cursor { outline: 2px solid #fff; outline-offset: 1px; }
+  @media (max-height: 480px) {
+    body.school #score-panel { visibility: hidden; }
+    #tut { top: calc(6px + env(safe-area-inset-top, 0px)); width: min(500px, 56vw); gap: 4px; }
+    .tt-talk { min-height: 52px; padding: 5px 8px 5px 5px; gap: 8px; } .tt-face { width: 42px; height: 42px; }
+    .tt-text { font-size: 13px; line-height: 1.25; } .tt-name { font-size: 10px; } .tt-goal { font-size: 12.5px; padding: 4px 10px; } .tt-btns button { font-size: 11px; padding: 4px 9px; }
+    .tl-card { gap: 8px; } .tl-face { width: 48px; height: 48px; } .tl-head h2 { font-size: 19px; } .tl-head p { font-size: 12px; }
+    .tl-grid { grid-template-columns: repeat(4, 1fr); gap: 5px; } .tl-grid button { padding: 5px 8px; } .tl-grid b { font-size: 12.5px; } .tl-grid small { font-size: 10.5px; }
+    .tl-go.menu-btn, #tut-list .menu-btn { padding: 6px 18px; font-size: 14px; }
+  }
+  @media (max-height: 480px) { body.touch #tut { top: calc(48px + env(safe-area-inset-top, 0px)); } }
+  @media (prefers-reduced-motion: reduce) { .talking .tt-face svg, .tt-face .eyes { animation: none; } }
   /* The opening film: black bars, and everything else out of the way. */
   body.intro #menu-overlay, body.intro #fs-corner, body.intro #mobile-controls, body.intro #gamepad-status, body.intro .screen-hint { visibility: hidden !important; }
   #intro { position: fixed; inset: 0; z-index: 500; pointer-events: none; }
@@ -859,6 +921,7 @@
     <button type="button" class="bp-btn" data-bots="1" aria-label="More bots">+</button>
     <span class="bp-hint">− / + keys · X / Y on a gamepad</span>
     <button type="button" class="save-btn ctl-open" data-controls>Controls <span class="bp-hint">(C)</span></button>
+    <button type="button" class="save-btn" id="btn-tutorial">Tutorial</button>
     <button type="button" class="save-btn" id="btn-intro">Watch intro</button>
   </div>
   <div class="save-row" id="menu-rejoin" hidden>
@@ -918,7 +981,7 @@
           <dt><kbd>F</kbd> <kbd>Alt</kbd> <i>right-click</i></dt><dd>Special weapon</dd>
           <dt><kbd>Q</kbd></dt><dd>Swap special</dd>
           <dt><kbd>E</kbd></dt><dd>Link / unlink ships</dd>
-          <dt><kbd>Ctrl</kbd></dt><dd>Grapple (hold) — release to throw</dd>
+          <dt><kbd>Ctrl</kbd> <kbd>G</kbd></dt><dd>Grapple (hold) — release to throw</dd>
           <dt><kbd>R</kbd></dt><dd>Heal teammate — tap once, keeps healing while linked</dd>
           <dt><kbd>&uarr;</kbd><kbd>&larr;</kbd><kbd>&darr;</kbd><kbd>&rarr;</kbd></dt><dd>Aim — moves the hook, linked gunner, nuke</dd>
           <dt><kbd>Y</kbd></dt><dd>Find my ship</dd>
@@ -1019,7 +1082,7 @@
     <div id="aim-zone"><div id="aim-stick" class="stick"><div class="stick-nub"></div><div class="stick-label">GRAPPLE</div></div></div>
     <button id="touch-btn-fire" class="touch-btn">FIRE</button>
     <button id="touch-btn-special" class="touch-btn">SPECIAL</button>
-    <button id="touch-btn-grab" class="touch-btn">GRAB</button>
+    <button id="touch-btn-grab" class="touch-btn">HEAL</button>
     <button id="touch-btn-connect" class="touch-btn">LINK</button>
     <button id="touch-btn-swap" class="touch-btn">SWAP</button>
     <button id="touch-btn-auto" class="touch-btn on">AUTO<br>FIRE</button>
@@ -4730,6 +4793,19 @@ GAME.CONFIG = {
   GAME.TouchState = { x: 0, y: 0, aimX: 0, aimY: 0, fire: false, autoFire: true, special: false, join: false, swap: false, connect: false, grapple: false, reel: false, dodge: false };
 
   const keys = Object.create(null);
+  // Ctrl is the grapple, so in a fight the browser's own Ctrl shortcuts are
+  // accidents: Ctrl+A selected the whole page, Ctrl+S asked to save it. Those
+  // can be stopped. Ctrl+W (hook out, flying up) can't, except in fullscreen,
+  // so the browser is made to ask before it closes the game.
+  const inFight = () => document.body.dataset.state === "PLAYING" && !document.body.classList.contains("paused");
+  window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && inFight() && /^(Key[ASDFEQRYGHUOP]|Arrow\w+|Space|Enter)$/.test(e.code) && !(e.target && e.target.tagName === "INPUT")) e.preventDefault();
+  });
+  window.addEventListener("beforeunload", (e) => { if (inFight() && keys["KeyW"] && (keys["ControlLeft"] || keys["ControlRight"])) { e.preventDefault(); e.returnValue = ""; keys["KeyW"] = keys["ControlLeft"] = keys["ControlRight"] = false; } });
+  document.addEventListener("fullscreenchange", () => {
+    const kb = navigator.keyboard; if (!kb || !kb.lock) return;
+    if (document.fullscreenElement) kb.lock(["KeyW", "KeyT", "KeyN"]).catch(() => {}); else kb.unlock();
+  });
   window.addEventListener("keydown", (e) => {
     if (e.code === "AltLeft" || e.code === "AltRight") e.preventDefault(); // stop browser menu-focus
     // Letters typed into a box are for the box: an R in a room code is not "rejoin".
@@ -5011,7 +5087,7 @@ GAME.CONFIG = {
   // starts it, and it runs until the link breaks or the juice runs out.
   function isGrappleHeld(source) {
     const r = R(source); if (r) return !!r.g;
-    if (source === "keyboard") return !!keys["ControlLeft"] || !!keys["ControlRight"];
+    if (source === "keyboard") return !!keys["ControlLeft"] || !!keys["ControlRight"] || !!keys["KeyG"];
     if (GAME.isBot(source)) return !!BS(source).grapple;
     if (source === "touch") return !!GAME.TouchState.grapple;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -5869,7 +5945,11 @@ GAME.CONFIG = {
     if (!joinedSources.has(source)) createPlayer(source);
   }
 
+  // The same pilot, on a different set of controls.
+  function rebind(player, source) { joinedSources.delete(player.source); player.source = source; joinedSources.add(source); }
+
   function scanForJoins() {
+    if (GAME.Tutorial.on() && !GAME.isTouch) return;   // a one-ship lesson: other controls hand over instead
     const live = Array.from(joinedSources);
     // On a phone, the other control scheme pairs with the player already in
     // the game instead of bringing up a second ship.
@@ -6023,7 +6103,7 @@ GAME.CONFIG = {
   function takeDamage(player, amount) {
     if (player.state !== "ALIVE") return; // respawning/out players are invulnerable
     if (player.shieldTimer > 0) return;   // nothing gets through the bubble
-    if (cheatProtected(player)) return;
+    if (cheatProtected(player)) { if (!isInvulnerable(player)) player.wouldHit = (player.wouldHit || 0) + 1; return; }
     if (isInvulnerable(player)) return;
     if (player.hp <= 0) {
       destroyShip(player);
@@ -6434,7 +6514,7 @@ GAME.CONFIG = {
     drawPuppet,
     puppetShips,
     requestLife, canGiveLife, giveLife,
-    updateAll, allOut, resetAll, takeDamage, crash, kill, join, refreshChip, healTick, isInvulnerable, isArmed, tryFrontShield, removePlayer,
+    rebind, updateAll, allOut, resetAll, takeDamage, crash, kill, join, refreshChip, healTick, isInvulnerable, isArmed, tryFrontShield, removePlayer,
     list: () => players,
   };
 })();
@@ -10892,7 +10972,7 @@ GAME.CONFIG = {
     spawnSmall, spawnMedium, spawnBoss, getBoss, countNonBoss, bulletCount: () => enemyBullets.length,
     // The plain model of anything in the fleet, for the opening film.
     buildModel: (k) => (BOSS_TYPES[k] ? BOSS_TYPES[k].build() : FLEET[k] ? FLEET[k].build() : makeEnemyMesh(k)),
-    spawnTurret, spawnMine, bossTypeInfo, spawnFleet, fleetInfo: (k) => FLEET[k], fleetKinds: () => Object.keys(FLEET), removeBulletsWhere, fireEnemyBullet, circlesOf, shakeBees, spawnBee,
+    spawnCustom, spawnTurret, spawnMine, bossTypeInfo, spawnFleet, fleetInfo: (k) => FLEET[k], fleetKinds: () => Object.keys(FLEET), removeBulletsWhere, fireEnemyBullet, circlesOf, shakeBees, spawnBee,
     bossTypes: () => Object.keys(BOSS_TYPES), bolaCount: () => bolas.length,
   };
 })();
@@ -15327,6 +15407,7 @@ GAME.CONFIG = {
       const b = brainFor(p);
       const st = GAME.BotState[p.source] || (GAME.BotState[p.source] = {});
       st.special = false; st.swap = false; st.dodge = false; st.reel = false;
+      if (GAME.Tutorial.fly(p, st)) continue;
       if (p.state === "WAITING_RESPAWN") {
         b.waitT += dt;
         st.fire = b.waitT > 1.2; st.x = st.y = 0; st.grapple = false;
@@ -15631,6 +15712,7 @@ GAME.CONFIG = {
   }
 
   function update(dt) {
+    if (GAME.Tutorial.on()) { GAME.Tutorial.update(dt); return; }   // Flight School runs its own show
     if (phase === "IDLE") { timer = 1.2; phase = "INTRO"; }
     if (phase === "INTRO") {
       timer -= dt;
@@ -15794,6 +15876,7 @@ GAME.CONFIG = {
     else if (open("save-offer")) root = document.getElementById("save-offer");
     else if (open("forge-offer")) root = document.getElementById("forge-offer");
     else if (open("pause-overlay")) root = document.getElementById("pause-overlay");
+    else if (open("tut-list")) root = document.getElementById("tut-list");
     else if (document.body.dataset.state === "MENU") root = document.body;   // title bits live in a few places
     if (!root) return [];
     const sel = root === document.body
@@ -16373,6 +16456,615 @@ GAME.CONFIG = {
   // Automated checks drive the menu directly, so the film stays out of their way.
   const want = params.get("intro") === "1" || (params.get("intro") !== "0" && !navigator.webdriver && params.get("net") !== "local");
   GAME.Intro = { play, stop, update, running: () => on, wanted: () => want, view: () => [S.scene, S.camera], at: (v) => { if (v !== undefined) t = v; return t; }, cast: () => S };
+})();
+
+
+// ===========================================================================
+// TUTORIAL — Flight School.
+//
+// Officer Bixby needed something for new pilots to shoot at, so he promised a
+// passing raider your ship if he could beat you to it — and then switched the
+// raider's guns off. The raider's name is Grizzok. Bixby calls him Gary.
+//
+// Each lesson is a generator: it says its lines, sets a goal, and waits for
+// the player to do the thing. One step of the world is one step of the lesson,
+// so pausing the game pauses the talking too. Lessons can be taken in order or
+// picked from the list, and any of them can be skipped.
+// ===========================================================================
+(function () {
+  const CONFIG = GAME.CONFIG, V = (x, y) => new THREE.Vector3(x, y, 0);
+  const KEY = "superShipShooters.school";
+  let done = {}; try { done = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch (e) { done = {}; }
+  const esc = (s) => String(s).replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+
+  // --- faces ----------------------------------------------------------------
+  const FACES = {
+    bixby: '<svg viewBox="0 0 100 100"><rect width="100" height="100" fill="#16305c"/><path d="M10 100q4-22 28-25h24q24 3 28 25z" fill="#27488a"/><path d="M40 76l10 12 10-12v-8H40z" fill="#e7b48e"/><path d="M46 84h8l3 16H43z" fill="#c8323c"/>' +
+      '<path d="M26 44q0 32 24 34 24-2 24-34z" fill="#f2c39c"/><circle cx="25" cy="52" r="6" fill="#e7b48e"/><circle cx="75" cy="52" r="6" fill="#e7b48e"/>' +
+      '<g class="eyes"><ellipse cx="40" cy="50" rx="5" ry="5.5" fill="#fff"/><ellipse cx="60" cy="50" rx="5" ry="5.5" fill="#fff"/><circle cx="41" cy="51" r="2.6" fill="#24324a"/><circle cx="61" cy="51" r="2.6" fill="#24324a"/></g>' +
+      '<g class="brow" fill="#7a4a24"><rect x="33" y="40" width="13" height="4" rx="2" transform="rotate(-6 40 42)"/><rect x="54" y="40" width="13" height="4" rx="2" transform="rotate(8 60 42)"/></g>' +
+      '<path d="M50 50q7 9 1 11-5 1-6-2" fill="#e0a27a"/><ellipse class="mouth" cx="50" cy="71" rx="7" ry="4" fill="#5a1a1c"/><path d="M28 66q10-9 22-3 12-6 22 3-9 5-22-1-13 6-22 1z" fill="#8a5428"/>' +
+      '<path d="M20 38q30-12 60 0l-3-14Q50 6 23 24z" fill="#1d3a72"/><path d="M18 41q32-13 64 0-32-4-64 0z" fill="#0c1830"/><path d="M50 15l3 6 7 1-5 4 1 7-6-3-6 3 1-7-5-4 7-1z" fill="#ffd257"/></svg>',
+    gary: '<svg viewBox="0 0 100 100"><rect width="100" height="100" fill="#3a1430"/><path d="M8 100q6-24 30-25h24q24 1 30 25z" fill="#4a4a58"/><path d="M14 92l14-9 4 10zM86 92l-14-9-4 10z" fill="#8a8a9c"/>' +
+      '<path d="M24 32Q8 26 8 8q10 12 24 14zM74 30l12-6-7-3 3-6-12 6z" fill="#e8dcc0"/><path d="M20 50q0-30 30-30t30 30q0 32-30 32T20 50z" fill="#8fbf3a"/><path d="M20 50q0-30 30-30 8 0 13 2-26 2-26 30 0 20 10 30-27-2-27-32z" fill="#7aa82e"/>' +
+      '<g class="eyes"><circle cx="38" cy="46" r="11" fill="#fff6b0"/><circle cx="65" cy="47" r="7.5" fill="#fff6b0"/><circle cx="40" cy="47" r="4" fill="#b01030"/><circle cx="64" cy="48" r="3" fill="#b01030"/></g>' +
+      '<g class="brow" fill="#3d5a14"><path d="M24 34l24 6-1 5-24-7z"/><path d="M76 36l-20 6 1 5 20-6z"/></g><ellipse class="mouth" cx="50" cy="69" rx="14" ry="6" fill="#4a0f22"/><path d="M36 70l4-13 5 13zM57 70l4-11 5 11z" fill="#f5eeda"/><circle cx="29" cy="62" r="2" fill="#5f8a20"/><circle cx="72" cy="60" r="2.6" fill="#5f8a20"/></svg>',
+    pip: '<svg viewBox="0 0 100 100"><rect width="100" height="100" fill="#4a1a24"/><path d="M20 100q4-18 22-19h16q18 1 22 19z" fill="#e04a4a"/><circle cx="50" cy="48" r="34" fill="#f4f6fb"/><rect x="24" y="32" width="52" height="38" rx="17" fill="#26365a"/><path d="M32 52q0-13 18-13t18 13q0 15-18 15T32 52z" fill="#a8683e"/>' +
+      '<g class="eyes"><circle cx="42" cy="51" r="4.6" fill="#fff"/><circle cx="58" cy="51" r="4.6" fill="#fff"/><circle cx="42" cy="52" r="2.4" fill="#1c1c28"/><circle cx="58" cy="52" r="2.4" fill="#1c1c28"/></g><g class="brow"><rect x="38" y="43" width="8" height="2.4" rx="1" fill="#402010"/><rect x="54" y="43" width="8" height="2.4" rx="1" fill="#402010"/></g><ellipse class="mouth" cx="50" cy="61" rx="4.6" ry="3" fill="#5a1a1c"/><path d="M50 4v11" stroke="#f4f6fb" stroke-width="3"/><circle cx="50" cy="5" r="4" fill="#ffcf40"/></svg>',
+  };
+  const CAST = {
+    bixby: { name: "OFFICER BIXBY", color: "#7fc4ff", pitch: 170, wave: "triangle" },
+    gary: { name: "GRIZZOK THE DREADED", sub: "“Gary”", color: "#c6f04a", pitch: 92, wave: "sawtooth", right: true },
+    pip: { name: "CADET PIP", color: "#ff8f8f", pitch: 330, wave: "square" },
+  };
+
+  // --- what's on screen -------------------------------------------------------
+  const box = document.createElement("div");
+  box.id = "tut"; box.hidden = true;
+  box.innerHTML = '<div class="tt-row"><div class="tt-goal" hidden><span class="tt-task"></span><span class="tt-count"></span></div>' +
+    '<div class="tt-btns"><button type="button" data-tt="skip">Skip</button><button type="button" data-tt="list">Lessons</button></div></div><div class="tt-talk"><div class="tt-face"></div><div class="tt-body"><b class="tt-name"></b><p class="tt-text"></p></div><span class="tt-next"></span></div>';
+  document.body.appendChild(box);
+  const talkEl = box.querySelector(".tt-talk"), faceEl = box.querySelector(".tt-face"), nameEl = box.querySelector(".tt-name"), textEl = box.querySelector(".tt-text");
+  const nextEl = box.querySelector(".tt-next"), goalEl = box.querySelector(".tt-goal"), taskEl = box.querySelector(".tt-task"), countEl = box.querySelector(".tt-count");
+  const listEl = document.createElement("div");
+  listEl.id = "tut-list"; listEl.className = "overlay hidden";
+  document.body.insertBefore(listEl, document.getElementById("pause-overlay"));
+
+  // --- which buttons to name ----------------------------------------------------
+  const grabWord = () => (document.getElementById("touch-btn-grab").textContent || "GRAB").trim();
+  const BTN = {
+    keyboard: { move: "WASD", fire: "Space", dodge: "Shift", special: "F", swap: "Q", link: "E", grapple: "Ctrl or G", aim: "Arrow keys", heal: "R" },
+    pad: { move: "Left stick", fire: "RT", dodge: "LB", special: "LT", swap: "Y", link: "A", grapple: "RB", aim: "Right stick", heal: "Right stick click" },
+    touch: { move: "Left stick", fire: "FIRE", dodge: "DODGE", special: "SPECIAL", swap: "SWAP", link: "LINK", grapple: "Right stick", aim: "Right stick", heal: grabWord },
+  };
+  function device() {
+    const p = me(); if (!p) return "keyboard";
+    if (GAME.Input.pairedWith()) return GAME.Input.padPreferred() ? "pad" : "touch";
+    return typeof p.source === "number" ? "pad" : p.source === "touch" ? "touch" : "keyboard";
+  }
+  // "{fire}" in a line becomes that button's name; {a|b|c} picks by keyboard, pad, touch.
+  function fill(text, html) {
+    const d = device(), i = { keyboard: 0, pad: 1, touch: 2 }[d];
+    return (html ? esc(text) : text).replace(/\{([^}]+)\}/g, (m, k) => {
+      if (k.includes("|")) return k.split("|")[i];
+      let w = BTN[d][k]; if (typeof w === "function") w = w();
+      return html ? "<kbd>" + w + "</kbd>" : w;
+    });
+  }
+
+  // --- state ----------------------------------------------------------------------
+  let on = false, listUp = false, run = null, course = false, current = null, dt = 0, clock = 0;
+  let line = null, goalNow = null, gary = null, garyBack = 0, garyOff = true, pip = null, hoops = [], nextPress = false, padWas = false, onList = null;
+  const me = () => GAME.Players.list().find((p) => !GAME.isBot(p.source)) || null;
+  const pos = (p) => p.obj.mesh.position;
+  const at = (fx, fy) => { const b = GAME.getPlayBounds(); return { x: b.minX + (b.maxX - b.minX) * fx, y: b.minY + (b.maxY - b.minY) * fy }; };
+  const pick = (a) => a[Math.floor(Math.random() * a.length)];
+
+  // --- talking ----------------------------------------------------------------------
+  function blip(who) {
+    if (!GAME.Voice.isOn()) return;
+    const info = GAME.Audio.ctxInfo && GAME.Audio.ctxInfo(); if (!info || info.ctx.state !== "running") return;
+    const c = info.ctx, o = c.createOscillator(), g = c.createGain(), f = c.createBiquadFilter(), k = CAST[who], n = c.currentTime;
+    o.type = k.wave; o.frequency.setValueAtTime(k.pitch * (0.85 + Math.random() * 0.45), n); o.frequency.linearRampToValueAtTime(k.pitch * (0.8 + Math.random() * 0.4), n + 0.06);
+    f.type = "lowpass"; f.frequency.value = 1500; g.gain.setValueAtTime(0.0001, n); g.gain.linearRampToValueAtTime(0.05, n + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, n + 0.075);
+    o.connect(f); f.connect(g); g.connect(info.master); o.start(n); o.stop(n + 0.09);
+  }
+  function show(who, text, bark) {
+    line = { who, text: fill(text), n: 0, wait: 0.9 + text.length * 0.028, bark };
+    const c = CAST[who];
+    if (faceEl.dataset.who !== who) { faceEl.dataset.who = who; faceEl.innerHTML = FACES[who]; }
+    talkEl.classList.toggle("right", !!c.right); talkEl.style.setProperty("--who", c.color);
+    nameEl.innerHTML = c.name + (c.sub ? " <i>" + c.sub + "</i>" : "");
+    textEl.textContent = ""; talkEl.classList.add("up"); talkEl.classList.toggle("bark", !!bark);
+    nextEl.textContent = bark ? "" : { keyboard: "Enter ▸", pad: "B ▸", touch: "Tap ▸" }[device()];
+  }
+  function speak(step) {
+    if (!line) return;
+    const was = Math.floor(line.n);
+    if (was < line.text.length) {
+      line.n = Math.min(line.text.length, line.n + step * 46);
+      const now = Math.floor(line.n);
+      if (now !== was) { textEl.textContent = line.text.slice(0, now); if (now % 3 === 0 && /\w/.test(line.text[now - 1] || "")) blip(line.who); }
+      talkEl.classList.add("talking");
+    } else {
+      talkEl.classList.remove("talking");
+      line.wait -= step;
+      if (line.wait <= 0) { line = null; talkEl.classList.remove("up"); }
+    }
+  }
+  function* say(who, text) {
+    show(who, text); const mine = line; nextPress = false;
+    while (line === mine) {
+      if (nextPress) { nextPress = false; if (line.n < line.text.length) { line.n = line.text.length; textEl.textContent = line.text; } else line.wait = 0; }
+      yield;
+    }
+  }
+  function* scene(lines) { for (const [who, text] of lines) yield* say(who, text); }
+  // Something shouted while the player is busy. Never talks over a real line.
+  let barkCd = 0;
+  function bark(who, lines, gap) { if (line || barkCd > 0) return false; show(who, Array.isArray(lines) ? pick(lines) : lines, true); barkCd = gap === undefined ? 3.2 : gap; return true; }
+
+  function goal(text, have, need) { goalNow = text ? { text, have: have || 0, need: need || 0 } : null; paintGoal(); }
+  function tick(n) { if (!goalNow) return; goalNow.have = n; paintGoal(); GAME.Audio.pickup(); }
+  function paintGoal() {
+    goalEl.hidden = !goalNow; if (!goalNow) return;
+    const html = fill(goalNow.text, true).replace(/\*([^*]+)\*/g, "<em>$1</em>");
+    if (taskEl._h !== html) { taskEl._h = html; taskEl.innerHTML = html; }
+    countEl.textContent = goalNow.need ? goalNow.have + " / " + goalNow.need : "";
+  }
+  function* until(fn, max) { let t = 0; while (!fn() && !(max && t > max)) { t += dt; yield; } }
+  function* rest(s) { let t = 0; while (t < s) { t += dt; yield; } }
+
+  // --- Gary -------------------------------------------------------------------------
+  const isHooked = (e) => GAME.Players.list().some((p) => p.hook && p.hook.target && p.hook.target.ref === e);
+  function buildGary() {
+    const obj = GAME.Enemies.buildModel("medium"), m = obj.mesh, std = (c, r) => new THREE.MeshStandardMaterial({ color: new THREE.Color(c).convertSRGBToLinear(), roughness: r === undefined ? 0.6 : r, metalness: 0.1, envMapIntensity: 0.4 });
+    obj.bodyMat.color.setHex(0x8a3a18).convertSRGBToLinear(); obj.bodyMat.envMapIntensity = 0.5;
+    const add = (geo, mat, x, y, z) => { const q = new THREE.Mesh(geo, mat); q.position.set(x, y, z); m.add(q); return q; };
+    // The pilot, in full view under his bubble, face up at the camera. (The ship
+    // is turned to face left, so on screen "up" is -Y and "right" is -X.)
+    const head = add(new THREE.SphereGeometry(0.17, 24, 18), std(0x8fbf3a), 0.06, 0, 0.2); head.scale.z = 0.8;
+    for (const [x, r] of [[0.075, 0.066], [-0.075, 0.046]]) { add(new THREE.SphereGeometry(r, 14, 12), std(0xfff6b0, 0.3), 0.06 + x, -0.035, 0.31); add(new THREE.SphereGeometry(r * 0.45, 10, 8), std(0xb01030), 0.06 + x, -0.03, 0.31 + r * 0.8); }
+    const maw = add(new THREE.SphereGeometry(0.06, 14, 10), std(0x4a0f22), 0.06, 0.085, 0.3); maw.scale.set(1.3, 0.45, 0.4);
+    for (const s of [1, -1]) { const h = add(new THREE.ConeGeometry(0.045, s > 0 ? 0.2 : 0.09, 10), std(0xe8dcc0), 0.06 + s * 0.13, s > 0 ? -0.2 : -0.165, 0.2); h.rotation.z = Math.PI + s * 0.5; }
+    add(new THREE.SphereGeometry(0.235, 28, 18), new THREE.MeshPhysicalMaterial({ color: 0xbfe8ff, transparent: true, opacity: 0.12, roughness: 0.05, metalness: 0, depthWrite: false }), 0.06, -0.02, 0.17);
+    // Repairs, of a sort.
+    const plate = add(new THREE.BoxGeometry(0.2, 0.15, 0.02), std(0x8a8a92, 0.4), -0.27, 0.1, 0.15); plate.rotation.z = 0.3;
+    for (const s of [1, -1]) { const tape = add(new THREE.BoxGeometry(0.2, 0.025, 0.012), std(0xffd257), -0.27, 0.1, 0.165); tape.rotation.z = 0.3 + s * 0.7; }
+    const pole = add(new THREE.CylinderGeometry(0.008, 0.008, 0.34, 6), std(0xcccccc, 0.3), -0.42, -0.24, 0.1); pole.rotation.z = 0.5;
+    const flag = add(new THREE.PlaneGeometry(0.2, 0.13), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xd02034).convertSRGBToLinear(), side: THREE.DoubleSide }), -0.42, -0.42, 0.11); flag.rotation.z = 0.2;
+    m.scale.setScalar(1.45); m.rotation.z = Math.PI;
+    return obj;
+  }
+  function callGary(x, y, from) {
+    const obj = buildGary(), a = at(x, y), b = GAME.getPlayBounds();
+    obj.mesh.position.set(from === "here" ? a.x : b.maxX + 2.5, a.y, 0);
+    gary = GAME.Enemies.spawnCustom({
+      obj, kind: "gary", sizeCategory: "medium", health: 999, radius: 0.5, noRam: true, noScore: true, noTally: true, speed: 0, home: a, shots: 0, thrownHits: 0, hits: 0, zap: 1, hover: 0,
+      damageFilter(e, amount, tag) {
+        e.flash = 0.08; e.hits += 1;
+        if (tag === "thrown") e.thrownHits += 1;
+        if (e.fight) { e.hull = Math.max(0, e.hull - Math.min(amount, tag === "thrown" ? 5 : 3)); return 0.0001; }
+        return 0;
+      },
+      onHit(e) { e.shots += 1; },
+      customUpdate(e, step) {
+        if (isHooked(e)) return;
+        e.hover += step;
+        const m = e.obj.mesh, p = me();
+        if (e.follow && p) e.home.y += (pos(p).y - e.home.y) * Math.min(1, step * 1.2);
+        const k = 1 - Math.exp(-step * (e.quick || 2.2)), y0 = m.position.y;
+        m.position.x += (e.home.x + Math.sin(e.hover * 0.9) * 0.12 - m.position.x) * k;
+        m.position.y += (e.home.y + Math.sin(e.hover * 1.7) * 0.16 - m.position.y) * k;
+        m.rotation.z = Math.PI + (e.rage > 0 ? Math.sin(e.hover * 60) * 0.12 : 0); m.rotation.x = THREE.MathUtils.clamp((m.position.y - y0) / Math.max(step, 1e-3) * 0.18, -0.5, 0.5);
+        if (e.rage > 0) e.rage -= step;
+        // Guns that have been switched off do this.
+        if (garyOff && (e.zap -= step) <= 0) { e.zap = 1 + Math.random() * 1.6; GAME.Effects.spark(new THREE.Vector3(m.position.x - 0.85, m.position.y + (Math.random() < 0.5 ? 0.45 : -0.45), 0.2), 0x8fe6ff); }
+      },
+    });
+    return gary;
+  }
+  const garyIn = () => gary && GAME.Enemies.list().includes(gary) && gary.health > 0;
+  const RETURNS = ["I had a SPARE. I always have a spare.", "Do you have ANY idea what the deductible is on these?", "I got better. No thanks to YOU.", "That was my GOOD hull!", "Found another one. Don't ask where."];
+  function keepGary(step) {
+    if (!gary || !gary.wanted) return;
+    if (garyIn()) { garyBack = 0; return; }
+    if (!garyBack) garyBack = 1.4;
+    garyBack -= step;
+    if (garyBack <= 0) {
+      const old = gary; garyBack = 0; const b = GAME.getPlayBounds();
+      callGary(0.8, 0.5); Object.assign(gary, { home: old.home, follow: old.follow, shots: old.shots, thrownHits: old.thrownHits, wanted: true, lost: (old.lost || 0) + 1, fight: old.fight, hull: old.hull });
+      gary.obj.mesh.position.set(b.maxX + 2, old.home.y, 0); bark("gary", RETURNS, 1);
+    }
+  }
+  function moveGary(x, y) { if (!garyIn()) callGary(x, y); gary.home = at(x, y); gary.wanted = true; gary.follow = false; }
+
+  // --- things to practise on ------------------------------------------------------------
+  function drone(x, y, delay) {
+    const obj = GAME.Enemies.buildModel("small"), a = at(x, y), b = GAME.getPlayBounds();
+    obj.bodyMat.color.setHex(0xe0700f).convertSRGBToLinear(); obj.bodyMat.envMapIntensity = 0.5; obj.mesh.position.set(b.maxX + 1.5 + (delay || 0) * 5, a.y, 0); obj.mesh.rotation.z = Math.PI;
+    return GAME.Enemies.spawnCustom({ obj, kind: "drone", radius: 0.32, noScore: true, noTally: true, speed: 0, age: Math.random() * 5,
+      customUpdate(e, step) { if (isHooked(e)) return; const m = e.obj.mesh.position, k = 1 - Math.exp(-step * 3); m.x += (a.x - m.x) * k; m.y += (a.y + Math.sin(e.age * 2) * 0.12 - m.y) * k; } });
+  }
+  const drones = () => GAME.Enemies.list().filter((e) => e.kind === "drone" && e.health > 0);
+  function squad(n, x) { for (let i = 0; i < n; i++) drone((x || 0.66) + (i % 2) * 0.08, 0.2 + 0.6 * (i / Math.max(1, n - 1)), i * 0.1); }
+  function rock(x, y, carry, size) {
+    const a = at(x, y), h = GAME.Hazards.spawnRock(a.x, a.y, { carry: carry || null, scale: size || 0.8, always: true });
+    if (h) { h.velocity.set(0, 0); h.held = { x: a.x, y: a.y }; GAME.Effects.spark(V(a.x, a.y), 0xffffff); }
+    return h;
+  }
+  const rocks = () => GAME.Hazards.list().filter((h) => !h.dead);
+  function hoop(x, y) {
+    const a = at(x, y), g = new THREE.Group(), mk = (r, t, o) => new THREE.Mesh(new THREE.TorusGeometry(r, t, 10, 40), new THREE.MeshBasicMaterial({ color: 0x5fe0ff, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false }));
+    g.add(mk(0.55, 0.035, 1), mk(0.55, 0.11, 0.25)); g.position.set(a.x, a.y, 0); GAME.scene.add(g); hoops.push(g); return g;
+  }
+  function dropHoops() { for (const g of hoops) { GAME.scene.remove(g); for (const m of g.children) { m.geometry.dispose(); m.material.dispose(); } } hoops = []; }
+  function callPip(x, y) {
+    if (pip && GAME.Players.list().includes(pip)) { pip.home = at(x, y); return pip; }
+    GAME.BotState.bot1 = {}; GAME.Players.join("bot1");
+    pip = GAME.Players.list().find((p) => p.source === "bot1");
+    if (!pip) return null;
+    const b = GAME.getPlayBounds(); pip.home = at(x, y); pos(pip).set(b.minX + 0.3, pip.home.y, 0); pip.quiet = true;
+    GAME.Effects.beacon(() => pos(pip), pip.color, "PIP");
+    return pip;
+  }
+  function sendPipHome() { if (pip) { try { GAME.Players.removePlayer(pip); } catch (e) {} delete GAME.BotState.bot1; } pip = null; }
+  // Pip flies where the lesson wants instead of thinking for himself.
+  function fly(p, st) {
+    if (!on || p !== pip) return false;
+    const d = pos(p), dx = (p.home.x - d.x) * 1.6, dy = (p.home.y - d.y) * 1.6, l = Math.max(1, Math.hypot(dx, dy));
+    st.x = Math.abs(dx) < 0.08 ? 0 : dx / l; st.y = Math.abs(dy) < 0.08 ? 0 : dy / l; st.aimX = 1; st.aimY = 0;
+    st.fire = !p.quiet || p.state === "WAITING_RESPAWN"; st.grapple = st.special = st.swap = st.dodge = st.reel = false;
+    return true;
+  }
+  const ammo = (p) => p.weapons.reduce((n, w) => n + w.ammo, 0);
+  function clearRange() {
+    GAME.Enemies.removeBulletsWhere(() => true); GAME.clearBullets(); GAME.Hazards.resetAll(); GAME.Weapons.resetAll(); dropHoops();
+    for (const e of GAME.Enemies.list()) if (e !== gary) { e.health = 0; e.silent = true; e.noScore = true; }
+    const p = me(); if (p) { GAME.Grapple.cancelHookFor(p); if (p.formation.members.length > 1) GAME.Formations.disengage(p); p.weapons = []; p.hp = CONFIG.maxHealth; p.critical = false; GAME.Players.refreshChip(p); }
+    sendPipHome(); garyOff = true; GAME.Cheats.invincible = true;
+    if (gary) { gary.follow = false; gary.fight = false; }
+  }
+
+  // --- the lessons -------------------------------------------------------------------------
+  function* opening() {
+    goal(null);
+    yield* rest(0.8);
+    yield* scene([["bixby", "Welcome to Flight School, pilot! I'm Officer Bixby. Today we're doing LIVE target practice."],
+      ["bixby", "Couldn't get a target in the budget. So I found one drifting out in the wild."]]);
+    callGary(0.76, 0.5); gary.wanted = true; GAME.Audio.eliteWarning(); yield* rest(1.4);
+    yield* scene([["gary", "FOOLS! You face GRIZZOK THE DREADED! Scourge of nine systems! Devourer of—"],
+      ["bixby", "This is Gary."], ["gary", "GRIZZOK."],
+      ["bixby", "I told Gary that if he blows up your ship, he can keep whatever's left. Fair's fair!"],
+      ["gary", "Ha! Your engines. Your guns. Your little cup holder. ALL MINE. Prepare to be DESTROYED!"]]);
+    gary.rage = 1.6;
+    for (let i = 0; i < 4; i++) { GAME.Audio.mineArm && GAME.Audio.mineArm(); GAME.Effects.floatText(pos({ obj: gary.obj }).clone().add(V(-0.9, 0.5)), "click", "#ffd257"); yield* rest(0.38); }
+    yield* scene([["gary", "...My guns. Why are my guns clicking?"], ["bixby", "Oh, I switched those off this morning. While you were signing the waiver."],
+      ["gary", "WHAT waiver?! You said that was for PARKING!"], ["bixby", "Okay pilot! He's all yours."]]);
+  }
+
+  function* flying() {
+    moveGary(0.88, 0.5);
+    yield* say("bixby", "First things first: flying. Use {move} and go through the rings.");
+    const spots = [[0.45, 0.68], [0.6, 0.25], [0.25, 0.3], [0.4, 0.58]];
+    goal("*Fly* through the rings: {move}", 0, spots.length);
+    for (let i = 0; i < spots.length; i++) {
+      const g = hoop(...spots[i]); let t = 0;
+      while (Math.hypot(pos(me()).x - g.position.x, pos(me()).y - g.position.y) > 0.6) { t += dt; g.rotation.y = Math.sin(t * 2) * 0.5; g.scale.setScalar(Math.min(1, t * 4) * (1 + Math.sin(t * 5) * 0.05)); yield; }
+      GAME.Effects.spark(g.position.clone(), 0x5fe0ff); GAME.scene.remove(g); tick(i + 1);
+      if (i === 1) bark("gary", "Oh, WOW. It can go through a CIRCLE. I'm shaking.");
+    }
+    dropHoops(); goal(null);
+    yield* scene([["bixby", "Beautiful. If you ever lose track of your ship in a big fight, {press Y|press X|look for your color}."], ["gary", "I also lost track of my ship. It used to be a WEAPON."]]);
+  }
+
+  const OW = ["OW!", "Ow! HEY!", "I just had that PAINTED!", "Quit it!", "That's my FACE! You're shooting my FACE!", "This is NOT what I was promised!", "I'm telling my mother about this!", "Bixby! BIXBY! Make it stop!"];
+  function* shooting() {
+    moveGary(0.76, 0.5);
+    yield* scene([["bixby", "Now, shooting. Line up with Gary and let him have it."], ["gary", "Let him have WHAT? Let who have—"]]);
+    const start = gary.shots; let seen = 0, base = 0;
+    goal(device() === "touch" ? "Line up and *shoot* Gary. Auto-fire is on, or hold {fire}" : "Line up and hold {fire} to *shoot* Gary", 0, 12);
+    let hits = 0, last = gary, lastShots = start;
+    while (hits < 12) {
+      if (gary !== last) { last = gary; lastShots = gary.shots; }
+      if (gary.shots > lastShots) { hits = Math.min(12, hits + gary.shots - lastShots); lastShots = gary.shots; goalNow.have = hits; paintGoal(); bark("gary", OW, 1.6); }
+      gary.home.y = at(0, 0.5 + Math.sin(clock * 0.8) * 0.22).y; yield;
+    }
+    goal(null); gary.rage = 0.8;
+    yield* scene([["bixby", "Excellent grouping. Mostly on the face."], ["bixby", "There's a shotgun and a minigun too. You unlock those later, at the Forge."], ["gary", "There's MORE of them?!"]]);
+  }
+
+  function* dodging() {
+    moveGary(0.78, 0.5);
+    yield* scene([["bixby", "Time to dodge. Gary, good news! I'm turning ONE of your guns back on."], ["gary", "Finally! FINALLY! Oh, you will RUE this day!"],
+      ["bixby", "It's on the training setting. It just stings. Pilot, a roll makes you untouchable, so roll right THROUGH the shots."]]);
+    garyOff = false; gary.follow = true; const p = me(); let n = 0, wait = 1, wasRolling = p.dodgeTimer > 0, hit = p.wouldHit || 0, told = 0;
+    goal("Press {dodge} to *dodge* as a shot reaches you", 0, 3);
+    while (n < 3) {
+      const q = me(); wait -= dt; if (q.dodgeCooldown > 0.9) q.dodgeCooldown = 0.9;
+      if (wait <= 0 && garyIn() && !isHooked(gary)) {
+        const g = pos({ obj: gary.obj }).clone(); wait = 2.1; gary.rage = 0.25;
+        GAME.Enemies.fireEnemyBullet(g.x - 0.7, g.y, pos(q).x - g.x, pos(q).y - g.y, 4.6); GAME.Audio.enemyShot();
+      }
+      const rolling = q.dodgeTimer > 0;
+      if (rolling) for (const b of GAME.Enemies.bullets()) if (!b.schooled && Math.hypot(b.mesh.position.x - pos(q).x, b.mesh.position.y - pos(q).y) < 1.5) {
+        b.schooled = true; n++; tick(n); GAME.Effects.floatText(pos(q).clone().add(V(0, 0.6)), "DODGED!", "#7dffc6"); if (n < 3) bark("gary", ["Hold STILL!", "That's cheating! He's CHEATING!", "No fair, I had you!"], 1.5); break;
+      }
+      if (rolling && !wasRolling && ++told === 1 && n === 0) bark("bixby", "Good roll! Now time it for when the shot gets close.");
+      wasRolling = rolling;
+      if ((q.wouldHit || 0) > hit) { hit = q.wouldHit; bark("gary", ["HA! Direct hit! Give me the cup holder!", "YES! Did everybody see that?!", "Tremble before one-fifth of my power!"], 2); }
+      yield;
+    }
+    goal(null); garyOff = true; gary.follow = false; GAME.Enemies.removeBulletsWhere(() => true); GAME.Audio.shieldDown && GAME.Audio.shieldDown();
+    yield* scene([["bixby", "You roll the way you're steering, or on the spot if you let go. It needs about four seconds to recharge."], ["bixby", "And... gun's off again."], ["gary", "I was WARMING UP!"]]);
+  }
+
+  function* specials() {
+    moveGary(0.9, 0.82);
+    yield* say("bixby", "Special weapons! See that glowing asteroid? There's one inside. Crack it open and grab what falls out.");
+    const p = me(); p.weapons = []; GAME.Players.refreshChip(p);
+    goal("*Shoot* the glowing asteroid, then fly into the weapon");
+    let gap = 0;
+    while (!me().weapons.length) { if (!rocks().some((h) => h.carry) && !GAME.Weapons.list().length) { gap -= dt; if (gap <= 0) { rock(0.62, 0.45, "laser", 0.9); gap = 1.5; } } for (const k of GAME.Weapons.list()) hold(k, 0.42, 0.45); yield; }
+    GAME.Hazards.resetAll(); squad(5);
+    yield* say("bixby", "A laser! The dots on your ship's card are your shots. Line up on those practice drones and use it.");
+    let used = ammo(me());
+    goal("Press {special} to fire your *special weapon*");
+    while (ammo(me()) >= used) { used = Math.max(used, ammo(me())); if (!drones().length) squad(5); yield; }
+    goal(null); yield* rest(1.6); bark("gary", "Why does the CHILD get a laser?!"); yield* rest(1.8);
+    const q = me(); q.weapons = [{ type: "emp", ammo: 2 }, { type: "laser", ammo: 2 }]; GAME.Players.refreshChip(q); GAME.Audio.pickup();
+    yield* say("bixby", "You can carry two at once. The bright one on your card is the one you'll fire.");
+    const first = me().weapons[0].type;
+    goal("Press {swap} to *swap* between your two specials");
+    yield* until(() => me().weapons[0] && me().weapons[0].type !== first);
+    goal(null);
+    yield* scene([["bixby", "That's the lot. There are seven specials. Try every one in the Weapon Rack lesson, or just find out by surprise."], ["gary", "I vote AGAINST surprise."]]);
+  }
+
+  const RACK = [
+    ["laser", "*Laser*: line up and {special}. It burns through everything in the row", "The laser. Point it at things you've stopped liking."],
+    ["nuke", "*Guided nuke*: {special}, then steer it with {aim}", "The nuke. You steer it! Please steer it."],
+    ["emp", "*EMP*: {special} to launch it, {special} again to set it off", "The EMP. Launch it, then press again to set it off. It stuns whatever it catches."],
+    ["mine", "*Mines*: {special} to drop one, then lead ships into it", "Mines. Drop one and let the enemy find it."],
+    ["shield", "*Shield*: {special}, then *ram* the drones", "The shield. For six seconds you ARE the weapon. Go hit something."],
+    ["teleport", "*Teleport*: {special} to blink ahead. The shockwave wrecks ships", "Teleport. You go there, very suddenly, and anyone standing there regrets it."],
+    ["sword", "*Light sword*: aim, {special}, and cut straight through", "The light sword. No, I don't know how it works in space either."],
+  ];
+  function* rack() {
+    moveGary(0.92, 0.85);
+    yield* say("bixby", "The weapon rack! One of each. Fire it, see what it does, next. About a minute, start to finish.");
+    for (let i = 0; i < RACK.length; i++) {
+      const [type, how, quip] = RACK[i], p = me();
+      GAME.Hazards.resetAll(); while (drones().length < 5) { const n = drones().length; drone(0.5 + (n % 3) * 0.1, 0.18 + 0.16 * n, n * 0.1); }
+      p.weapons = [{ type, ammo: 1 }]; p.dodgeCooldown = 0; GAME.Players.refreshChip(p); GAME.Audio.pickup();
+      goal(how, i + 1, RACK.length); show("bixby", quip, true);
+      yield* until(() => !me().weapons.some((w) => w.type === type && w.ammo > 0));
+      yield* rest(type === "shield" ? 5.5 : type === "nuke" || type === "mine" || type === "emp" ? 4 : 2.4);
+      if (i === 2) bark("gary", "Can I have ONE? Just one! I'll be so good!"); if (i === 5) bark("gary", "Where did it GO?! ...Oh no.");
+    }
+    goal(null); for (const e of drones()) e.health = 0;
+    yield* say("bixby", "Each one gets stronger when you level it up at the Forge.");
+  }
+
+  function hold(pk, x, y) { if (pk.beingRetrieved) return; const a = at(x, y); pk.root.position.x += (a.x - pk.root.position.x) * Math.min(1, dt * 3); pk.baseY += (a.y - pk.baseY) * Math.min(1, dt * 3); }
+  function hookHow() { const d = device(); return d === "touch" ? "Push the {grapple} to send out your *hook* and steer it," : "Hold {grapple} for your *hook*, steer it with {aim},"; }
+  function* grappling() {
+    moveGary(0.88, 0.5);
+    yield* scene([["bixby", "Your ship has a grappling hook. It grabs pickups, rocks, small ships, lunch..."], ["bixby", "Fetch that crate with the hook. Don't fly into it. That's just called littering."]]);
+    let n = 0, pk = null, wasHook = false, gap = 0; const spots = [[0.5, 0.6], [0.46, 0.25]];
+    goal(hookHow() + " and touch the crate", 0, 2);
+    while (n < 2) {
+      const p = me();
+      if (p.hook && p.hook.state === "RETRIEVING") wasHook = true;
+      if (pk && !GAME.Weapons.list().includes(pk)) { pk = null; gap = 0.6; if (wasHook) { n++; tick(n); if (n === 1) bark("gary", "Oh sure, REEL IN more weapons. Why not."); } else bark("bixby", "With the HOOK, pilot. The hook.", 1); wasHook = false; }
+      if (!pk && n < 2 && (gap -= dt) <= 0) { const a = at(...spots[n]); GAME.Weapons.spawnPickup(n ? "nuke" : "emp", a.x, a.y); pk = GAME.Weapons.list().slice(-1)[0]; }
+      if (pk) { if (n < 2) hold(pk, ...spots[n]); }
+      yield;
+    }
+    goal(null);
+    yield* say("bixby", "Smooth. Out of a fight, that's the safest way to grab anything.");
+  }
+
+  function* throwing() {
+    moveGary(0.7, 0.45);
+    yield* scene([["bixby", "Now the good part. Hook a rock, swing it, and LET GO while it's moving. It flies the way you swung it."], ["gary", "Why are you looking at me. Why is it looking at ME."]]);
+    const from = gary.thrownHits; let last = gary, had = from, n = 0, held = false;
+    goal(hookHow() + " grab a rock, then *swing and let go* to hit Gary", 0, 2);
+    while (n < 2) {
+      if (rocks().length < 3) { const free = [[0.4, 0.62], [0.36, 0.3], [0.5, 0.18]].find(([x, y]) => { const a = at(x, y); return !rocks().some((h) => Math.hypot(h.mesh.position.x - a.x, h.mesh.position.y - a.y) < 1.1); }); if (free) rock(...free, null, 0.62); }
+      if (gary !== last) { last = gary; had = Math.min(had, gary.thrownHits); }
+      if (gary.thrownHits > had) { had = gary.thrownHits; n++; tick(n); gary.rage = 0.8; if (n < 2) bark("gary", ["You threw a ROCK at me! Who RAISED you?!"], 1); }
+      const h = me().hook; if (h && h.state === "CARRY" && !held) { held = true; bark("bixby", "Got one! Swing it at Gary and let go."); }
+      yield;
+    }
+    goal(null); GAME.Hazards.resetAll();
+    yield* scene([["bixby", "Lovely. Rocks, mines, small ships, you can throw all of it."], ["gary", "Small ships? Wait. How small are we talking?"], ["bixby", "...Pilot. Grab Gary."], ["gary", "Do NOT grab Gary. I mean GRIZZOK. Do not grab—"]]);
+    gary.home = at(0.6, 0.5);
+    goal(hookHow() + " grab *Gary* and throw him");
+    let grabbed = false; const lost = gary.lost || 0;
+    while (true) {
+      if (garyIn() && isHooked(gary) && !grabbed) { grabbed = true; line = null; barkCd = 0; bark("gary", "PUT ME DOWN! PUT ME DOWN THIS INSTANT!", 0); }
+      if (grabbed && (!garyIn() || gary.thrown)) break;
+      if (grabbed && garyIn() && !isHooked(gary)) { grabbed = false; barkCd = 0; line = null; bark("bixby", "Let go while he's MOVING. Swing him first.", 0); }
+      yield;
+    }
+    goal(null); line = null; barkCd = 0; show("gary", "WAAAAAAAAAAAaaaaaaaaaaaaaaaaaa", true); GAME.Audio.dodge();
+    yield* rest(2.4);
+    yield* say("bixby", "Ha! Okay. Nobody write that down.");
+  }
+
+  function* linking() {
+    moveGary(0.88, 0.5); sendPipHome();
+    yield* say("bixby", "You don't have to fly alone. Meet Cadet Pip! Pip, say hello.");
+    callPip(0.24, 0.62); yield* say("pip", "Hi! Hello! Hi! This is my first day! What does this button d—");
+    yield* say("bixby", "Fly up next to Pip and link your ships. You become one bigger ship with every gun you've both got.");
+    goal("Fly close to Pip and press {link} to *link up*");
+    yield* until(() => { if (!pip || !GAME.Players.list().includes(pip)) callPip(0.24, 0.62); return me().formation.members.length > 1; });
+    goal(null); pip.quiet = false; GAME.Audio.dock && GAME.Audio.dock();
+    yield* scene([["pip", "WE'RE ONE SHIP! I'M A WING!"], ["gary", "That's unnatural. Stop that."]]);
+    squad(6, 0.6); let n = 6; goal("You steer, you both shoot. *Clear the drones*", 0, 6); let left = 6;
+    while (drones().length) { if (drones().length !== left) { left = drones().length; goalNow.have = 6 - left; paintGoal(); } yield; }
+    goal(null);
+    yield* say("bixby", "Whoever isn't steering can aim their guns anywhere they like. But a linked ship can't dodge, so know when to split up.");
+    pip.quiet = true;
+    if (me().formation.members.length > 1) { goal("Press {link} again to *split up*"); yield* until(() => me().formation.members.length < 2); goal(null); }
+    pip.home = at(0.22, 0.75);
+    yield* scene([["pip", "That was the best thing that's ever happened to me."], ["gary", "Kid, you need to get out more."]]);
+  }
+
+  function* healing() {
+    moveGary(0.88, 0.45); const p0 = me(); if (p0.formation.members.length > 1) GAME.Formations.disengage(p0);
+    callPip(0.42, 0.62); pip.quiet = true;
+    yield* say("pip", "Officer Bixby, I'm ready for my next le—");
+    if (pip) { GAME.Effects.explode(pos(pip).clone(), 0xffb060, 1); GAME.Audio.explosion(false); pip.hp = CONFIG.maxHealth; pip.dodgeTimer = 0; GAME.Players.takeDamage(pip, CONFIG.maxHealth); }
+    yield* scene([["pip", "AAAH! I'M ON FIRE! AM I ON FIRE?!"], ["gary", "Don't look at ME! My guns are OFF!"], ["bixby", "...That was me. I was cleaning the turret. Pilot! Heal Pip, quickly!"]]);
+    goal(device() === "touch" ? "Steer your *hook* onto Pip with the {grapple}, then tap {heal}" : "Hold {grapple}, steer the *hook* onto Pip with {aim}, then press {heal}");
+    let linked = false;
+    while (!pip || pip.hp < CONFIG.maxHealth) {
+      if (!pip || !GAME.Players.list().includes(pip) || pip.state !== "ALIVE") { sendPipHome(); callPip(0.42, 0.62); if (pip) { pip.state = "ALIVE"; GAME.Players.takeDamage(pip, CONFIG.maxHealth); } }
+      const h = me().hook;
+      if (h && h.state === "HEALING" && !linked) { linked = true; goal("Stay close until Pip is *fully repaired*"); bark("pip", "Ooh! It tickles!"); }
+      if (linked && !(h && h.state === "HEALING")) { linked = false; goal(device() === "touch" ? "Hook Pip again with the {grapple}, then tap {heal}" : "Hook Pip again with {grapple} and {aim}, then press {heal}"); }
+      me().healFuel = Math.max(me().healFuel || 0, 2);
+      yield;
+    }
+    goal(null); GAME.Grapple.cancelHookFor(me()); GAME.Audio.stageClear();
+    yield* scene([["pip", "All better! I love space!"], ["bixby", "Healing works even when a teammate is flashing red, but only once per life. So don't count on it twice."], ["gary", "Nobody has offered to heal ME."]]);
+    if (pip) { const b = GAME.getPlayBounds(); pip.home = { x: b.minX - 1, y: pos(pip).y }; }
+    yield* rest(1.2); sendPipHome();
+  }
+
+  function* leveling() {
+    moveGary(0.78, 0.5); const p = me(), before = JSON.stringify(p.upg), had = p.artifacts;
+    yield* scene([["bixby", "Last subject: getting stronger. Elites and bosses drop alien artifacts, and you spend those at the Artifact Forge."], ["bixby", "Gary, you wouldn't happen to have any artifacts on you?"], ["gary", "No."], ["bixby", "Gary."], ["gary", "They were my GRANDMOTHER'S."]]);
+    goal("Open the *Forge* and buy an upgrade, then pick READY");
+    GAME.Shop.award(pos({ obj: gary.obj }), 3);
+    yield* until(() => me().artifacts >= had + 3 || JSON.stringify(me().upg) !== before, 6);
+    yield* rest(0.3);
+    if (JSON.stringify(me().upg) === before) { yield* say("bixby", "Window shopping? No, no. Artifacts are for spending. Have another look."); GAME.Shop.open(() => {}); yield* rest(0.4); }
+    goal(null);
+    const bought = JSON.stringify(me().upg) !== before;
+    yield* scene([["bixby", bought ? "Upgraded! In a real run, everything you buy stays with you, even when you go down." : "Saving up. Sensible. In a real run, everything you buy stays with you, even when you go down."],
+      ["bixby", "You can come back to the Forge every time you beat an elite or a boss."], ["gary", "Grandma, if you're watching, I'm so sorry."]]);
+  }
+
+  function* exam() {
+    moveGary(0.8, 0.5);
+    yield* scene([["bixby", "Final exam! Gary, a deal's a deal. Your guns are back on. All of them."], ["gary", "...Really? This isn't another parking thing?"], ["bixby", "Win and the ship is yours."],
+      ["gary", "OH, I HAVE WAITED ALL DAY FOR THIS."]]);
+    const p = me(); p.hp = CONFIG.maxHealth; p.critical = false; p.weapons = [{ type: "laser", ammo: 2 }, { type: "emp", ammo: 2 }]; GAME.Players.refreshChip(p);
+    GAME.Cheats.invincible = false; garyOff = false; const full = 34; gary.fight = true; gary.hull = full; gary.follow = true; gary.rage = 1; GAME.Audio.bossWarning && GAME.Audio.bossWarning();
+    let shot = 1.2, wave = 1.5, saved = 0, stage = 0, rockT = 5; goal("*Beat Gary!* Use everything you've learned", 100); countEl.textContent = "100%";
+    while (gary.hull > 0) {
+      const q = me(); shot -= dt; wave -= dt; rockT -= dt;
+      goalNow.have = 0; countEl.textContent = Math.ceil(gary.hull / full * 100) + "%";
+      if (garyIn() && !isHooked(gary) && !gary.thrown && shot <= 0) {
+        const g = pos({ obj: gary.obj }), mad = gary.hull < full * 0.5; shot = mad ? 1.0 : 1.5;
+        for (const s of mad ? [-0.22, 0, 0.22] : [0]) GAME.Enemies.fireEnemyBullet(g.x - 0.7, g.y, pos(q).x - g.x, pos(q).y - g.y + s * Math.abs(pos(q).x - g.x), 6.2); GAME.Audio.enemyShot();
+      }
+      if (wave <= 0 && GAME.Enemies.countNonBoss() < 5) { wave = 7; for (const y of [0.2, 0.5, 0.8]) GAME.Enemies.spawnSmall({ y: at(0, y).y, fires: false, pattern: "sine", speedMul: 0.8 }); }
+      if (rockT <= 0 && rocks().length < 3) { rockT = 5; const a = at(1.05, 0.2 + Math.random() * 0.6); GAME.Hazards.spawnRock(a.x, a.y, { carry: Math.random() < 0.4, scale: 0.7, speed: 1.6, always: true }); }
+      if (q.hp <= 1 && q.state === "ALIVE") { q.hp = CONFIG.maxHealth; q.critical = false; q.obj.glowSprite.material.color.setHex(0xffffff); q.ring.material.opacity = 0; GAME.Players.refreshChip(q); GAME.Effects.floatText(pos(q).clone(), "REPAIRED", "#7dffc6"); saved++; barkCd = 0; if (line && line.bark) line = null; bark("bixby", ["Patching you up! That's coming out of your pay.", "Another patch! I'm running a tab.", "Free repair! It's not free."], 2); }
+      if (q.lives < 2) q.lives = 3;
+      if (stage === 0 && gary.hull < full * 0.7) { stage = 1; barkCd = 0; bark("gary", "Is that all you— OW! That was ALL of it, wasn't it."); }
+      if (stage === 1 && gary.hull < full * 0.45) { stage = 2; gary.rage = 1.2; barkCd = 0; bark("gary", "THREE guns! Taste THREE GUNS!"); }
+      if (stage === 2 && gary.hull < full * 0.15) { stage = 3; barkCd = 0; bark("gary", "Okay! Okay, let's talk about the cup holder!"); }
+      yield;
+    }
+    goal(null); gary.fight = false; gary.follow = false; garyOff = true; line = null; barkCd = 0; GAME.Cheats.invincible = true; GAME.Enemies.removeBulletsWhere(() => true);
+    for (const e of GAME.Enemies.list()) if (e !== gary) { e.noScore = true; e.health = 0; }
+    const g = garyIn() ? pos({ obj: gary.obj }) : V(0, 0);
+    for (let i = 0; i < 4; i++) { GAME.Effects.explode(g.clone().add(V((Math.random() - 0.5), (Math.random() - 0.5))), 0xffb060, 0.9); GAME.Audio.explosion(false); yield* rest(0.25); }
+    GAME.Audio.stageClear();
+    yield* scene([["gary", "FINE! I yield! Grizzok the Dreaded... yields."], ["bixby", "And that's a pass! " + (saved ? "I only had to patch you up " + (saved === 1 ? "once" : saved + " times") + "." : "Not a single repair. I'm writing this one down.")],
+      ["gary", "So I get NOTHING?"], ["bixby", "You get a certificate. Same time tomorrow, Gary?"], ["gary", "...Is there still soup on Thursdays?"], ["bixby", "There's soup on Thursdays."], ["gary", "...I'll be here."]]);
+    gary.wanted = false; const b = GAME.getPlayBounds(); gary.home = { x: b.maxX + 6, y: 1 }; gary.quick = 1.1; yield* rest(1.8);
+    yield* say("bixby", "Class dismissed, pilot. Go save the galaxy.");
+  }
+
+  const LESSONS = [
+    { id: "fly", name: "Flying", about: "Move, and find your ship", go: flying },
+    { id: "shoot", name: "Shooting", about: "Gary volunteers", go: shooting },
+    { id: "dodge", name: "Dodging", about: "Roll through the shots", go: dodging },
+    { id: "special", name: "Special weapons", about: "Find, fire and swap them", go: specials },
+    { id: "hook", name: "Grappling", about: "Fetch things with the hook", go: grappling },
+    { id: "throw", name: "Throwing", about: "Rocks. Then not rocks", go: throwing },
+    { id: "link", name: "Linking ships", about: "Two ships, one big ship", go: linking },
+    { id: "heal", name: "Healing", about: "Save a teammate", go: healing },
+    { id: "level", name: "Leveling up", about: "Artifacts and the Forge", go: leveling },
+    { id: "exam", name: "Final exam", about: "Gary gets his guns back", go: exam },
+    { id: "rack", name: "Weapon rack", about: "Try all seven specials, about a minute", go: rack, extra: true },
+  ];
+  const courseList = LESSONS.filter((l) => !l.extra);
+
+  function save(id) { done[id] = 1; try { localStorage.setItem(KEY, JSON.stringify(done)); } catch (e) {} mark(); }
+  function mark() { const b = document.getElementById("btn-tutorial"); if (b) b.classList.toggle("on", !Object.keys(done).length); }
+
+  // --- running them -----------------------------------------------------------------------------
+  function* play(l, intro) {
+    if (intro) { meeting = true; yield* opening(); }
+    meeting = false;
+    GAME.banner(l.name.toUpperCase(), l.extra ? "extra lesson" : "lesson " + (courseList.indexOf(l) + 1) + " of " + courseList.length, "clear");
+    yield* rest(0.9);
+    yield* l.go();
+    save(l.id); GAME.Audio.stageClear(); yield* rest(0.6);
+  }
+  let met = false, meeting = false;
+  function begin(l) {
+    clearRange(); line = null; goal(null); talkEl.classList.remove("up"); barkCd = 0; meeting = false;
+    current = l; run = play(l, !met); if (!garyIn() && met) { callGary(0.8, 0.5); gary.wanted = true; } met = true;
+    closeList(); document.getElementById("stage-label").textContent = "Flight School: " + l.name;
+  }
+  function finished() {
+    const i = courseList.indexOf(current);
+    run = null;
+    if (course && i >= 0 && i + 1 < courseList.length) begin(courseList[i + 1]);
+    else openList(current && current.id === "exam" ? "Class dismissed!" : "Nice work, pilot");
+  }
+  function openList(title) {
+    listUp = true; const all = courseList.every((l) => done[l.id]); clearRange(); line = null; goal(null); talkEl.classList.remove("up");
+    const next = courseList.find((l) => !done[l.id]);
+    listEl.innerHTML = '<div class="tl-card"><div class="tl-head"><div class="tl-face">' + FACES.bixby + '</div><div><h2>' + (title || "FLIGHT SCHOOL") + "</h2><p>" +
+      (all ? "Every lesson passed. Gary asked me to say he's proud of you. Under protest." : "Take the whole course, or just pick what you want to learn.") + '</p></div><div class="tl-face">' + FACES.gary + "</div></div>" +
+      '<button type="button" class="menu-btn tl-go" data-l="' + (all ? "*" : "+") + '">' + (all ? "Take the course again" : next && next !== courseList[0] ? "Carry on from " + next.name : "Start the course") + "</button>" +
+      '<div class="tl-grid">' + LESSONS.map((l) => '<button type="button" data-l="' + l.id + '" class="' + (done[l.id] ? "ok" : "") + '"><b>' + l.name + (done[l.id] ? " <i>✓</i>" : "") + "</b><small>" + l.about + "</small></button>").join("") + "</div>" +
+      '<button type="button" class="menu-btn sound-btn" data-l="quit">Back to the title screen</button></div>';
+    listEl.classList.remove("hidden"); box.hidden = true; GAME.Menu.cursorReset();
+  }
+  function closeList() { listUp = false; listEl.classList.add("hidden"); box.hidden = false; GAME.Menu.cursorReset(); }
+  listEl.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-l]"); if (!b || !on) return; const id = b.dataset.l; b.blur();
+    if (id === "quit") { if (onList) onList(); return; }
+    course = id === "+" || id === "*";
+    begin(id === "*" ? courseList[0] : id === "+" ? courseList.find((l) => !done[l.id]) || courseList[0] : LESSONS.find((l) => l.id === id));
+  });
+  box.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tt]"); if (!on) return;
+    if (!b) { nextPress = true; return; }
+    b.blur(); if (b.dataset.tt === "list") { run = null; openList(); } else skip();
+  });
+  function skip() {
+    if (!run) return;
+    // Skipping during the introductions only skips the introductions.
+    if (meeting) begin(current); else finished();
+  }
+  window.addEventListener("keydown", (e) => { if (on && !listUp && e.code === "Enter" && !e.repeat) nextPress = true; });
+
+  // Whoever picks up the other set of controls is the same pilot.
+  function handOver() {
+    const p = me(); if (!p || GAME.isTouch) return;
+    for (const src of ["keyboard", ...GAME.Input.connectedGamepadIndices()]) {
+      if (src === p.source) continue;
+      const mv = GAME.Input.getMovement(src);
+      if (Math.hypot(mv.x, mv.y) > 0.5 || GAME.Input.isFireHeld(src, true) || GAME.Input.isGrappleHeld(src)) { GAME.Players.rebind(p, src); if (line && !line.bark) nextEl.textContent = { keyboard: "Enter ▸", pad: "B ▸", touch: "Tap ▸" }[device()]; return; }
+    }
+  }
+  function update(step) {
+    if (!on) return;
+    if (listUp || !me()) return;
+    dt = step; clock += step; barkCd -= step;
+    let pad = false; for (const q of (navigator.getGamepads && navigator.getGamepads()) || []) if (q && q.buttons[1] && q.buttons[1].pressed) pad = true;
+    if (pad && !padWas) nextPress = true; padWas = pad;
+    handOver(); keepGary(step); speak(step);
+    // Practice rocks stay put until someone does something to them.
+    for (const h of GAME.Hazards.list()) if (h.held && !h.thrown) { if (isHooked(h)) h.held = null; else { h.velocity.set(0, 0); } }
+    // Beginner's luck: a rock thrown roughly at Gary finds him.
+    if (garyIn() && !gary.fight) for (const h of GAME.Hazards.list()) if (h.thrown && !h.dead) {
+      const g = gary.obj.mesh.position, dx = g.x - h.mesh.position.x, dy = g.y - h.mesh.position.y, d = Math.hypot(dx, dy) || 1, sp = Math.hypot(h.velocity.x, h.velocity.y) || 1;
+      if ((dx * h.velocity.x + dy * h.velocity.y) / (d * sp) < 0.35) continue;
+      const k = Math.min(1, step * 7); h.velocity.x += (dx / d * sp - h.velocity.x) * k; h.velocity.y += (dy / d * sp - h.velocity.y) * k;
+    }
+    if (goalNow && Math.floor(clock * 4) !== Math.floor((clock - step) * 4) && goalNow.text && !(gary && gary.fight)) paintGoal();
+    if (run) { const r = run, s = r.next(); if (s.done && run === r) finished(); }
+  }
+  function start(quit) { on = true; met = false; course = false; onList = quit; gary = null; document.body.classList.add("school"); openList(); }
+  function stop() {
+    if (!on) return;
+    on = false; listUp = false; run = null; line = null; gary = null; pip = null; goal(null); dropHoops();
+    box.hidden = true; listEl.classList.add("hidden"); talkEl.classList.remove("up"); document.body.classList.remove("school"); GAME.Cheats.invincible = false;
+  }
+  mark();
+  GAME.Tutorial = { start, stop, update, fly, on: () => on, listOpen: () => on && listUp, skip, lessons: () => LESSONS.map((l) => l.id), state: () => ({ lesson: current && current.id, running: !!run, goal: goalNow && taskEl.textContent, have: goalNow && goalNow.have, says: line && line.who + ": " + line.text, gary: garyIn(), pip: !!pip }), cast: () => ({ gary, pip }) };
 })();
 
 
@@ -18008,6 +18700,7 @@ GAME.CONFIG = {
 
   // One place that clears every system — used by quit, game over, and new game.
   function resetWorld() {
+    GAME.Tutorial.stop();
     GAME.autopilot.clear();
     stepAcc = 0;
     GAME.resetIds();
@@ -18076,6 +18769,19 @@ GAME.CONFIG = {
   GAME.Gfx.onChange(() => { gfxBtn.textContent = "Graphics: " + GAME.Gfx.label(); });
   const musicBtn = document.getElementById("btn-music"), voiceBtn = document.getElementById("btn-voice");
   document.getElementById("btn-intro").addEventListener("click", (e) => { e.stopPropagation(); e.currentTarget.blur(); if (state === "MENU" && !GAME.Title.isLaunching() && !GAME.Net.isHost() && !GAME.Net.isGuest()) GAME.Intro.play(); });
+  // Flight School: straight from the title screen, on whatever they are holding.
+  document.getElementById("btn-tutorial").addEventListener("click", (e) => {
+    e.stopPropagation(); e.currentTarget.blur();
+    if (state !== "MENU" || GAME.Title.isLaunching() || GAME.Net.mode() !== "off" || GAME.Net.trying()) return;
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pad = GAME.Input.connectedGamepadIndices().find((i) => pads[i] && pads[i].buttons[0] && pads[i].buttons[0].pressed);
+    const src = pad !== undefined ? pad : lobbyHumans.length ? lobbyHumans[0] : GAME.isTouch ? "touch" : "keyboard";
+    resetWorld(); GAME.Score.reset(); GAME.Lives.reset();
+    GAME.testRun = true; testBadge.hidden = true;       // nothing here touches a saved run or the score board
+    GAME.Players.join(src); GAME.Title.hide();
+    state = "PLAYING"; paused = false;
+    GAME.Tutorial.start(quitToMenu);
+  });
   const sfxBtn = document.getElementById("btn-sfx");
   sfxBtn.addEventListener("click", () => { GAME.Sfx.setOn(!GAME.Sfx.isOn()); refreshSoundBtns(); GAME.Audio.explosion(false); });
   setInterval(() => { if (sfxBtn.hidden && GAME.Sfx.has()) refreshSoundBtns(); }, 1000);
@@ -18779,6 +19485,11 @@ GAME.CONFIG = {
       GAME.Menu.showGameOver(false);
       GAME.setView(null);
       safe("stage-sky", () => GAME.Background.setStage(GAME.Director.info().stage));
+      if (GAME.Tutorial.listOpen()) {
+        safe("menu-cursor", () => GAME.Menu.cursorUpdate(dt));
+        GAME.renderFrame();
+        return;
+      }
       if (GAME.Shop.isOpen()) {
         safe("shop", () => GAME.Shop.update(dt));
         GAME.renderFrame();
