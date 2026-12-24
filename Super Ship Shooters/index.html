@@ -859,6 +859,13 @@
   body[data-state="PLAYING"] #touch-btn-join { display: none; }
   body[data-state="PLAYING"].touch-unjoined #touch-btn-join { display: block; top: auto; bottom: 50%; padding: 10px 18px; font-size: 13px; }
   body:not([data-state="PLAYING"]) #touch-right, body:not([data-state="PLAYING"]) #touch-left-zone { visibility: hidden; }
+  /* In the lobby: just enough to fly about with while you wait. */
+  body.touch.lobby-fly[data-state="MENU"]:not(.intro) #touch-right, body.touch.lobby-fly[data-state="MENU"]:not(.intro) #touch-left-zone { visibility: visible; }
+  body.touch.lobby-fly[data-state="MENU"] #touch-left-zone { top: auto; width: 210px; height: 210px; }
+  body.lobby-fly[data-state="MENU"] #aim-zone, body.lobby-fly[data-state="MENU"] #touch-btn-special, body.lobby-fly[data-state="MENU"] #touch-btn-grab,
+  body.lobby-fly[data-state="MENU"] #touch-btn-connect, body.lobby-fly[data-state="MENU"] #touch-btn-swap, body.lobby-fly[data-state="MENU"] #touch-btn-auto { display: none; }
+  body.net-guest[data-state="MENU"] #touch-btn-join, body.net-guest[data-state="MENU"] #pad-hint { display: none !important; }
+  body.touch.net-guest[data-state="MENU"] #menu-prompt { display: block; font-size: 13px; }
 
   /* Touch: HUD and player chips move to the top so the bottom is free for thumbs. */
   body.touch #player-bar { top: calc(10px + env(safe-area-inset-top, 0px)); bottom: auto; flex-wrap: wrap; justify-content: center; max-width: 60vw; gap: 6px; }
@@ -2194,7 +2201,7 @@ GAME.CONFIG = {
   swordDashLengths: 6.0,          // how far the dash travels
   swordDashPerLevel: 0.6,
   swordDashTime: 0.42,            // travel time, s — a dash you can watch, not a teleport
-  swordLinkedArcMul: 1.35,        // linked ships sweep in place, a little wider
+  swordLinkedArcMul: 1.65,        // linked ships sweep in place with a longer blade
   swordBossDamage: 40,            // a mini-nuke's worth
   swordBumpLengths: 1.0,          // bump back off a wall or the map edge
   swordBossBounceLengths: 4.5,    // bosses throw you further, on a reflected angle
@@ -2205,8 +2212,17 @@ GAME.CONFIG = {
   repairPickupChanceMin: 0.05,        // odds at full health
   repairPickupChanceMax: 0.3,         // odds when someone is down to their last bar
   teleportMaxAmmo: 4,
-  teleportRippleRadius: 0.95, // ~4 ship-lengths wide
-  teleportXFraction: 0.1, // lands near the left edge, per the spec ("jumps far left")
+  teleportRippleRadius: 0.95,         // the tear left where the ship was
+  teleportRange: 8.5,                 // how far ahead a lone ship can land...
+  teleportRangeLinked: 4.2,           // ...and a linked one
+  teleportRangePerLevel: 0.1,
+  teleportMarkSpeed: 13,              // how fast the stick walks the landing mark
+  teleportImpactLengths: 1.5,         // landing: everything this near dies (three ships across)
+  teleportImpactPerLevel: 0.12,
+  teleportWarpLengths: 3,             // the ripple runs this much further: disables and shoves
+  teleportWarpLinked: 1,              // linked ships land hard but the ripple stays close
+  teleportStun: 2.5,
+  teleportShove: 20,
 
   // EMP
   empMaxAmmo: 4,
@@ -2249,6 +2265,8 @@ GAME.CONFIG = {
   grapplePlayerLatchMul: 2.4,        // teammates are easier to catch than cargo
   grappleHealRate: 1.0,              // HP bars per second — 4 bars = ~4s, per spec
   grappleHealFuel: 6.0,              // bars a ship can give away before the tank is dry
+  grappleHealShare: [0.5, 1, 1, 1],  // how much of a ship each grapple level can mend
+  grappleHealSpeed: [1, 1, 2, 2],    // ...and how fast
   grappleHealRefill: 2.0,            // bars a second the tank refills once the link is let go
   grappleHazardKillRadius: 0.5,      // thrown/drifting asteroids instantly destroy enemies they touch
   grappleStartFrac: 0.5,             // how far out the hook pops when you press the button
@@ -2992,8 +3010,8 @@ GAME.CONFIG = {
 
   // --- Stage themes ---------------------------------------------------------
   // Each stage gets its own sky: nebula/galaxy tint, star colour, fog, scene
-  // lighting and a different world (or a sun) on the horizon. Colours blend
-  // over a couple of seconds; the planet swaps while the Forge is up.
+  // lighting and a different world (or a sun) on the horizon. Moving on to
+  // the next one takes about fifteen seconds of flying.
   function bandsTexture(bands, streak, cracks) {
     const c = document.createElement("canvas"); c.width = 512; c.height = 256;
     const g = c.getContext("2d");
@@ -3055,6 +3073,20 @@ GAME.CONFIG = {
   }));
   sunGlow.scale.setScalar(85); sunGlow.visible = false;
   planet.group.add(sunGlow);
+  // The last world, on its way out while the next one comes up.
+  let oldWorld = null;
+  function dropOldWorld() {
+    if (!oldWorld) return;
+    scene.remove(oldWorld.g); oldWorld.mat.map.dispose(); oldWorld.mat.dispose(); oldWorld = null;
+  }
+  function keepOldWorld() {
+    dropOldWorld();
+    const g = new THREE.Group(), mat = planet.mesh.material.clone(), ball = new THREE.Mesh(planet.mesh.geometry, mat);
+    ball.rotation.copy(planet.mesh.rotation); g.add(ball); g.position.copy(planet.group.position);
+    if (sunGlow.visible) g.add(sunGlow.clone());
+    scene.add(g); oldWorld = { g, mat, x: g.position.x };
+    planet.mesh.material.map = null;                 // the texture went with the old world
+  }
   function applyPlanet(th) {
     const m = planet.mesh.material;
     if (m.map) m.map.dispose();
@@ -3066,9 +3098,18 @@ GAME.CONFIG = {
     // The sun sits higher so more of it shows; worlds just peek in.
     planet.group.position.y = th.sun ? -96 : -104;
   }
+  // The new sector comes in from the right with everything else: a front
+  // crosses the sky, and whatever it has passed wears the new colours.
+  const CROSSING = 15;                               // seconds from one sector to the next
+  function passed(x, half) {
+    if (blend >= 1) return 1;
+    const front = half + 14 - blend * (2 * half + 28);
+    return THREE.MathUtils.smoothstep(x, front - 14, front + 14);
+  }
   function applyColors() {
     for (const o of wrappingObjects) {
-      o.userData.sprite.material.color.copy(o.userData.kind === "nebula" ? cur.nebula : cur.galaxy);
+      const k = o.userData.kind === "nebula" ? "nebula" : "galaxy";
+      o.userData.sprite.material.color.copy(from[k]).lerp(to[k], passed(o.position.x, 40));
       o.userData.stars.material.color.copy(cur.cluster);
     }
     starLayers[0].material.color.copy(cur.stars);
@@ -3086,10 +3127,11 @@ GAME.CONFIG = {
     const th = THEMES[idx];
     for (const k of KEYS) { from[k].copy(cur[k]); to[k].setHex(th[k]); }
     blend = instant ? 1 : 0;
-    if (instant) for (const k of KEYS) cur[k].copy(to[k]);
+    if (instant) { for (const k of KEYS) cur[k].copy(to[k]); dropOldWorld(); planet.group.position.x = 30; }
+    else { keepOldWorld(); planet.group.position.x = 135; }
     applyPlanet(th);
     applyColors();
-    dressSector(idx);
+    dressSector(idx, instant);
   }
 
   // --- Scenery -----------------------------------------------------------------
@@ -3142,9 +3184,12 @@ GAME.CONFIG = {
     }
     return g;
   }
-  function dressSector(idx) {
-    for (const q of props) { scene.remove(q.g); q.g.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); }
-    props.length = 0;
+  function dropProp(q) { scene.remove(q.g); q.g.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); }
+  function dressSector(idx, instant) {
+    // Crossing over, the old scenery drifts off and isn't replaced, and the
+    // new comes in behind it from the right.
+    if (instant) { props.forEach(dropProp); props.length = 0; }
+    else for (const q of props) q.leaving = true;
     const S = SCENERY[idx], th = THEMES[idx];
     const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(S.color).multiplyScalar(0.15), emissive: S.glow, emissiveIntensity: 0.07, roughness: S.kind === "ice" || S.kind === "crystal" ? 0.25 : 0.9,
       metalness: S.kind === "wreck" ? 0.5 : 0.05, flatShading: S.kind !== "pod", envMapIntensity: 0.1 });
@@ -3155,6 +3200,7 @@ GAME.CONFIG = {
       const z = -17 - far * 24, size = (0.8 + Math.random() * 1.5) * (1 + far * 0.8);
       g.scale.setScalar(size);
       g.position.set((Math.random() - 0.5) * PROP_SPAN, (Math.random() - 0.5) * (15 - z * 0.75), z);
+      if (!instant) g.position.x = PROP_SPAN / 2 + 4 - z * 0.4 + (i / n) * 14 + Math.random() * 30 * (1.15 - far * 0.75);
       g.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
       g.visible = enhancedBg; scene.add(g);
       props.push({ g, speed: 1.15 - far * 0.75, sx: (Math.random() - 0.5) * 0.12, sy: (Math.random() - 0.5) * 0.16 });
@@ -3172,6 +3218,7 @@ GAME.CONFIG = {
   })();
   const dustObj = new THREE.Object3D();
   function driftScenery(dt) {
+    for (let i = props.length - 1; i >= 0; i--) if (props[i].leaving && props[i].g.position.x < -(PROP_SPAN / 2 + 3 - props[i].g.position.z * 0.4)) { dropProp(props[i]); props.splice(i, 1); }
     for (const q of props) {
       q.g.position.x -= CONFIG.scrollSpeed * q.speed * dt * 0.8;
       q.g.rotation.x += q.sx * dt; q.g.rotation.y += q.sy * dt;
@@ -3190,8 +3237,11 @@ GAME.CONFIG = {
 
   function updateBackground(dt) {
     if (blend < 1) {
-      blend = Math.min(1, blend + dt / 2.5);
+      blend = Math.min(1, blend + dt / CROSSING);
       const e = blend * blend * (3 - 2 * blend);
+      planet.group.position.x = 135 + (30 - 135) * e;
+      if (oldWorld) { oldWorld.g.position.x = oldWorld.x + (-150 - oldWorld.x) * blend; oldWorld.g.children[0].rotation.y += dt * 0.01; }
+      if (blend >= 1) dropOldWorld();
       for (const k of KEYS) cur[k].copy(from[k]).lerp(to[k], e);
       applyColors();
     }
@@ -3282,7 +3332,7 @@ GAME.CONFIG = {
       // Fade toward the wrap edges (far outside the view) and breathe slowly.
       const edge = 1 - THREE.MathUtils.smoothstep(Math.abs(c.sp.position.x), CLOUD_SPAN / 2 - 26, CLOUD_SPAN / 2 - 4);
       c.sp.material.opacity = c.base * edge * (0.8 + 0.2 * Math.sin(bgTime * 0.13 + c.phase));
-      cloudCol.copy(cur.nebula);
+      cloudCol.copy(from.nebula).lerp(to.nebula, passed(c.sp.position.x, 62));
       cloudCol.getHSL(hslTmp);
       // Stay in the stage's colour family: some clouds shift hue slightly for depth. Rich, never grey.
       cloudCol.setHSL((hslTmp.h + (c.warm ? 0.09 : 0) + 1) % 1, Math.min(0.8, hslTmp.s * 1.2 + 0.1), c.warm ? 0.26 : 0.36);
@@ -3307,7 +3357,7 @@ GAME.CONFIG = {
   });
 
   GAME.updateBackground = function (dt) { updateBackground(dt); if (enhancedBg) { updateEnhanced(dt); driftScenery(dt); } };
-  GAME.Background = { setStage, nameFor, themeName: () => THEMES[themeIdx].name };
+  GAME.Background = { setStage, crossing: () => blend, nameFor, themeName: () => THEMES[themeIdx].name };
 })();
 
 
@@ -4897,7 +4947,7 @@ GAME.CONFIG = {
   // `raw` = the physical button only (ignores touch auto-fire), used where
   // "did they press something" matters, like respawning.
   function isFireHeld(source, raw) {
-    const r = R(source); if (r) return !!r.f;
+    const r = R(source); if (r) return !!(raw && r.fr !== undefined ? r.fr : r.f);
     if (source === "keyboard") return !!keys["Space"];
     if (GAME.isBot(source)) return !!BS(source).fire;
     if (source === "touch") return !!GAME.TouchState.fire || (!raw && GAME.TouchState.autoFire);
@@ -4909,6 +4959,7 @@ GAME.CONFIG = {
   }
 
   function isJoinHeldRaw(source) {
+    const r = R(source); if (r) return !!r.j;
     if (source === "keyboard") return !!keys["Enter"];
     if (GAME.isBot(source)) return false;
     if (source === "touch") return !!GAME.TouchState.join;
@@ -4919,6 +4970,7 @@ GAME.CONFIG = {
 
   // B on a pad, Escape at the keyboard, the on-screen Back: "I'm out".
   function isBackHeldRaw(source) {
+    const r = R(source); if (r) return !!r.b;
     if (source === "keyboard") return !!keys["Escape"];
     if (GAME.isBot(source)) return false;
     if (source === "touch") return !!GAME.TouchState.back;
@@ -4979,6 +5031,7 @@ GAME.CONFIG = {
   const remoteInput = new Map();
   const R = (source) => remoteInput.get(source);
   function setRemote(source, inp) { remoteInput.set(source, inp || {}); }
+  const remotePad = (source) => (R(source) || {}).dp || 0;   // which way their d-pad is pressed
   function clearRemote(source) { remoteInput.delete(source); }
   // Everything this machine can be driven with, rolled into one. A guest
   // sends this: it has no idea whether the person at the other end is on a
@@ -4988,13 +5041,14 @@ GAME.CONFIG = {
     const sources = ["keyboard"];
     if (GAME.isTouch) sources.push("touch");
     for (const i of connectedGamepadIndices()) sources.push(i);
-    const out = { mx: 0, my: 0, ax: 0, ay: 0, f: 0, sp: 0, g: 0, r: 0, d: 0, c: 0, w: 0, y: 0 };
+    const out = { mx: 0, my: 0, ax: 0, ay: 0, f: 0, sp: 0, g: 0, r: 0, d: 0, c: 0, w: 0, y: 0, j: 0, b: 0, dp: 0, fr: 0 };
     for (const src of sources) {
       const one = sampleInput(src);
       if (Math.hypot(one.mx, one.my) > 0.3 || one.c || one.g || one.r || one.sp || one.d) inHand = src;
       if (Math.hypot(one.mx, one.my) > Math.hypot(out.mx, out.my)) { out.mx = one.mx; out.my = one.my; }
       if (Math.hypot(one.ax, one.ay) > Math.hypot(out.ax, out.ay)) { out.ax = one.ax; out.ay = one.ay; }
-      for (const k of ["f", "sp", "g", "r", "d", "c", "w", "y"]) if (one[k]) out[k] = 1;
+      if (one.dp) out.dp = one.dp;
+      for (const k of ["f", "fr", "sp", "g", "r", "d", "c", "w", "y", "j", "b"]) if (one[k]) out[k] = 1;
     }
     return out;
   }
@@ -5003,10 +5057,12 @@ GAME.CONFIG = {
     const mv = getMovement(source), aim = getAim(source);
     return {
       mx: +mv.x.toFixed(2), my: +mv.y.toFixed(2), ax: +aim.x.toFixed(2), ay: +aim.y.toFixed(2),
-      f: isFireHeld(source) ? 1 : 0, sp: isSpecialHeldRaw(source) ? 1 : 0,
+      f: isFireHeld(source) ? 1 : 0, fr: isFireHeld(source, true) ? 1 : 0, sp: isSpecialHeldRaw(source) ? 1 : 0,
       g: isGrappleHeld(source) ? 1 : 0, r: isReelHeld(source) ? 1 : 0,
-      d: isDodgePressedEdge(source) ? 1 : 0, c: isConnectHeldRaw(source) ? 1 : 0,
-      w: isSwapHeldRaw(source) ? 1 : 0, y: isFindPressedEdge(source) ? 1 : 0,
+      d: isDodgeHeldRaw(source) ? 1 : 0, c: isConnectHeldRaw(source) ? 1 : 0,
+      w: isSwapHeldRaw(source) ? 1 : 0, y: isFindHeldRaw(source) ? 1 : 0,
+      dp: typeof source === "number" ? [12, 13, 14, 15].find((i) => padButton(source, i)) || 0 : 0,
+      j: isJoinHeldRaw(source) ? 1 : 0, b: typeof source === "number" && isBackHeldRaw(source) ? 1 : 0,
     };
   }
 
@@ -5124,20 +5180,22 @@ GAME.CONFIG = {
     return !!(pad && pad.buttons[i] && pad.buttons[i].pressed);
   }
   const isGrapplePressedEdge = makeEdge(isGrappleHeld);
-  const isDodgePressedEdge = makeEdge((source) => {
+  function isDodgeHeldRaw(source) {
     const r = R(source); if (r) return !!r.d;
     if (source === "keyboard") return !!(keys["ShiftLeft"] || keys["ShiftRight"]);
     if (GAME.isBot(source)) return !!BS(source).dodge;
     if (source === "touch") return !!GAME.TouchState.dodge;
     return padButton(source, 4);
-  });
-  const isFindPressedEdge = makeEdge((source) => {
+  }
+  const isDodgePressedEdge = makeEdge(isDodgeHeldRaw);
+  function isFindHeldRaw(source) {
     const r = R(source); if (r) return !!r.y;
     if (source === "keyboard") return !!keys["KeyY"];
     if (GAME.isBot(source)) return false;
     if (source === "touch") return false;
     return padButton(source, 2);
-  });
+  }
+  const isFindPressedEdge = makeEdge(isFindHeldRaw);
 
   // ---- one phone, one player ----------------------------------------------
   // A controller paired to a phone is the same person holding the phone, so
@@ -5195,7 +5253,7 @@ GAME.CONFIG = {
   const padPreferred = () => pairOwner !== null && lastPadAt >= lastTouchAt;
 
   function bothBool(fn) {
-    return (source) => { const p = partnerOf(source); return !!fn(source) || (p !== null && !!fn(p)); };
+    return (source, raw) => { const p = partnerOf(source); return !!fn(source, raw) || (p !== null && !!fn(p, raw)); };
   }
   function bothVector(fn) {
     return (source) => {
@@ -5211,7 +5269,7 @@ GAME.CONFIG = {
     isJoinPressedEdge, isBackPressedEdge, connectedGamepadIndices, isKeyPressedEdge,
     getAim: bothVector(getAim), isSpecialPressedEdge: bothBool(isSpecialPressedEdge),
     isSpecialHeld: bothBool(isSpecialHeldRaw),
-    setRemote, clearRemote, sample: sampleInput, sampleLocal, isRemote: (src) => remoteInput.has(src),
+    setRemote, clearRemote, remotePad, sample: sampleInput, sampleLocal, isRemote: (src) => remoteInput.has(src),
     isSwapPressedEdge: bothBool(isSwapPressedEdge), isConnectPressedEdge: bothBool(isConnectPressedEdge),
     isPausePressedEdge,
     isGrappleHeld: bothBool(isGrappleHeld), isReelHeld: bothBool(isReelHeld),
@@ -5341,7 +5399,34 @@ GAME.CONFIG = {
       })();
     });
   }
-  bindTap("touch-btn-special", "special");
+  // SPECIAL can be held (sword, teleport), and dragging the thumb while it is
+  // held aims, since the thumb that would use the right stick is busy here.
+  (function () {
+    const el = document.getElementById("touch-btn-special");
+    let pid = null, sx = 0, sy = 0, t0 = 0, dragged = false;
+    el.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); if (pid !== null) return;
+      pid = e.pointerId; sx = e.clientX; sy = e.clientY; t0 = performance.now(); dragged = false;
+      try { el.setPointerCapture(pid); } catch (x) {}
+      TS.special = true; el.classList.add("held"); vibrate(10);
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== pid) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy, d = Math.hypot(dx, dy);
+      if (d > 10) { dragged = true; const m = Math.min(1, d / 46); TS.aimX = dx / d * m; TS.aimY = -dy / d * m; }
+      else if (dragged) { TS.aimX = 0; TS.aimY = 0; }
+    });
+    const up = (e) => {
+      if (e.pointerId !== pid) return;
+      pid = null; let frames = 0;
+      (function step() {                     // seen by the game for a moment, however short the tap
+        if (pid !== null) return;
+        if (++frames >= 3 && performance.now() - t0 >= 90) { TS.special = false; el.classList.remove("held"); if (dragged && !TS.grapple) { TS.aimX = 0; TS.aimY = 0; } }
+        else requestAnimationFrame(step);
+      })();
+    };
+    el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+  })();
   bindTap("touch-btn-swap", "swap");
   bindTap("touch-btn-join", "join");
   bindTap("touch-btn-connect", "connect");
@@ -6977,6 +7062,8 @@ GAME.CONFIG = {
       const members = row.slice(1).map((id) => by.get(id)).filter(Boolean);
       if (members.length > 1) fs.push({ members, pilot: by.get(row[0]) || members[0] });
     }
+    const linked = new Set(fs.flatMap((f) => f.members));
+    for (const p of by.values()) p.linkedView = linked.has(p);
     drawCombined(fs, GAME.frameDt());
   }
   GAME.Formations = {
@@ -10704,6 +10791,20 @@ GAME.CONFIG = {
     return hitAny;
   }
 
+  // The teleport's ripple passing over: ships go dead and are thrown outwards.
+  // Bosses are too big to throw and shrug it off; elites stall for a moment.
+  function warpAt(x, y, rad, max, hit) {
+    for (const e of enemies) {
+      if (e.health <= 0 || hit.has(e) || isHooked(e) || !touchesCircle(e, x, y, rad)) continue;
+      hit.add(e);
+      if (e.sizeCategory === "boss") { if (e.mini) e.stunned = Math.max(e.stunned || 0, CONFIG.teleportStun * 0.6); continue; }
+      e.stunned = Math.max(e.stunned || 0, CONFIG.teleportStun);
+      const dx = e.obj.mesh.position.x - x, dy = e.obj.mesh.position.y - y, d = Math.hypot(dx, dy) || 1;
+      const f = CONFIG.teleportShove * (1.15 - 0.6 * Math.min(1, d / max)) * (e.sizeCategory === "medium" ? 0.7 : 1);
+      e.knockVx = dx / d * f; e.knockVy = dy / d * f;
+    }
+  }
+
   // Mines: instant-kill within triggerRadius, cascading to nearby enemies
   // within chainRadius of each kill. The boss takes heavy damage instead
   // (and doesn't pass the chain on). Returns true if anything was hit.
@@ -10967,7 +11068,7 @@ GAME.CONFIG = {
       return null;
     },
     bulletById: (id) => enemyBullets.find((b) => b.id === id) || null,
-    updateAll, resetAll, damageRect, damageCircle, hitTest, stunAt, chainKill, clearBulletsInRadius, list,
+    updateAll, resetAll, damageRect, damageCircle, hitTest, stunAt, warpAt, chainKill, clearBulletsInRadius, list,
     bullets: () => enemyBullets, bolaList: () => bolas,
     spawnSmall, spawnMedium, spawnBoss, getBoss, countNonBoss, bulletCount: () => enemyBullets.length,
     // The plain model of anything in the fleet, for the opening film.
@@ -11268,6 +11369,14 @@ GAME.CONFIG = {
       if (Math.hypot(p.x - x, p.y - y) < radius + radiusOf(h)) destroyHazard(h);
     }
   }
+  function shoveFrom(x, y, rad, max, hit) {
+    for (const h of hazards) {
+      const p = h.mesh.position, dx = p.x - x, dy = p.y - y, d = Math.hypot(dx, dy) || 1;
+      if (h.dead || h.piece || hit.has(h) || d > rad + radiusOf(h)) continue;
+      hit.add(h); const f = 6.5 * (1.15 - 0.6 * Math.min(1, d / max));
+      h.velocity.x += dx / d * f; h.velocity.y += dy / d * f;
+    }
+  }
   function hitTest(x, y, radius) {
     return hazards.some((h) => {
       const p = h.mesh.position;
@@ -11324,7 +11433,7 @@ GAME.CONFIG = {
     }
   }
 
-  GAME.Hazards = { updateAll, resetAll, damageRect, damageCircle, hitTest, list, spawnField, spawnRock, puppetRocks, budget: () => dropBudget };
+  GAME.Hazards = { shoveFrom, updateAll, resetAll, damageRect, damageCircle, hitTest, list, spawnField, spawnRock, puppetRocks, budget: () => dropBudget };
 })();
 
 
@@ -11426,13 +11535,15 @@ GAME.CONFIG = {
       const d = tipPos.distanceTo(pk.root.position);
       if (d < bestDist) { bestDist = d; best = { kind: "pickup", ref: pk }; }
     }
+    const up = GAME.Lives.orb();             // a 1UP drifting past
+    if (up && tipPos.distanceTo(up.root.position) < CONFIG.grappleLatchRadius + 0.35) best = { kind: "life", ref: up };
     return best;
   }
 
   function targetPosition(target) {
     if (target.kind === "player") return target.ref.obj.mesh.position;
     if (target.kind === "enemy") return target.ref.obj.mesh.position;
-    if (target.kind === "pickup") return target.ref.root.position;
+    if (target.kind === "pickup" || target.kind === "life") return target.ref.root.position;
     return target.ref.mesh.position;
   }
 
@@ -11440,6 +11551,7 @@ GAME.CONFIG = {
     if (target.kind === "player") return target.ref.state === "ALIVE";
     if (target.kind === "enemy") return target.ref.health > 0;
     if (target.kind === "pickup") return GAME.Weapons.list().includes(target.ref);
+    if (target.kind === "life") return GAME.Lives.orb() === target.ref;
     return !target.ref.dead;
   }
 
@@ -11485,7 +11597,7 @@ GAME.CONFIG = {
 
   function cancelHook(player) {
     if (!player.hook) return;
-    if (player.hook.target && player.hook.target.kind === "pickup") {
+    if (player.hook.target && (player.hook.target.kind === "pickup" || player.hook.target.kind === "life")) {
       player.hook.target.ref.beingRetrieved = false;
     }
     // Coming off a heal, both ships leave with the roll ready: neither could
@@ -11532,8 +11644,26 @@ GAME.CONFIG = {
     else if (hook.target.kind === "hazard") hook.target.ref.velocity.set(v.x, v.y);
   }
 
+  // How much of a teammate this ship's hook can mend, and how fast.
+  function healCap(player) { return CONFIG.maxHealth * CONFIG.grappleHealShare[Math.min(3, player.upg.grapple || 0)]; }
+  function healRate(player) { return CONFIG.grappleHealRate * CONFIG.grappleHealSpeed[Math.min(3, player.upg.grapple || 0)]; }
+  // Flown past the end of the line: it lets go, and the button has to be let
+  // go too before another hook comes out.
+  function snapLine(player, mate) {
+    const a = player.obj.mesh.position, b = mate.obj.mesh.position;
+    GAME.Effects.spark(new THREE.Vector3((a.x + b.x) / 2, (a.y + b.y) / 2, 0), player.color);
+    GAME.Effects.floatText(a.clone(), "OUT OF RANGE", "#9fd8ff");
+    cancelHook(player); player.hookSpent = true;
+  }
+  const lineLimit = (reach) => reach + CONFIG.grappleLatchRadius * CONFIG.grapplePlayerLatchMul;
+
   function updatePlayerHook(player, dt) {
     const held = GAME.Input.isGrappleHeld(player.source);
+    // Watched every step, or the first look mid-heal takes a button that has
+    // been down all along for a fresh press and drops the line.
+    const grabbed = GAME.Input.isGrapplePressedEdge(player.source);
+    if (!held) player.hookSpent = false;
+    else if (player.hookSpent && !player.hook) return;
     // Touch and bots can't press a separate grab button, so for them the hook
     // latches onto teammates on contact the way it always has.
     const autoGrab = player.source === "touch" || GAME.isBot(player.source);
@@ -11548,11 +11678,11 @@ GAME.CONFIG = {
       const hook = player.hook;
       if (hook.armed > 0) hook.armed -= dt;
       const dismissed = hook.armed <= 0 && (GAME.Input.isReelPressedEdge(player.source)
-        || GAME.Input.isGrapplePressedEdge(player.source)
+        || grabbed
         || (autoGrab && !held));
       const patient = hook.target.ref;
-      if (dismissed || !targetStillValid(hook.target)
-          || patient.obj.mesh.position.distanceTo(shipPos) > reach * 1.4) {
+      if (targetStillValid(hook.target) && patient.obj.mesh.position.distanceTo(shipPos) > lineLimit(reach)) { snapLine(player, patient); return; }
+      if (dismissed || !targetStillValid(hook.target)) {
         cancelHook(player);
         return;
       }
@@ -11566,8 +11696,12 @@ GAME.CONFIG = {
       hook.line.geometry.setFromPoints([shipPos.clone(), pos.clone()]);
       hook.tip.position.copy(pos);
       hook.tip.rotation.z = Math.atan2(pos.y - shipPos.y, pos.x - shipPos.x);
-      if (patient.hp < CONFIG.maxHealth) player.healFuel = (player.healFuel === undefined ? CONFIG.grappleHealFuel : player.healFuel) - CONFIG.grappleHealRate * dt;
-      if (patient.hp < CONFIG.maxHealth && GAME.Players.healTick(patient, CONFIG.grappleHealRate * dt, player)) {
+      const cap = healCap(player), give = Math.min(healRate(player) * dt, cap - patient.hp);
+      if (patient.hp >= cap - 1e-4 && cap < CONFIG.maxHealth && patient.hp < CONFIG.maxHealth && !hook.told) {
+        hook.told = true; GAME.Effects.floatText(pos.clone(), "UPGRADE GRAPPLE TO HEAL MORE", "#9fd8ff");
+      }
+      if (give > 0) player.healFuel = (player.healFuel === undefined ? CONFIG.grappleHealFuel : player.healFuel) - give;
+      if (give > 0 && GAME.Players.healTick(patient, give, player)) {
         const bar = healBarFor(patient.id);
         bar.style.display = "block";
         const scr = GAME.worldToScreen(pos);
@@ -11639,7 +11773,7 @@ GAME.CONFIG = {
       const candidate = findTarget(player, tipPos, true);
       if (candidate) {
         hook.target = candidate;
-        if (candidate.kind === "pickup") { hook.state = "RETRIEVING"; candidate.ref.beingRetrieved = true; }
+        if (candidate.kind === "pickup" || candidate.kind === "life") { hook.state = "RETRIEVING"; candidate.ref.beingRetrieved = true; }
         else if (candidate.kind === "player") hook.state = "LINKED";
         else hook.state = "CARRY";
       }
@@ -11655,6 +11789,7 @@ GAME.CONFIG = {
       if (!targetStillValid(hook.target)) { cancelHook(player); return; }
       const mate = hook.target.ref;
       const pos = mate.obj.mesh.position;
+      if (pos.distanceTo(shipPos) > lineLimit(reach)) { snapLine(player, mate); return; }
       hook.line.geometry.setFromPoints([shipPos.clone(), pos.clone()]);
       hook.tip.position.copy(pos);
       if (GAME.Input.isRemote(player.source)) player.healCue = { id: mate.id, at: performance.now() };
@@ -11681,7 +11816,7 @@ GAME.CONFIG = {
       hook.line.geometry.setFromPoints([shipPos.clone(), pk.root.position.clone()]);
       hook.tip.position.copy(pk.root.position);
       if (dist < 0.3) {
-        GAME.Weapons.collectPickup(pk, player);
+        if (hook.target.kind === "life") GAME.Lives.collect(player); else GAME.Weapons.collectPickup(pk, player);
         cancelHook(player);
       }
       return;
@@ -11742,7 +11877,7 @@ GAME.CONFIG = {
 
   GAME.Grapple = {
     lineList, puppetLines,
-    healLinked, update, resetAll, cancelHookFor: cancelHook };
+    healLinked, healCap, update, resetAll, cancelHookFor: cancelHook };
 })();
 
 
@@ -12571,7 +12706,7 @@ GAME.CONFIG = {
     }
   }
 
-  function spawnSwirl_mirrored(position) {
+  function spawnSwirl_mirrored(position, radius) {
     const mk = (dir) => new THREE.Mesh(teleportRingGeo, new THREE.MeshBasicMaterial({
       color: TELEPORT_HOLO, transparent: true, opacity: 0.9, side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending, depthWrite: false,
@@ -12580,7 +12715,7 @@ GAME.CONFIG = {
     ringA.position.copy(position); ringB.position.copy(position);
     ringA.scale.setScalar(0.01); ringB.scale.setScalar(0.01);
     scene.add(ringA, ringB);
-    teleportSwirls.push({ ringA, ringB, life: 0.45, maxLife: 0.45, maxRadius: CONFIG.teleportRippleRadius });
+    teleportSwirls.push({ ringA, ringB, life: 0.45, maxLife: 0.45, maxRadius: radius || CONFIG.teleportRippleRadius });
   }
 
   function updateTeleportSwirls(dt) {
@@ -12603,34 +12738,134 @@ GAME.CONFIG = {
 
   // The wormhole's swirl and the streak between its ends are drawn and gone,
   // so they travel as one-shots like the sword's flashes.
-  function spawnSwirl(pos) {
-    noteBurst2("swirl", pos);
-    return spawnSwirl_mirrored(pos);
+  function spawnSwirl(pos, radius) {
+    noteBurst2("swirl", pos, null, 0, radius || CONFIG.teleportRippleRadius);
+    return spawnSwirl_mirrored(pos, radius);
   }
   function spawnTeleportTrail(from, to) {
     noteBurst2("tptrail", from, to);
     return spawnTeleportTrail_mirrored(from, to);
   }
 
-  function doTeleport(player, powerMul) {
-    const bounds = GAME.getPlayBounds();
-    const from = player.obj.mesh.position.clone();
-    const toX = THREE.MathUtils.lerp(bounds.minX, bounds.maxX, CONFIG.teleportXFraction);
-    const toY = THREE.MathUtils.lerp(bounds.minY, bounds.maxY, Math.random());
-    player.obj.mesh.position.set(toX, toY, 0);
-    player.velocity.set(0, 0);
-
-    const r = CONFIG.teleportRippleRadius * (powerMul || 1);
-    for (const [x, y] of [[from.x, from.y], [toX, toY]]) {
-      GAME.Enemies.damageCircle(x, y, r, 999);
-      GAME.Enemies.clearBulletsInRadius(x, y, r);
-      GAME.Hazards.damageCircle(x, y, r);
-      spawnSwirl(new THREE.Vector3(x, y, 0));
+  // Hold Special and a landing mark comes out ahead of the ship; the aim stick
+  // walks it about. Let go and you are there: a landing that destroys whatever
+  // is under it, then a ripple running out past that, which hurts nobody but
+  // leaves ships dead in space and throws everything outwards.
+  //
+  // Linked ships go together, whoever pressed it. They can't go as far, and
+  // the ripple stays close: a whole ship landing on the enemy's heads from
+  // across the screen was too much.
+  const teleHolds = new Map();          // player -> { group, kill, warp, dot, off }
+  const teleGroup = (p) => (p.formation && p.formation.members.length > 1 ? p.formation.members : [p]);
+  function teleSpec(player) {
+    const L = player.upg.teleport || 0, n = teleGroup(player).length, len = CONFIG.shipLength;
+    const range = (n > 1 ? CONFIG.teleportRangeLinked : CONFIG.teleportRange) * (1 + CONFIG.teleportRangePerLevel * L);
+    const kill = n > 1 ? CONFIG.shipStackSpacing * (n - 1) / 2 + 0.8 + 0.15 * L
+      : CONFIG.teleportImpactLengths * len * (1 + CONFIG.teleportImpactPerLevel * L);
+    return { range, kill, warp: kill + (n > 1 ? CONFIG.teleportWarpLinked + 0.5 * L : CONFIG.teleportWarpLengths) * len };
+  }
+  // Where the middle of the ship (or ships) is.
+  function teleFrom(player) {
+    const g = teleGroup(player); let x = 0, y = 0;
+    for (const m of g) { x += m.obj.mesh.position.x; y += m.obj.mesh.position.y; }
+    return { x: x / g.length, y: y / g.length };
+  }
+  const markMat = (o) => new THREE.MeshBasicMaterial({ color: TELEPORT_HOLO, transparent: true, opacity: o, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
+  const markGeo = { ring: new THREE.RingGeometry(0.965, 1, 64), arc: new THREE.RingGeometry(0.9, 1, 16, 1, 0, Math.PI / 3), disc: new THREE.CircleGeometry(1, 48), line: new THREE.PlaneGeometry(1, 0.035) };
+  function buildTeleMark() {
+    const group = new THREE.Group(), add = (geo, o) => { const m = new THREE.Mesh(geo, markMat(o)); group.add(m); return m; };
+    const kill = new THREE.Group(); group.add(kill);
+    for (let i = 0; i < 3; i++) { const m = new THREE.Mesh(markGeo.arc, markMat(0.95)); m.rotation.z = i * Math.PI * 2 / 3; kill.add(m); }
+    const disc = add(markGeo.disc, 0.13), warp = add(markGeo.ring, 0.28), line = add(markGeo.line, 0.4), dot = add(markGeo.disc, 0.9); dot.scale.setScalar(0.09);
+    scene.add(group);
+    return { group, kill, disc, warp, line, dot };
+  }
+  function dropTeleMark(player) {
+    const h = teleHolds.get(player); if (!h) return;
+    scene.remove(h.group); h.group.traverse((o) => { if (o.material) o.material.dispose(); }); teleHolds.delete(player);
+  }
+  function placeTeleMark(h, from, x, y, killR, warpR) {
+    const T = performance.now() / 1000, dx = x - from.x, dy = y - from.y, d = Math.hypot(dx, dy);
+    h.at = { x, y, killR, warpR };
+    h.kill.position.set(x, y, 0.05); h.kill.scale.setScalar(killR * (1 + 0.03 * Math.sin(T * 9))); h.kill.rotation.z = T * 2.2;
+    h.disc.position.set(x, y, 0.04); h.disc.scale.setScalar(killR);
+    h.warp.position.set(x, y, 0.04); h.warp.scale.setScalar(killR + (warpR - killR) * (0.25 + 0.75 * ((T * 0.9) % 1))); h.warp.material.opacity = 0.4 * (1 - (T * 0.9) % 1);
+    h.dot.position.set(x, y, 0.05);
+    h.line.position.set(from.x + dx / 2, from.y + dy / 2, 0.03); h.line.rotation.z = Math.atan2(dy, dx); h.line.scale.set(Math.max(0.01, d), 1, 1);
+  }
+  function aimTeleport(player, dt) {
+    const spec = teleSpec(player), from = teleFrom(player), aim = GAME.Input.getAim(player.source), am = Math.hypot(aim.x, aim.y), b = GAME.getPlayBounds();
+    let h = teleHolds.get(player);
+    if (!h) {
+      h = buildTeleMark(); teleHolds.set(player, h);
+      const dir = am > 0.3 ? { x: aim.x / am, y: aim.y / am } : { x: GAME.isBot(player.source) ? -1 : 1, y: 0 };
+      h.off = { x: dir.x * spec.range * 0.5, y: dir.y * spec.range * 0.5 };
     }
-    spawnTeleportTrail(from, new THREE.Vector3(toX, toY, 0));
+    if (am > 0.15) { h.off.x += aim.x * CONFIG.teleportMarkSpeed * dt; h.off.y += aim.y * CONFIG.teleportMarkSpeed * dt; }
+    const d = Math.hypot(h.off.x, h.off.y); if (d > spec.range) { h.off.x *= spec.range / d; h.off.y *= spec.range / d; }
+    const tall = CONFIG.shipStackSpacing * (teleGroup(player).length - 1) / 2;
+    const x = THREE.MathUtils.clamp(from.x + h.off.x, b.minX, b.maxX), y = THREE.MathUtils.clamp(from.y + h.off.y, Math.min(0, b.minY + tall), Math.max(0, b.maxY - tall));
+    h.off.x = x - from.x; h.off.y = y - from.y;
+    placeTeleMark(h, from, x, y, spec.kill, spec.warp);
+  }
+
+  function doTeleport(player) {
+    const h = teleHolds.get(player), spec = teleSpec(player), from = teleFrom(player), group = teleGroup(player).slice();
+    const off = h ? h.off : { x: spec.range * 0.5, y: 0 };
+    dropTeleMark(player);
+    // Never into a wall: back along the line until every ship has room.
+    let k = 1;
+    const fits = (q) => group.every((m) => !GAME.Terrain.blocked(m.obj.mesh.position.x + off.x * q, m.obj.mesh.position.y + off.y * q, 0.3));
+    while (k > 0 && !fits(k)) k -= 0.04;
+    k = Math.max(0, k);
+    const to = { x: from.x + off.x * k, y: from.y + off.y * k };
+    for (const m of group) {
+      GAME.Grapple.cancelHookFor(m); m.dockAnim = null;
+      m.obj.mesh.position.x += off.x * k; m.obj.mesh.position.y += off.y * k; m.velocity.set(0, 0);
+      m.swordT = Math.max(m.swordT || 0, 0.35);         // a beat to see where you are
+    }
+    GAME.Enemies.clearBulletsInRadius(from.x, from.y, CONFIG.teleportRippleRadius);
+    spawnSwirl(new THREE.Vector3(from.x, from.y, 0));
+    spawnTeleportTrail(new THREE.Vector3(from.x, from.y, 0), new THREE.Vector3(to.x, to.y, 0));
+    GAME.Enemies.damageCircle(to.x, to.y, spec.kill, 999);
+    GAME.Enemies.clearBulletsInRadius(to.x, to.y, spec.kill);
+    GAME.Hazards.damageCircle(to.x, to.y, spec.kill);
+    spawnSwirl(new THREE.Vector3(to.x, to.y, 0), spec.kill);
+    noteBurst2("warp", to, { x: spec.kill, y: 0 }, 0, spec.warp); spawnWarp_mirrored(to.x, to.y, spec.kill, spec.warp);
+    ripples.push({ x: to.x, y: to.y, r0: spec.kill, r1: spec.warp, t: 0, hit: new Set() });
     GAME.Audio.teleport();
   }
 
+  // The ripple: what you see, and (on the host) what it does as it passes.
+  let ripples = [], warps = [];
+  const WARP_TIME = 0.55;
+  function spawnWarp_mirrored(x, y, r0, r1) {
+    for (let i = 0; i < 4; i++) {
+      const m = new THREE.Mesh(teleportRingGeo, markMat(0)); m.material.color.setHex(i % 2 ? 0xffffff : TELEPORT_HOLO); m.position.set(x, y, 0.06); scene.add(m);
+      warps.push({ m, t: -i * 0.07, r0: r0 * 0.6, r1: r1 * (1 - i * 0.05), o: 0.85 - i * 0.17 });
+    }
+  }
+  function updateWarps(dt) {
+    for (let i = warps.length - 1; i >= 0; i--) {
+      const w = warps[i]; w.t += dt; const k = w.t / WARP_TIME;
+      if (k >= 1) { scene.remove(w.m); w.m.material.dispose(); warps.splice(i, 1); continue; }
+      const e = k <= 0 ? 0 : 1 - Math.pow(1 - k, 2.2), wob = 1 + 0.03 * Math.sin(w.t * 60);
+      w.m.scale.set((w.r0 + (w.r1 - w.r0) * e) * wob, (w.r0 + (w.r1 - w.r0) * e) / wob, 1); w.m.material.opacity = k <= 0 ? 0 : w.o * (1 - k);
+    }
+  }
+  function updateRipples(dt) {
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const r = ripples[i]; r.t += dt; const k = Math.min(1, r.t / WARP_TIME), rad = r.r0 + (r.r1 - r.r0) * (1 - Math.pow(1 - k, 2.2));
+      GAME.Enemies.warpAt(r.x, r.y, rad, r.r1, r.hit);
+      GAME.Hazards.shoveFrom(r.x, r.y, rad, r.r1, r.hit);
+      if (k >= 1) ripples.splice(i, 1);
+    }
+  }
+  function clearTeleports() {
+    for (const p of [...teleHolds.keys()]) dropTeleMark(p);
+    for (const w of warps) { scene.remove(w.m); w.m.material.dispose(); }
+    warps = []; ripples = [];
+  }
 
   // --- Light sword ---------------------------------------------------------
   //
@@ -12788,7 +13023,9 @@ GAME.CONFIG = {
     h.group.position.set(pos.x, pos.y, pos.z);
     h.arrow.rotation.z = Math.atan2(h.dir.y, h.dir.x);
     h.group.rotation.z = 0;
-    h.edge.scale.setScalar(0.94 + 0.06 * Math.sin(performance.now() * 0.012));   // it hums
+    const long = player.formation && player.formation.members.length > 1 || player.linkedView ? CONFIG.swordLinkedArcMul : 1;   // linked ships carry a longer one
+    h.edge.scale.setScalar(long * (0.94 + 0.06 * Math.sin(performance.now() * 0.012)));   // it hums
+    h.ring.scale.setScalar(long);
     h.ring.material.opacity = 0.11 + 0.07 * Math.sin(performance.now() * 0.006);
   }
 
@@ -13279,10 +13516,19 @@ GAME.CONFIG = {
 
       // Always read the edge so it stays accurate, then decide whether to act.
       const pressed = GAME.Input.isSpecialPressedEdge(p.source);
-      if (swordUp) continue;     // the sword already had its say this frame
+      if (swordUp) { dropTeleMark(p); continue; }     // the sword already had its say this frame
       // Semi-auto: holding the button through one use must not roll straight
       // on into the next weapon in the stack. The latch clears on release.
       if (!GAME.Input.isSpecialHeld(p.source)) p.specialLatch = false;
+      // Teleport is held too: the mark is out while the button is, and letting
+      // go is the jump. Swapping weapons or dying puts it away unused.
+      const teleReady = p.weapons.length && p.weapons[0].type === "teleport" && p.state === "ALIVE";
+      if (teleReady && !p.specialLatch && !emps.some((e) => e.owner === p)) {
+        if (GAME.Input.isSpecialHeld(p.source)) aimTeleport(p, dt);
+        else if (teleHolds.has(p)) { consumeAmmo(p); doTeleport(p); }
+        continue;
+      }
+      dropTeleMark(p);
       if (p.specialLatch || !pressed || p.state !== "ALIVE") continue;
       p.specialLatch = true;
 
@@ -13303,9 +13549,6 @@ GAME.CONFIG = {
         if (!beams.some((b) => b.player === p)) { startBeam(p, powerMul); consumeAmmo(p); }
       } else if (slot.type === "nuke") {
         launchNuke(p, powerMul);
-        consumeAmmo(p);
-      } else if (slot.type === "teleport") {
-        doTeleport(p, powerMul);
         consumeAmmo(p);
       } else if (slot.type === "emp") {
         launchEmp(p, powerMul);
@@ -13330,6 +13573,8 @@ GAME.CONFIG = {
     updateShields(dt);
     updateTeleportTrails(dt);
     updateTeleportSwirls(dt);
+    updateWarps(dt);
+    updateRipples(dt);
     updateSwordHolds(dt);
     updateSwordDashes(dt);
     updateSwordSweeps(dt);
@@ -13351,6 +13596,7 @@ GAME.CONFIG = {
     for (const b of mineBlasts) { scene.remove(b.ring); b.ring.material.dispose(); }
     for (const s of shields) { scene.remove(s.mesh); s.mesh.material.dispose(); }
     clearSwordState();
+    clearTeleports();
     for (const t of teleportTrails) for (const puff of t.puffs) { scene.remove(puff); puff.material.dispose(); }
     for (const s of teleportSwirls) {
       scene.remove(s.ringA, s.ringB);
@@ -13450,7 +13696,9 @@ GAME.CONFIG = {
       } else if (b.k === "text") {
         GAME.Effects.raw.floatText(new THREE.Vector3(b.x, b.y, 0), b.a, b.b);
       } else if (b.k === "swirl") {
-        spawnSwirl_mirrored(new THREE.Vector3(b.x, b.y, 0));
+        spawnSwirl_mirrored(new THREE.Vector3(b.x, b.y, 0), b.r);
+      } else if (b.k === "warp") {
+        spawnWarp_mirrored(b.x, b.y, b.x2, b.r);
       } else if (b.k === "tptrail") {
         spawnTeleportTrail_mirrored(new THREE.Vector3(b.x, b.y, 0), new THREE.Vector3(b.x2, b.y2, 0));
       } else if (b.k === "swordarc") {
@@ -13531,6 +13779,7 @@ GAME.CONFIG = {
     updateSwordSweeps(dt);
     updateTeleportTrails(dt);
     updateTeleportSwirls(dt);
+    updateWarps(dt);
     updateEmpBlasts(dt);
     updateMineBlasts(dt);
     for (const e of emps.concat([...views.values()].filter((v) => v.k === SP.emp).map((v) => v.o))) { e.mesh.rotation.z += 4 * dt; updateEmpStatic(e); }
@@ -13577,7 +13826,9 @@ GAME.CONFIG = {
     return { sh: p.shieldTimer > 0 ? Math.round(p.shieldTimer * 100) / 100 : 0,
              sq: p.shieldTimer > 0 ? Math.round((p.shieldPower || 1) * 100) / 100 : 1,
              si: p.shieldHit && performance.now() - p.shieldHit < 120 ? 1 : 0,
-             sw: h ? Math.round(Math.atan2(h.dir.y, h.dir.x) * 100) / 100 : null };
+             sw: h ? Math.round(Math.atan2(h.dir.y, h.dir.x) * 100) / 100 : null,
+             tm: (() => { const t = teleHolds.get(p); if (!t || !t.at) return 0; const f = teleFrom(p), q = (v) => Math.round(v * 100) / 100;
+               return [q(t.at.x), q(t.at.y), q(t.at.killR), q(t.at.warpR), q(f.x), q(f.y)]; })() };
   }
   function puppetShipSpecials(p, st) {
     if (!st) return;
@@ -13588,6 +13839,10 @@ GAME.CONFIG = {
       scene.add(mesh);
       shields.push({ player: p, mesh, powerMul: 1 });
     }
+    if (st.tm) {
+      if (!teleHolds.has(p)) teleHolds.set(p, buildTeleMark());
+      placeTeleMark(teleHolds.get(p), { x: st.tm[4], y: st.tm[5] }, st.tm[0], st.tm[1], st.tm[2], st.tm[3]);
+    } else dropTeleMark(p);
     const h = swordHolds.get(p);
     if (st.sw === null || st.sw === undefined) { if (h) dropSwordHold(p); return; }
     if (!h) { swordHolds.set(p, buildSwordHold(p)); }
@@ -14605,6 +14860,7 @@ GAME.CONFIG = {
     ITEMS.push({ id: t, group: "Special weapons", name: SPECIAL_NAMES[t], kind: "special", max: 3, costs: [1, 1, 2],
       desc: t === "emp" ? ["35% wider blast, +1 max ammo.", "75% wider blast, +2 max ammo.", "More than twice as wide, +3 max ammo."]
         : t === "shield" ? ["Bigger bubble that rams 25% harder, +1 max ammo.", "Bigger still, 50% harder, +2 max ammo.", "Biggest, 75% harder, +3 max ammo."]
+        : t === "teleport" ? ["Bigger landing and ripple, longer jump, +1 max ammo.", "Bigger and longer still, +2 max ammo.", "Biggest landing, longest jump, +3 max ammo."]
         : ["+25% power, +1 max ammo.", "+50% power, +2 max ammo.", "+75% power, +3 max ammo."] });
   }
   ITEMS.push({ id: "sword", group: "Special weapons", name: SPECIAL_NAMES.sword, kind: "special", max: 3, costs: [1, 1, 2],
@@ -14617,7 +14873,7 @@ GAME.CONFIG = {
     { id: "engine", group: "Ship", name: "Engines", kind: "util", max: 3, costs: [1, 1, 2],
       desc: ["+12% speed.", "+24% speed.", "+36% speed."] },
     { id: "grapple", group: "Ship", name: "Grapple", kind: "util", max: 3, costs: [1, 1, 2],
-      desc: ["Faster hook and reel, longer reach.", "Faster still, harder throws.", "Fastest, longest reach."] },
+      desc: ["Heals teammates all the way instead of half. Faster hook, longer reach.", "Heals twice as fast. Faster still, harder throws.", "Fastest hook, longest reach."] },
     { id: "ammo", group: "Ship", name: "Ammo Share", kind: "util", max: 3, costs: [1, 1, 2],
       desc: ["When you grab an ability, linked teammates holding a special get +1 ammo.", "Nearby teammates get it too.", "+2 ammo over a wider range."] },
   );
@@ -14769,7 +15025,7 @@ GAME.CONFIG = {
     s.cursor = idx;
     const row = ROWS[idx];
     if (row.ready) { s.ready = !s.ready; GAME.Audio.waveStart(); render(s); checkDone(); return; }
-    s.ready = false;
+    s.ready = p.state === "OUT";
     if (row.pick) {
       if (pickIdx !== undefined) s.pick = pickIdx;
       const item = PRIMS[s.pick], st = pickStatus(p, item);
@@ -14820,7 +15076,7 @@ GAME.CONFIG = {
     p.upg.primary = h.prevPrimary;
     if (p.upg.primary !== "energy" && !p.upg[p.upg.primary]) p.upg.primary = "energy";
     s.pick = Math.max(0, PRIMS.findIndex((it) => it.id === p.upg.primary));
-    s.ready = false;
+    s.ready = p.state === "OUT";
     GAME.Audio.shieldDown();
     GAME.Players.refreshChip(p);
     render(s);
@@ -14828,7 +15084,7 @@ GAME.CONFIG = {
 
   function render(s) {
     const p = s.player, el = s.el;
-    let html = '<header><span class="fp-id">P' + p.id + (GAME.isBot(p.source) ? ' <small>BOT</small>' : "") + '</span><span class="fp-art">' + ART + "<b>" + p.artifacts + "</b></span></header><div class=\"fp-rows\">";
+    let html = '<header><span class="fp-id">P' + p.id + (GAME.isBot(p.source) ? ' <small>BOT</small>' : "") + (p.state === "OUT" ? ' <small>OUT OF LIVES</small>' : "") + '</span><span class="fp-art">' + ART + "<b>" + p.artifacts + "</b></span></header><div class=\"fp-rows\">";
     let group = "";
     ROWS.forEach((row, i) => {
       if (row.ready) return;
@@ -14958,8 +15214,7 @@ GAME.CONFIG = {
     document.body.appendChild(el);
     const grid = el.querySelector(".forge-grid");
     forge = { el, grid, footer: el.querySelector(".forge-foot"), sessions: new Map(), onDone, closing: false };
-    for (const p of GAME.Players.list()) {
-      if (p.state === "OUT") continue;
+    for (const p of GAME.Players.list()) {              // everyone, lost ships too: what they built is still theirs
       const panel = document.createElement("section");
       panel.className = "fpanel";
       panel.style.setProperty("--pc", css(p.color));
@@ -14971,6 +15226,7 @@ GAME.CONFIG = {
         if (b) activate(s, +b.dataset.i, b.dataset.p !== undefined ? +b.dataset.p : undefined);
       });
       forge.sessions.set(p, s);
+      if (p.state === "OUT") { s.ready = true; panel.classList.add("is-out"); }   // nobody waits on them
       if (GAME.isBot(p.source)) { if (!GAME.autopilot.has(p.source)) autoShop(s); s.ready = true;   // an absent player's artifacts are theirs to spend
         panel.classList.add("is-bot"); }
       render(s);
@@ -14987,7 +15243,10 @@ GAME.CONFIG = {
     forge = null;
   }
 
+  // B on a pad, here or at the far end of a line. (Escape is pause.)
+  function backPress(src) { return src !== "keyboard" && src !== "touch" && GAME.Input.isBackPressedEdge(src); }
   function dpad(source, i) {
+    if (GAME.Input.isRemote(source)) return GAME.Input.remotePad(source) === i;
     if (typeof source !== "number") return false;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     const pad = pads && pads[source];
@@ -15002,7 +15261,7 @@ GAME.CONFIG = {
         const src = p.source;
         if (p.state === "OUT" || GAME.isBot(src)) continue;
         if (GAME.Input.isJoinPressedEdge(src)) { takeOffer(); return; }
-        if (GAME.Input.isDodgePressedEdge(src) || GAME.Input.isConnectPressedEdge(src)) { closeOffer(); return; }
+        if (GAME.Input.isDodgePressedEdge(src) || backPress(src)) { closeOffer(); return; }
       }
       return;
     }
@@ -15028,7 +15287,11 @@ GAME.CONFIG = {
         const wire = panels.find((q) => q[0] === p.id);
         if (wire) [, s.cursor, s.pick, s.ready] = [0, wire[1], wire[2], !!wire[3]];
         const mark = p.artifacts + "|" + JSON.stringify(p.upg) + "|" + s.cursor + "|" + s.pick + "|" + (s.ready ? 1 : 0);
-        if (mark !== s.netMark) { s.netMark = mark; render(s); }
+        if (mark !== s.netMark) {
+          const moved = s.wasAt !== s.cursor; s.wasAt = s.cursor;
+          s.netMark = mark; render(s);
+          if (moved && p.id === GAME.Net.myShipId()) { const sel = s.el.querySelector(".sel"); if (sel) sel.scrollIntoView({ block: "nearest" }); }
+        }
       }
       checkDone();                           // keeps "Waiting for…" honest
       return;
@@ -15057,7 +15320,8 @@ GAME.CONFIG = {
       const fireEdge = fire && !s.fireWas;
       s.fireWas = fire;
       if (GAME.Input.isJoinPressedEdge(src) || fireEdge) activate(s, s.cursor);
-      if (GAME.Input.isDodgePressedEdge(src)) undo(s);
+      const back = backPress(src);
+      if (GAME.Input.isDodgePressedEdge(src) || back) undo(s);
     }
   }
   function move(s, dir) {
@@ -15378,7 +15642,7 @@ GAME.CONFIG = {
     if (b.healTarget) {
       const h = b.healTarget;
       b.healT -= dt;
-      const done = h.state !== "ALIVE" || h.hp >= CONFIG.maxHealth || b.healT <= 0 || h.obj.mesh.position.distanceTo(pos) > CONFIG.grappleRange * 1.3;
+      const done = h.state !== "ALIVE" || h.hp >= GAME.Grapple.healCap(p) - 1e-3 || b.healT <= 0 || h.obj.mesh.position.distanceTo(pos) > CONFIG.grappleRange * 1.2;
       if (done) { b.healTarget = null; b.healCd = 3; return false; }
       const hp = h.obj.mesh.position;
       const d = Math.hypot(hp.x - pos.x, hp.y - pos.y) || 1;
@@ -15930,7 +16194,10 @@ GAME.CONFIG = {
     if (!list.length) { cur.el = null; paint(list); return; }
     const sources = ["keyboard", ...GAME.Input.connectedGamepadIndices()];
     for (const src of sources) {
-      const mv = GAME.Input.getMovement(src), aim = GAME.Input.getAim(src);
+      // In the lobby the left stick (or WASD) is flying the ship: the d-pad,
+      // the right stick and the arrow keys are left for the menu.
+      const flying = GAME.lobbyPilots && document.body.dataset.state === "MENU" && !document.getElementById("intro-ask") && GAME.lobbyPilots(src);
+      const mv = flying ? { x: 0, y: 0 } : GAME.Input.getMovement(src), aim = GAME.Input.getAim(src);
       let y = Math.abs(mv.y) > Math.abs(aim.y) ? mv.y : aim.y;
       let x = Math.abs(mv.x) > Math.abs(aim.x) ? mv.x : aim.x;
       if (typeof src === "number") {
@@ -16087,6 +16354,7 @@ GAME.CONFIG = {
       s.joined = false; s.slot = -1; s.tag.style.opacity = 0; s.launchV = 0; s.from = null;
       s.start = 0.15 * i + Math.random() * 0.2;
       s.g.position.set(s.far.x * 1.6, s.far.y + 6, -320 - Math.random() * 60);
+      s.base = s.g.position.clone(); park(s);
       s.g.visible = true;
     });
     if (GAME.Sounds && GAME.Sounds.has("title")) GAME.Sounds.play("title");
@@ -16094,11 +16362,18 @@ GAME.CONFIG = {
   // lobby entries: humans first (join order), then bots. Ship i = player i+1.
   function setLobby(entries) {
     lobby = entries.slice(0, ships.length);
+    // Seats shuffle along when somebody joins or leaves: take your place in the air with you.
+    const was = new Map(ships.filter((s) => s.joined && s.seat).map((s) => [s.seat, { ox: s.ox, oy: s.oy, vx: s.vx, vy: s.vy, spin: s.spin, spinDir: s.spinDir }]));
+    ships.forEach((s, i) => {
+      const seat = lobby[i] ? lobby[i].seat || "bot" + i : null;
+      if (seat === s.seat) return;
+      s.seat = seat; park(s); if (was.has(seat)) Object.assign(s, was.get(seat));
+    });
     ships.forEach((s, i) => {
       const e = lobby[i];
       const was = s.joined;
       s.joined = !!e; s.slot = e ? i : -1;
-      s.label = e ? "P" + (i + 1) + (e.bot ? "<small>BOT</small>" : e.remote ? "<small>ONLINE</small>" : "") : "";
+      s.label = e ? "P" + (i + 1) + (e.bot ? "<small>BOT</small>" : e.you ? "<small>YOU</small>" : e.remote ? "<small>ONLINE</small>" : "") : "";
       if (s.joined && !was) GAME.Effects && GAME.Audio.pickup && GAME.Audio.pickup();
     });
   }
@@ -16107,6 +16382,45 @@ GAME.CONFIG = {
     const spread = Math.min(2.4, 17 / n);
     return new THREE.Vector3((s.slot - (n - 1) / 2) * spread, -2.5 + Math.sin(s.slot * 1.7) * 0.2, -12 - (s.slot % 2) * 1.2);
   }
+  // --- Flying about while you wait -------------------------------------------
+  // Every pilot in the lobby has the stick: they can fly round the screen,
+  // roll and shoot at nothing. The host works it out, guests are shown it.
+  const bolts = [], boltGeo = new THREE.CylinderGeometry(0.035, 0.05, 1.5, 8); boltGeo.rotateX(Math.PI / 2);
+  function park(s) { s.ox = s.oy = s.vx = s.vy = s.spin = 0; s.spinDir = 1; s.shots = 0; s.fireT = 0; }
+  function shootFrom(s) {
+    s.shots = (s.shots + 1) % 1000;
+    const m = new THREE.Mesh(boltGeo, new THREE.MeshBasicMaterial({ color: CONFIG.playerColors[s.i], transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+    m.material.toneMapped = false; m.position.copy(s.g.position); m.position.z += 1.2; scene.add(m); bolts.push(m);
+    GAME.Audio.playerShot && GAME.Audio.playerShot();
+  }
+  const room = () => ({ x: 5.4 * Math.min(1.9, camera.aspect), top: 3.6, low: -5.1 });
+  function fly(i, inp, dt) {
+    const s = ships[i]; if (!s || !s.joined || launching) return;
+    const near = nearSpot(s), R = room();
+    s.vx += (inp.x * 9 - s.vx) * Math.min(1, dt * 6); s.vy += (inp.y * 7 - s.vy) * Math.min(1, dt * 6);
+    s.ox += s.vx * dt; s.oy += s.vy * dt;
+    const x = THREE.MathUtils.clamp(near.x + s.ox, -R.x, R.x), y = THREE.MathUtils.clamp(near.y + s.oy, R.low, R.top);
+    if (x !== near.x + s.ox) { s.ox = x - near.x; s.vx = 0; } if (y !== near.y + s.oy) { s.oy = y - near.y; s.vy = 0; }
+    if (inp.dodge && s.spin <= 0) { s.spin = 1; s.spinDir = s.vx < -0.5 ? -1 : 1; GAME.Audio.dodge && GAME.Audio.dodge(); }
+    s.fireT -= dt; if (inp.fire && s.fireT <= 0) { s.fireT = 0.17; shootFrom(s); }
+    // Ships nudge each other apart rather than sitting in the same place.
+    if (s.base.z > -18) for (const q of ships) if (q !== s && q.joined && q.base.z > -18) {
+      const dx = s.g.position.x - q.g.position.x, dy = s.g.position.y - q.g.position.y, d = Math.hypot(dx, dy);
+      if (d < 1.5 && d > 0.001) { const f = (1.5 - d) * 22 * dt; s.vx += dx / d * f * 3; s.vy += dy / d * f * 3; if (q.seat && !/^bot/.test(q.seat)) { q.vx -= dx / d * f * 3; q.vy -= dy / d * f * 3; } }
+    }
+  }
+  const q2 = (v) => Math.round(v * 100) / 100;
+  function net() { return ships.filter((s) => s.joined).map((s) => [s.seat, q2(s.ox), q2(s.oy), q2(s.vx), q2(s.vy), q2(s.spin), s.spinDir, s.shots]); }
+  function mirror(rows, dt) {
+    rows.forEach((r, i) => {
+      const s = ships[i]; if (!s || !s.joined) return;
+      const k = Math.min(1, dt * 18);
+      s.ox += (r[1] - s.ox) * k; s.oy += (r[2] - s.oy) * k; s.vx = r[3]; s.vy = r[4];
+      if (r[5] > 0 && s.spin <= 0 && r[5] > 0.5) { s.spin = r[5]; s.spinDir = r[6]; }
+      if (r[7] !== s.shots) { const first = s.heardShots === undefined; s.heardShots = 1; if (!first) shootFrom(s); s.shots = r[7]; }
+    });
+  }
+
   function launch(cb) {
     if (launching) return;
     launching = 0.001; onLaunched = cb;
@@ -16159,7 +16473,13 @@ GAME.CONFIG = {
         const bob = Math.sin(t * 1.6 + s.phase) * (s.joined ? 0.12 : 0.35);
         tmp.copy(target); tmp.y += bob;
         const k = 1 - Math.exp(-dt * (s.joined ? 3.2 : 1.1));
-        m.position.lerp(tmp, k);
+        s.base.lerp(tmp, k); m.position.copy(s.base);
+        if (s.joined && !launching) {
+          m.position.x += s.ox; m.position.y += s.oy;
+          if (s.spin > 0) s.spin = Math.max(0, s.spin - dt / 0.55);
+          bank = -s.vx * 0.085 - s.spinDir * Math.PI * 2 * (1 - Math.pow(1 - (1 - s.spin), 2)) * (s.spin > 0 ? 1 : 0);
+          pitch += -s.vy * 0.05; yawAdd = s.vx * 0.03;
+        }
       }
       // Flying straight at us, turned just enough to show the ship's side.
       const yaw = -Math.PI / 2 + 0.14 + Math.sin(t * 0.7 + s.phase) * 0.02;
@@ -16175,6 +16495,7 @@ GAME.CONFIG = {
         s.tag.style.opacity = 1;
       } else s.tag.style.opacity = 0;
     }
+    for (let i = bolts.length - 1; i >= 0; i--) { const b = bolts[i]; b.position.z += 55 * dt; if (b.position.z > 1) { scene.remove(b); b.material.dispose(); bolts.splice(i, 1); } }
     if (launching) {
       launching += dt;
       if (launching > LAUNCH_TIME - 0.3) { flashEl.style.transition = "opacity 0.25s ease"; flashEl.style.opacity = 1; }
@@ -16195,7 +16516,7 @@ GAME.CONFIG = {
     for (const s of ships) s.tag.style.opacity = 0;
     flashEl.style.transition = "opacity 0.6s ease"; flashEl.style.opacity = 0; // flash fades into the level
   }
-  GAME.Title = { scene, camera, show, hide, update, setLobby, launch, isLaunching: () => launching > 0 };
+  GAME.Title = { scene, camera, show, hide, update, setLobby, launch, fly, net, mirror, ships: () => ships, isLaunching: () => launching > 0 };
 })();
 
 
@@ -16807,7 +17128,7 @@ GAME.CONFIG = {
     ["emp", "*EMP*: {special} to launch it, {special} again to set it off", "The EMP. Launch it, then press again to set it off. It stuns whatever it catches."],
     ["mine", "*Mines*: {special} to drop one, then lead ships into it", "Mines. Drop one and let the enemy find it."],
     ["shield", "*Shield*: {special}, then *ram* the drones", "The shield. For six seconds you ARE the weapon. Go hit something."],
-    ["teleport", "*Teleport*: {special} to blink ahead. The shockwave wrecks ships", "Teleport. You go there, very suddenly, and anyone standing there regrets it."],
+    ["teleport", "*Teleport*: hold {special}, aim with {the arrow keys|the right stick|your thumb}, let go to jump", "Teleport. You go there, very suddenly, and anyone standing there regrets it."],
     ["sword", "*Light sword*: aim, {special}, and cut straight through", "The light sword. No, I don't know how it works in space either."],
   ];
   function* rack() {
@@ -16900,16 +17221,16 @@ GAME.CONFIG = {
     yield* scene([["pip", "AAAH! I'M ON FIRE! AM I ON FIRE?!"], ["gary", "Don't look at ME! My guns are OFF!"], ["bixby", "...That was me. I was cleaning the turret. Pilot! Heal Pip, quickly!"]]);
     goal(device() === "touch" ? "Steer your *hook* onto Pip with the {grapple}, then tap {heal}" : "Hold {grapple}, steer the *hook* onto Pip with {aim}, then press {heal}");
     let linked = false;
-    while (!pip || pip.hp < CONFIG.maxHealth) {
+    while (!pip || pip.hp < GAME.Grapple.healCap(me()) - 0.01) {
       if (!pip || !GAME.Players.list().includes(pip) || pip.state !== "ALIVE") { sendPipHome(); callPip(0.42, 0.62); if (pip) { pip.state = "ALIVE"; GAME.Players.takeDamage(pip, CONFIG.maxHealth); } }
       const h = me().hook;
-      if (h && h.state === "HEALING" && !linked) { linked = true; goal("Stay close until Pip is *fully repaired*"); bark("pip", "Ooh! It tickles!"); }
+      if (h && h.state === "HEALING" && !linked) { linked = true; goal("Stay close until Pip is *patched up*"); bark("pip", "Ooh! It tickles!"); }
       if (linked && !(h && h.state === "HEALING")) { linked = false; goal(device() === "touch" ? "Hook Pip again with the {grapple}, then tap {heal}" : "Hook Pip again with {grapple} and {aim}, then press {heal}"); }
       me().healFuel = Math.max(me().healFuel || 0, 2);
       yield;
     }
     goal(null); GAME.Grapple.cancelHookFor(me()); GAME.Audio.stageClear();
-    yield* scene([["pip", "All better! I love space!"], ["bixby", "Healing works even when a teammate is flashing red, but only once per life. So don't count on it twice."], ["gary", "Nobody has offered to heal ME."]]);
+    yield* scene([["pip", "Half better! I love space!"], ["bixby", "A basic hook mends half a ship. Level up your grapple at the Forge and it'll do the lot."], ["bixby", "Healing works even when a teammate is flashing red, but only once per life. So don't count on it twice."], ["gary", "Nobody has offered to heal ME."]]);
     if (pip) { const b = GAME.getPlayBounds(); pip.home = { x: b.minX - 1, y: pos(pip).y }; }
     yield* rest(1.2); sendPipHome();
   }
@@ -17392,7 +17713,7 @@ GAME.CONFIG = {
     group.add(ring, label);
     group.position.set(Math.max(x, b.minX + 0.6), THREE.MathUtils.clamp(y, b.minY + 0.5, b.maxY - 0.5), 0.2);
     GAME.scene.add(group);
-    orb = { group, ring, label, baseY: group.position.y, age: 0 };
+    orb = { group, root: group, ring, label, baseY: group.position.y, age: 0 };
     GAME.Effects.floatText(group.position.clone(), "1UP!", "#7dff6a");
   }
   function removeOrb() {
@@ -17405,8 +17726,11 @@ GAME.CONFIG = {
     if (!orb) return;
     const b = GAME.getPlayBounds();
     orb.age += dt;
-    orb.group.position.x -= CONFIG.pickupSpeed * dt;
-    orb.group.position.y = orb.baseY + Math.sin(orb.age * 2.2) * 0.22;
+    if (orb.beingRetrieved) orb.baseY = orb.group.position.y - Math.sin(orb.age * 2.2) * 0.22;   // on somebody's hook
+    else {
+      orb.group.position.x -= CONFIG.pickupSpeed * dt;
+      orb.group.position.y = orb.baseY + Math.sin(orb.age * 2.2) * 0.22;
+    }
     orb.ring.rotation.y += dt * 3;
     orb.label.material.rotation = Math.sin(orb.age * 3) * 0.12;
     const pulse = 1 + 0.08 * Math.sin(orb.age * 8);
@@ -17415,18 +17739,22 @@ GAME.CONFIG = {
       if (p.state !== "ALIVE") continue;
       const pp = p.obj.mesh.position;
       if (Math.hypot(pp.x - orb.group.position.x, pp.y - orb.group.position.y) < 0.75) {
-        p.lives = Math.min(CONFIG.maxLives, p.lives + 1);
-        GAME.Players.refreshChip(p);
-        GAME.Effects.spark(orb.group.position.clone(), 0x7dff6a);
-        GAME.Effects.floatText(pp.clone(), "+1 LIFE", "#7dff6a");
-        GAME.Audio.extraLife();
-        GAME.Voice.say("Extra life!");
-        nextAt += CONFIG.extraLifeEvery;
-        removeOrb();
+        collect(p);
         return;
       }
     }
     if (orb.group.position.x < b.minX - 2) removeOrb(); // missed it — the next rock drops another
+  }
+  function collect(p) {
+    if (!orb) return;
+    p.lives = Math.min(CONFIG.maxLives, p.lives + 1);
+    GAME.Players.refreshChip(p);
+    GAME.Effects.spark(orb.group.position.clone(), 0x7dff6a);
+    GAME.Effects.floatText(p.obj.mesh.position.clone(), "+1 LIFE", "#7dff6a");
+    GAME.Audio.extraLife();
+    GAME.Voice.say("Extra life!");
+    nextAt += CONFIG.extraLifeEvery;
+    removeOrb();
   }
   function reset() { removeOrb(); nextAt = CONFIG.extraLifeEvery; }
   // The 1UP on its way across, for a guest to draw.
@@ -17438,7 +17766,7 @@ GAME.CONFIG = {
     const g = orb.group.position, k = Math.min(1, GAME.frameDt() * 20);
     g.x += (o[0] - g.x) * k; g.y += (o[1] - g.y) * k; orb.ring.rotation.y = o[2];
   }
-  GAME.Lives = { net, mirror, armed, spawnAt, update, reset, nextAt: () => nextAt };
+  GAME.Lives = { orb: () => orb, collect, net, mirror, armed, spawnAt, update, reset, nextAt: () => nextAt };
 })();
 
 
@@ -17481,7 +17809,7 @@ GAME.CONFIG = {
 // that will make a long-distance game feel good rather than merely work.
 // ===========================================================================
 (function () {
-  const PROTOCOL = 5;                       // bump on any change to the messages
+  const PROTOCOL = 6;                       // bump on any change to the messages
   const PREFIX = "superships-v1-";
   const CODE_CHARS = "ACDEFGHJKMNPQRTUVWXY349";   // no look-alikes
   const SNAPSHOT_HZ = 30;
@@ -17506,7 +17834,7 @@ GAME.CONFIG = {
   let hostIsPaused = false;
   let waiting = false;
   let hostAsking = false, hostInShop = false, hostGameOver = false, hostBoard = null;
-  let myShip = 0, hostParty = 1, mySlot = "";
+  let myShip = 0, hostParty = 1, mySlot = "", hostLobby = null;
 
   const now = () => performance.now() / 1000;
   const r2 = (v) => Math.round(v * 100) / 100;      // same precision, no strings
@@ -17557,9 +17885,20 @@ GAME.CONFIG = {
     ? new Error("the matchmaker (PeerJS, the free service that connects players) is not answering this device") : e);
   // The host registers itself under the room code so the guest can find it.
   const unpack = (d) => (typeof d === "string" ? JSON.parse(d) : d);
+  // More ways for two devices to find each other: PeerJS asks a single server
+  // what this device looks like from outside, and if that one is slow or
+  // blocked the line fails with nothing wrong at either end.
+  function widen(peer) {
+    try {
+      const cfg = peer.options.config, have = JSON.stringify(cfg.iceServers);
+      const more = ["stun:stun.cloudflare.com:3478", "stun:stun1.l.google.com:19302", "stun:stun2.l.google.com:19302"].filter((u) => !have.includes(u));
+      peer.options.config = { ...cfg, iceServers: [...cfg.iceServers, ...more.map((urls) => ({ urls }))] };
+    } catch (e) {}
+    return peer;
+  }
   function peerHost(room) {
     return loadPeerJs().then(() => new Promise((res, rej) => {
-      const peer = new window.Peer(PREFIX + room);
+      const peer = widen(new window.Peer(PREFIX + room));
       let handler = null;
       let opened = false;
       peer.on("open", () => { opened = true; });
@@ -17599,11 +17938,21 @@ GAME.CONFIG = {
   // Whatever goes wrong, the line to the matchmaker is hung up again. It used
   // to be left open on a failure, and the title screen's check for a game to
   // rejoin fails most of the time, so they piled up one after another.
-  function peerJoin(room, say) {
+  // A first try that finds the host but can't get a line through is worth one
+  // more from scratch: phones often offer a dead address first (a sleeping
+  // cell radio, a second network) and get it right the next time.
+  function peerJoin(room, say, once) {
+    return dialRoom(room, say).catch((e) => {
+      if (once || !e || !e.again) throw e;
+      if (say) say("no luck, trying another way in…");
+      return dialRoom(room, say);
+    });
+  }
+  function dialRoom(room, say) {
     const tell = say || (() => {});
     return loadPeerJs().then(() => new Promise((res, rej) => {
       tell("calling the matchmaker…");
-      const peer = new window.Peer();
+      const peer = widen(new window.Peer());
       let handler = null, settled = false, reached = false, line = null;
       const fail = (e) => {
         if (settled) return;
@@ -17611,11 +17960,11 @@ GAME.CONFIG = {
         try { peer.destroy(); } catch (x) {}
         rej(e);
       };
-      const timer = setTimeout(() => fail(new Error(reached
+      const timer = setTimeout(() => fail(Object.assign(new Error(reached
         ? (line && line.peerConnection && line.peerConnection.remoteDescription
           ? "the host answered, but this network would not let the two devices connect to each other"
           : "found the matchmaker, but the host's game never answered — keep the game showing on the host's screen and try again")
-        : "the matchmaker did not answer — check this device is online and try again")), 11000);
+        : "the matchmaker did not answer — check this device is online and try again"), { again: reached })), 11000);
       peer.on("open", () => {
         reached = true;
         tell("found the matchmaker, calling the host…");
@@ -17876,7 +18225,7 @@ GAME.CONFIG = {
         hostGameOver = !!body.over;
         GAME.Net.hostGameOver(hostGameOver);
       }
-      hostParty = body.party || 1;
+      hostParty = body.party || 1; hostLobby = body.lb || null;
       hostIsPaused = false; hostInShop = false;    // the host is between runs
       if (!body.over) { buffer = []; GAME.Net.hostAtMenu(); }
       return;
@@ -17988,7 +18337,8 @@ GAME.CONFIG = {
         if (!link || peers.size === 0) return;      // nobody to tell
         if (GAME.isPlaying()) link.send(snapshot());
         else link.send({ t: "state", over: GAME.isGameOver() ? 1 : 0, party: 1 + peers.size,
-                         board: GAME.runBoard ? GAME.runBoard() : null });
+                         board: GAME.runBoard ? GAME.runBoard() : null,
+                         lb: GAME.isGameOver() ? null : GAME.Title.net() });
       }
       // A guest that has gone quiet lets go of the controls, or its ship would
       // carry on doing whatever was held down when the line dropped.
@@ -18054,7 +18404,7 @@ GAME.CONFIG = {
       }
       setTimeout(() => { if (mine === dial) relink(); }, 1200);
     };
-    const make = useLocal() ? Promise.resolve(localLink(room, false)) : peerJoin(room);
+    const make = useLocal() ? Promise.resolve(localLink(room, false)) : peerJoin(room, null, true);
     let late = false;
     const timer = setTimeout(() => { late = true; again(); }, 9000);
     make.then((l) => {
@@ -18093,7 +18443,7 @@ GAME.CONFIG = {
     const finish = () => { if (done) return; done = true; probing = false; hangUp = null; if (l) l.close(); };
     hangUp = finish;
     setTimeout(finish, 9000);
-    (useLocal() ? Promise.resolve(localLink(rec.code, false)) : peerJoin(rec.code)).then((made) => {
+    (useLocal() ? Promise.resolve(localLink(rec.code, false)) : peerJoin(rec.code, null, true)).then((made) => {
       l = made;
       if (done) { l.close(); return; }
       l.onMessage((b) => { if (b && b.t === "who" && !done) { if (b.run && mode === "off") offerTo = rec; finish(); } });
@@ -18230,7 +18580,7 @@ GAME.CONFIG = {
     // after this long, say so and say where it got stuck.
     const giveUp = new Promise((_, rej) => setTimeout(() => {
       rej(new Error("gave up while " + status + " — check both devices are online and the code is right"));
-    }, 15000));
+    }, 27000));
     return Promise.race([make, giveUp]).then((l) => {
       busy = false;
       if (mine !== dial) { l.close(); return code; }      // pressed again, or moved on, meanwhile
@@ -18298,7 +18648,7 @@ GAME.CONFIG = {
     hostPaused: () => hostIsPaused,
     hostShopping: () => hostInShop, hostAsking: () => hostAsking,
     lineTrouble,
-    board: () => hostBoard,
+    board: () => hostBoard, lobby: () => (mode === "joined" ? hostLobby : null),
     // Our own ship, found by seat in the newest snapshot. The id from the
     // welcome message is only a starting guess: the host hands out fresh ids
     // every run, so after returning to the menu and starting again the old id
@@ -18899,6 +19249,7 @@ GAME.CONFIG = {
   // --- what the net module reaches into ------------------------------------
   let guestSlot = null;
   GAME.isPlaying = () => state === "PLAYING";
+  GAME.lobbyPilots = (src) => GAME.Net.isGuest() || lobbyHumans.includes(src);
   GAME.frameDt = () => lastFrameDt;
   GAME.isPaused = () => paused;
   GAME.isGameOver = () => state === "GAMEOVER";
@@ -19436,17 +19787,30 @@ GAME.CONFIG = {
       // again (anyone already in) launches the game.
       const humansCap = 8;
       const bots = Math.max(0, Math.min(GAME.Bots.wanted(), 8 - Math.max(1, lobbyHumans.length)));
-      const entries = lobbyHumans.map((src) => ({ source: src, bot: false }));
+      const board = GAME.Net.lobby();
+      const entries = board ? [] : lobbyHumans.map((src) => ({ source: src, bot: false, seat: "here:" + src }));
       // Everyone connected is already in the party, whichever machine they
       // are on, so their ship belongs on the title screen too.
       const away = GAME.Net.partySize();
-      for (let i = 0; i < away; i++) entries.push({ source: "net", bot: false, remote: true });
-      for (let i = 0; i < bots; i++) entries.push({ bot: true }); // chosen bots come up too
+      const seats = GAME.Net.remoteSeats();
+      if (board) for (const r of board) entries.push({ seat: r[0], bot: /^bot/.test(r[0]), remote: true, you: r[0] === GAME.Net.mySeat() });
+      else {
+        for (let i = 0; i < away; i++) entries.push({ source: seats[i], seat: seats[i] || "net" + i, bot: false, remote: true });
+        for (let i = 0; i < bots; i++) entries.push({ bot: true }); // chosen bots come up too
+      }
       GAME.Title.setLobby(entries);
+      if (board) GAME.Title.mirror(board, dt);
+      else if (!viewingControls && !GAME.Net.isGuest()) entries.forEach((e, i) => {
+        if (e.bot || e.source === undefined) return;
+        const mv = GAME.Input.getMovement(e.source);
+        GAME.Title.fly(i, { x: mv.x, y: mv.y, fire: GAME.Input.isFireHeld(e.source, true), dodge: GAME.Input.isDodgePressedEdge(e.source) }, dt);
+      });
+      document.body.classList.toggle("lobby-fly", GAME.isTouch && (GAME.Net.isGuest() || lobbyHumans.includes("touch")));
+      document.body.classList.toggle("net-guest", GAME.Net.isGuest());
       const ready = lobbyHumans.length + away;
       menuPromptEl.classList.toggle("lobby", ready > 0);
       menuPromptEl.textContent = GAME.Net.isGuest()
-        ? "Connected — waiting for the host to launch"
+        ? "Connected — waiting for the host to launch. Fly around while you wait!"
         : ready
           ? ready + " pilot" + (ready > 1 ? "s" : "") + " ready — more players press A / Enter to join · press again to LAUNCH · B / Esc to drop out"
           : "Press A (gamepad) or Enter (keyboard) to join";
