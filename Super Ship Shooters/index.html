@@ -947,16 +947,29 @@
       <button type="button" data-jump="piece:lanes">Split Lanes</button>
       <button type="button" data-jump="piece:crushers">Crusher Alley</button>
       <button type="button" data-jump="piece:gate">Blast Doors</button>
+      <button type="button" data-jump="piece:lasers">Laser Grid</button>
+      <button type="button" data-jump="piece:scrap">Scrapyard</button>
     </div>
     <div class="tp-sec">Jump to · elites</div>
     <div class="tp-grid">
       <button type="button" data-jump="elite:hunter">Hunter</button>
       <button type="button" data-jump="elite:tactician">Tactician</button>
+      <button type="button" data-jump="elite:phantom">Phantom</button>
+    </div>
+    <div class="tp-sec">Send in · enemies</div>
+    <div class="tp-grid">
+      <button type="button" data-jump="fleet:swooper">Swoopers</button>
+      <button type="button" data-jump="fleet:splitter">Splitter</button>
+      <button type="button" data-jump="fleet:lancer">Lancer</button>
+      <button type="button" data-jump="fleet:bulwark">Bulwark</button>
+      <button type="button" data-jump="fleet:minelayer">Minelayer</button>
+      <button type="button" data-jump="fleet:carrier">Carrier</button>
     </div>
     <div class="tp-sec">Jump to · bosses</div>
     <div class="tp-grid">
       <button type="button" data-jump="boss:ram">Battering Ram</button>
       <button type="button" data-jump="boss:wasp">Wasp</button>
+      <button type="button" data-jump="boss:leviathan">Leviathan</button>
       <button type="button" data-jump="boss:tractor">Graviton</button>
       <button type="button" data-jump="boss:mother">Shield Mother</button>
       <button type="button" data-jump="boss:cruiser">Alien Cruiser</button>
@@ -2937,7 +2950,17 @@ GAME.CONFIG = {
     { name: "Solar Edge", nebula: 0xffa030, galaxy: 0xfff0a0, stars: 0xfff0c8, cluster: 0xffe8b0, fog: 0x0c0904, hemi: 0xffa040, rim: 0xffd080, fill: 0xff8040,
       planet: () => bandsTexture(["#fff2a0", "#ffd860", "#ffe880", "#ffc040", "#fff8c0"], (r) => `rgba(255,${200 + r * 55},120,${0.1 + r * 0.1})`),
       planetColor: 0xffd070, glow: 0.9, sun: true },
+    { name: "The Graveyard", nebula: 0x4a8aa0, galaxy: 0xb8d8e0, stars: 0xb8ccd8, cluster: 0xc8e0e8, fog: 0x05080a, hemi: 0x3a6a80, rim: 0x9fe0ff, fill: 0xff9a5a,
+      planet: () => bandsTexture(["#28343a", "#34444a", "#1e282c", "#42545a", "#2c3a40"], (r) => `rgba(${150 + r * 60},${190 + r * 40},210,${0.03 + r * 0.05})`, "rgba(20,28,32,0.9)"),
+      planetColor: 0x6a7a80, glow: 0.03 },
+    { name: "Crystal Rift", nebula: 0xff4ad0, galaxy: 0x8affff, stars: 0xffd0f4, cluster: 0xbff8ff, fog: 0x0a040c, hemi: 0xa040c0, rim: 0x6af0ff, fill: 0xff7ae0,
+      planet: () => bandsTexture(["#5a1a5e", "#7a2a7a", "#3c1450", "#9a3a8a", "#4a1c66"], (r) => `rgba(140,${220 + r * 30},255,${0.05 + r * 0.08})`, "rgba(120,240,255,0.7)"),
+      planetColor: 0x8a6a90, glow: 0.12 },
+    { name: "The Hive", nebula: 0xc88a1a, galaxy: 0xffe08a, stars: 0xffe2b0, cluster: 0xffd890, fog: 0x0a0703, hemi: 0x8a6420, rim: 0xffc85a, fill: 0x8aff5a,
+      planet: () => bandsTexture(["#3a2a10", "#5a4014", "#2a1e0c", "#6e5018", "#463212"], (r) => `rgba(255,${190 + r * 40},80,${0.04 + r * 0.06})`, "rgba(255,190,60,0.7)"),
+      planetColor: 0x8a7040, glow: 0.14 },
   ];
+  const nameFor = (st) => THEMES[(Math.max(1, st || 1) - 1) % THEMES.length].name;
   const cur = {}, from = {}, to = {};
   const KEYS = ["nebula", "galaxy", "stars", "cluster", "fog", "hemi", "rim", "fill"];
   for (const k of KEYS) { cur[k] = new THREE.Color(THEMES[0][k]); from[k] = cur[k].clone(); to[k] = cur[k].clone(); }
@@ -2983,7 +3006,103 @@ GAME.CONFIG = {
     if (instant) for (const k of KEYS) cur[k].copy(to[k]);
     applyPlanet(th);
     applyColors();
+    dressSector(idx);
   }
+
+  // --- Scenery -----------------------------------------------------------------
+  // What each sector is made of, drifting past well behind the fight: rock,
+  // ice, wrecks, crystal, hive. Kept dark and far away, so nothing back there
+  // is ever mistaken for something you have to dodge.
+  const SCENERY = [
+    { kind: "rock", color: 0x4a4468, glow: 0x000000, n: 13 }, { kind: "rock", color: 0x4a2a20, glow: 0x7a1c04, n: 14 },
+    { kind: "pod", color: 0x2c4a26, glow: 0x123a0c, n: 12 }, { kind: "ice", color: 0x7a90b8, glow: 0x0a1428, n: 14 },
+    { kind: "rock", color: 0x5a4020, glow: 0x3a1c04, n: 10 }, { kind: "wreck", color: 0x4c5a62, glow: 0x000000, n: 11 },
+    { kind: "crystal", color: 0x8a3a94, glow: 0x2a0a38, n: 13 }, { kind: "hive", color: 0x5a4218, glow: 0x3a2204, n: 11 },
+  ];
+  const props = [], PROP_SPAN = 64;
+  function jitter(geo, amt) {
+    // Shared corners have to move together, or the shape comes apart.
+    const pos = geo.attributes.position, seen = new Map();
+    for (let i = 0; i < pos.count; i++) {
+      const key = [pos.getX(i), pos.getY(i), pos.getZ(i)].map((v) => v.toFixed(3)).join();
+      if (!seen.has(key)) seen.set(key, 1 - amt / 2 + Math.random() * amt);
+      const f = seen.get(key); pos.setXYZ(i, pos.getX(i) * f, pos.getY(i) * f, pos.getZ(i) * f);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+  function buildProp(kind, mat, dim) {
+    const g = new THREE.Group(), add = (geo, m, x, y, z) => { const o = new THREE.Mesh(geo, m || mat); o.position.set(x || 0, y || 0, z || 0); g.add(o); return o; };
+    const R = Math.random;
+    if (kind === "rock") { add(jitter(new THREE.IcosahedronGeometry(1, 1), 0.55)).scale.set(1.2, 0.85, 1); if (R() < 0.6) add(jitter(new THREE.IcosahedronGeometry(0.3, 0), 0.4), mat, 1.5, 0.5 - R(), 0); }
+    else if (kind === "ice" || kind === "crystal") {
+      const n = 3 + Math.floor(R() * 4);
+      for (let i = 0; i < n; i++) {
+        const len = 1 + R() * 1.5, r = 0.16 + R() * 0.22, c = add(new THREE.CylinderGeometry(0.02, r, len, 6)), d = add(new THREE.CylinderGeometry(r, 0.05, len * 0.35, 6));
+        const a = (i / n) * Math.PI * 2 + R(), t = 0.5 + R() * 0.7, dir = new THREE.Vector3(Math.cos(a) * Math.sin(t), Math.sin(a) * Math.sin(t), Math.cos(t) * 0.7).normalize();
+        const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+        c.quaternion.copy(q); c.position.copy(dir).multiplyScalar(len / 2 + 0.1); d.quaternion.copy(q); d.position.copy(dir).multiplyScalar(0.1 - len * 0.175);
+      }
+    } else if (kind === "wreck") {
+      const hull = add(new THREE.CylinderGeometry(0.42, 0.55, 2.6, 9, 1)); hull.rotation.z = Math.PI / 2;
+      for (let i = 0; i < 6; i++) add(new THREE.BoxGeometry(0.2 + R() * 0.9, 0.12 + R() * 0.5, 0.3 + R() * 0.6), mat, (R() - 0.5) * 2.4, (R() - 0.5) * 0.9, (R() - 0.5) * 0.5).rotation.z = (R() - 0.5) * 0.5;
+      const wing = add(new THREE.BoxGeometry(0.9, 1.5, 0.08), mat, -0.4, 0.9, 0); wing.rotation.z = 0.35;
+      for (let i = 0; i < 5; i++) add(new THREE.BoxGeometry(0.04, 0.6 + R() * 0.8, 0.04), mat, 1.3 + R() * 0.2, (R() - 0.5) * 0.7, (R() - 0.5) * 0.5).rotation.z = Math.PI / 2 + (R() - 0.5);
+      if (R() < 0.6) add(new THREE.BoxGeometry(0.09, 0.09, 0.05), dim, 0.3, 0.2, 0.56);
+    } else {
+      const n = 4 + Math.floor(R() * 4);
+      for (let i = 0; i < n; i++) {
+        const r = 0.35 + R() * 0.5, x = (R() - 0.5) * 1.7, y = (R() - 0.5) * 1.3;
+        add(kind === "hive" ? new THREE.DodecahedronGeometry(r, 0) : new THREE.SphereGeometry(r, 14, 10), mat, x, y, (R() - 0.5) * 0.6);
+        if (R() < 0.5) add(new THREE.SphereGeometry(r * 0.24, 8, 6), dim, x, y, r * 0.95);
+      }
+    }
+    return g;
+  }
+  function dressSector(idx) {
+    for (const q of props) { scene.remove(q.g); q.g.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); }
+    props.length = 0;
+    const S = SCENERY[idx], th = THEMES[idx];
+    const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(S.color).multiplyScalar(0.15), emissive: S.glow, emissiveIntensity: 0.07, roughness: S.kind === "ice" || S.kind === "crystal" ? 0.25 : 0.9,
+      metalness: S.kind === "wreck" ? 0.5 : 0.05, flatShading: S.kind !== "pod", envMapIntensity: 0.1 });
+    const dim = new THREE.MeshBasicMaterial({ color: new THREE.Color(th.rim).multiplyScalar(0.3) });
+    const n = GAME.isTouch ? Math.ceil(S.n * 0.4) : S.n;
+    for (let i = 0; i < n; i++) {
+      const g = buildProp(S.kind, mat, dim), far = i / n;                 // the first few are nearest
+      const z = -17 - far * 24, size = (0.8 + Math.random() * 1.5) * (1 + far * 0.8);
+      g.scale.setScalar(size);
+      g.position.set((Math.random() - 0.5) * PROP_SPAN, (Math.random() - 0.5) * (15 - z * 0.75), z);
+      g.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      g.visible = enhancedBg; scene.add(g);
+      props.push({ g, speed: 1.15 - far * 0.75, sx: (Math.random() - 0.5) * 0.12, sy: (Math.random() - 0.5) * 0.16 });
+    }
+  }
+  // Fine dust streaking past close to the ships: the only thing in the scene
+  // that says how fast they are really going.
+  const dust = (function () {
+    const n = GAME.isTouch ? 16 : 30, geo = new THREE.PlaneGeometry(1, 0.012);
+    const m = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }), n);
+    const bits = []; m.frustumCulled = false;
+    for (let i = 0; i < n; i++) bits.push({ x: (Math.random() - 0.5) * 36, y: (Math.random() - 0.5) * 16, z: -4 + Math.random() * 6, v: 11 + Math.random() * 13 });
+    scene.add(m);
+    return { m, bits };
+  })();
+  const dustObj = new THREE.Object3D();
+  function driftScenery(dt) {
+    for (const q of props) {
+      q.g.position.x -= CONFIG.scrollSpeed * q.speed * dt * 0.8;
+      q.g.rotation.x += q.sx * dt; q.g.rotation.y += q.sy * dt;
+      const span = PROP_SPAN / 2 + 4 - q.g.position.z * 0.4;            // the further back, the wider the view
+      if (q.g.position.x < -span) { q.g.position.x = span; q.g.position.y = (Math.random() - 0.5) * (15 - q.g.position.z * 0.75); }
+    }
+    dust.bits.forEach((q, i) => {
+      q.x -= q.v * dt; if (q.x < -19) { q.x = 19; q.y = (Math.random() - 0.5) * 16; }
+      dustObj.position.set(q.x, q.y, q.z); dustObj.scale.set(q.v * 0.055, 1, 1); dustObj.updateMatrix(); dust.m.setMatrixAt(i, dustObj.matrix);
+    });
+    dust.m.instanceMatrix.needsUpdate = true;
+    dust.m.material.color.copy(cur.stars);
+  }
+  let enhancedBg = false;
   setStage(1, true);
 
   function updateBackground(dt) {
@@ -3070,7 +3189,7 @@ GAME.CONFIG = {
     pts.visible = false; scene.add(pts);
     return pts;
   })();
-  let enhancedBg = false, bgTime = 0;
+  let bgTime = 0;
   const cloudCol = new THREE.Color(), hslTmp = { h: 0, s: 0, l: 0 };
   function updateEnhanced(dt) {
     bgTime += dt;
@@ -3097,13 +3216,15 @@ GAME.CONFIG = {
     for (const o of wrappingObjects) o.visible = !enhancedBg;        // old clusters only in Classic
     for (const c of clouds) c.sp.visible = enhancedBg;
     glints.visible = enhancedBg;
+    for (const q of props) q.g.visible = enhancedBg;
+    dust.m.visible = enhancedBg;
     for (const layer of starLayers) { layer.material.map = enhancedBg ? softDot : null; layer.material.depthWrite = !enhancedBg; layer.material.needsUpdate = true; }
     starLayers[0].material.size = enhancedBg ? 0.11 : 0.08;
     starLayers[1].material.size = enhancedBg ? 0.15 : 0.1;
   });
 
-  GAME.updateBackground = function (dt) { updateBackground(dt); if (enhancedBg) updateEnhanced(dt); };
-  GAME.Background = { setStage, themeName: () => THEMES[themeIdx].name };
+  GAME.updateBackground = function (dt) { updateBackground(dt); if (enhancedBg) { updateEnhanced(dt); driftScenery(dt); } };
+  GAME.Background = { setStage, nameFor, themeName: () => THEMES[themeIdx].name };
 })();
 
 
@@ -7148,7 +7269,7 @@ GAME.CONFIG = {
       if (boss.deathPop <= 0) {
         boss.deathPop = 0.12;
         const cs = circlesOf(boss);
-        const c = cs[Math.floor(Math.random() * cs.length)];
+        const c = cs[Math.floor(Math.random() * cs.length)] || { x: mesh.position.x, y: mesh.position.y };
         GAME.Effects.explode(new THREE.Vector3(c.x + (Math.random() - 0.5) * 0.4, c.y + (Math.random() - 0.5) * 0.4, 0.3), Math.random() < 0.5 ? 0xff7a3a : 0xb48cff, 1.0);
         GAME.Audio.explosion(Math.random() < 0.4);
       }
@@ -8900,7 +9021,274 @@ GAME.CONFIG = {
     },
   };
 
-  const BOSS_TYPES = { cruiser: CRUISER, ram: RAM, wasp: WASP, tractor: TRACTOR, mother: MOTHER, hunter: HUNTER, tactician: TACTICIAN };
+  // --- LEVIATHAN --------------------------------------------------------------
+  // A machine serpent. Its body follows exactly where its head has been, so
+  // it is a moving wall as well as a target: plates shrug most of a shot off,
+  // the glowing joints do not, and the open mouth least of all.
+  const LEV_N = 15, LEV_GAP = 0.6;
+  function buildLeviathanMesh() {
+    const g = new THREE.Group(), hull = alienHullMat(0x1d5a58), dark = fleetDark(), hot = lit(0xffb84a);
+    const skull = new THREE.Group(); g.add(skull);
+    const crown = part(skull, new THREE.SphereGeometry(0.62, 28, 18), hull, -0.1, 0, 0); crown.scale.set(1.35, 0.86, 0.72);
+    const jaws = [];
+    for (const s of [1, -1]) {
+      const jaw = new THREE.Group(); jaw.position.set(0.35, 0.18 * s, 0); skull.add(jaw);
+      const bone = [[-0.2, 0.02], [0.35, 0.3], [0.95, 0.12], [1.12, -0.06], [0.5, 0.04]];
+      part(jaw, plate(s > 0 ? bone : mirrored(bone), 0.22), hull);
+      for (let i = 0; i < 4; i++) part(jaw, new THREE.ConeGeometry(0.045, 0.2, 6), new THREE.MeshStandardMaterial({ color: 0xe8e0c8, roughness: 0.4 }), 0.42 + i * 0.17, (0.03 - i * 0.01) * s, 0.02, 0, 0, s > 0 ? Math.PI : 0);
+      jaws.push(jaw);
+      part(skull, new THREE.SphereGeometry(0.1, 14, 10), hot, 0.28, 0.3 * s, 0.34).scale.set(1.7, 0.7, 0.6);
+      const horn = [[-0.1, 0.42], [-0.75, 0.95], [-1.15, 0.92], [-0.62, 0.38]];
+      part(skull, plate(s > 0 ? horn : mirrored(horn), 0.1), dark);
+    }
+    const throat = glowSprite(0xff7a2a, 0.9, 0.15); throat.position.set(0.55, 0, 0.12); skull.add(throat);
+    const segs = [], nodes = [];
+    for (let i = 0; i < LEV_N; i++) {
+      const s = new THREE.Group(), r = 0.52 * (1 - 0.6 * Math.pow(i / (LEV_N - 1), 1.4)), joint = i % 3 === 1 && i < LEV_N - 1;
+      const ring = part(s, new THREE.SphereGeometry(r, 20, 14), joint ? dark : hull); ring.scale.set(0.95, 0.92, 0.72);
+      const fin = [[0.12, r * 0.7], [-0.12, r * 1.75], [-0.42, r * 1.8], [-0.24, r * 0.6]];
+      part(s, plate(fin, 0.05), joint ? hull : dark); part(s, plate(mirrored(fin), 0.05), joint ? hull : dark);
+      if (joint) {
+        const orb = part(s, new THREE.SphereGeometry(r * 0.55, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffb84a }), 0, 0, r * 0.45);
+        const gl = glowSprite(0xffa030, r * 3, 0.6); gl.position.z = r * 0.7; s.add(gl);
+        nodes.push({ i, orb, gl });
+      } else part(s, new THREE.BoxGeometry(0.05, r * 1.3, 0.05), hot, 0, 0, r * 0.66);
+      if (i === LEV_N - 1) for (const q of [1, -1]) part(s, plate(q > 0 ? [[0, 0], [-0.5, 0.42], [-0.95, 0.4], [-0.45, 0.02]] : mirrored([[0, 0], [-0.5, 0.42], [-0.95, 0.4], [-0.45, 0.02]]), 0.05), hull);
+      s.position.x = -(i + 1) * LEV_GAP - 0.35;
+      g.add(s); segs.push({ g: s, r, joint });
+    }
+    return { mesh: g, bodyMat: hull, skull, jaws, throat, segs, nodes };
+  }
+  const LEVIATHAN = {
+    name: "LEVIATHAN", warning: "Aim for the glowing joints — and never fly across its body", hpMul: 0.95,
+    build: buildLeviathanMesh,
+    circles(b) {
+      const a = b.obj.skull.rotation.z, out = [{ x: 0, y: 0, r: 0.6, tag: "skull" }, { x: Math.cos(a) * 0.75, y: Math.sin(a) * 0.75, r: 0.32, tag: "mouth" }];
+      for (const s of b.obj.segs) out.push({ x: s.g.position.x, y: s.g.position.y, r: s.r * (s.joint ? 1.05 : 0.9), tag: s.joint ? "joint" : "plate" });
+      return out;
+    },
+    init(b) {
+      b.state = "ENTER"; b.timer = 0; b.moves = 0; b.t = 0; b.shotT = 1; b.gape = 0;
+      b.arc = makeArc(b, 0xff8a2a);
+      b.trail = null;
+    },
+    damageFilter(b, amount, tag) {
+      if (tag === "plate") return amount * 0.35;
+      if (tag === "joint") return amount * 1.15;
+      if (tag === "mouth") return amount * (b.gape > 0.5 ? 1.8 : 0.6);
+      return amount * 0.6;
+    },
+    onStun(b) { b.arc.visible = false; },
+    // Put the head somewhere new with the body stretched out behind it.
+    place(b, x, y, dir) {
+      b.obj.mesh.position.set(x, y, 0); b.dir = dir; b.trail = [];
+      for (let d = 0; d < (LEV_N + 3) * LEV_GAP; d += 0.08) b.trail.push({ x: x - Math.cos(dir) * d, y: y - Math.sin(dir) * d });
+      LEVIATHAN.lay(b);
+    },
+    // Lay the body along the trail, each piece a fixed way back from the last.
+    lay(b) {
+      const p = b.obj.mesh.position, tr = b.trail;
+      b.obj.skull.rotation.z = b.dir;
+      let i = 0, at = { x: p.x, y: p.y }, gone = 0;
+      b.obj.segs.forEach((s, n) => {
+        const want = 0.35 + (n + 1) * LEV_GAP;
+        while (i < tr.length) {
+          const q = tr[i], l = Math.hypot(q.x - at.x, q.y - at.y);
+          if (gone + l >= want) {
+            const k = (want - gone) / (l || 1), x = at.x + (q.x - at.x) * k, y = at.y + (q.y - at.y) * k;
+            s.g.position.set(x - p.x, y - p.y, 0);
+            s.g.rotation.z = Math.atan2(at.y - q.y, at.x - q.x);
+            break;
+          }
+          gone += l; at = q; i++;
+        }
+      });
+      if (tr.length > i + 30) tr.length = i + 30;
+    },
+    move(b, x, y) {
+      const p = b.obj.mesh.position, dx = x - p.x, dy = y - p.y;
+      if (Math.hypot(dx, dy) < 0.0005) return;
+      b.dir = lerpAngle(b.dir, Math.atan2(dy, dx), 0.35);
+      if (Math.hypot(p.x - b.trail[0].x, p.y - b.trail[0].y) > 0.06) b.trail.unshift({ x: p.x, y: p.y });
+      p.set(x, y, 0);
+      LEVIATHAN.lay(b);
+    },
+    steer(b, want, turn, speed, dt) {
+      let d = want - b.dir; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
+      b.dir += THREE.MathUtils.clamp(d, -turn * dt, turn * dt);
+      const p = b.obj.mesh.position, keep = b.dir;
+      LEVIATHAN.move(b, p.x + Math.cos(b.dir) * speed * dt, p.y + Math.sin(b.dir) * speed * dt);
+      b.dir = keep; b.obj.skull.rotation.z = keep;
+    },
+    update(b, dt) {
+      const p = b.obj.mesh.position, bounds = GAME.getPlayBounds(), enraged = b.health < b.maxHealth * 0.5;
+      const target = nearestAlivePlayer(p), pace = (1 + 0.05 * (b.stage - 1)) * (enraged ? 1.2 : 1);
+      if (!b.trail) LEVIATHAN.place(b, bounds.maxX + 1.5, 0, Math.PI);
+      for (const n of b.obj.nodes) n.gl.material.opacity = 0.45 + 0.25 * Math.sin(b.age * 5 - n.i * 0.6);
+      const openWant = b.state === "BREATH" || b.state === "COIL" ? 1 : b.state === "RUN" ? 0.7 : 0;
+      b.gape += (openWant - b.gape) * Math.min(1, 6 * dt);
+      b.obj.jaws[0].rotation.z = 0.5 * b.gape; b.obj.jaws[1].rotation.z = -0.5 * b.gape;
+      b.obj.throat.material.opacity = 0.15 + 0.85 * b.gape; b.obj.throat.scale.setScalar(0.9 + 0.7 * b.gape);
+      b.timer -= dt; b.t += dt;
+      const cx = THREE.MathUtils.lerp(bounds.minX, bounds.maxX, 0.72), cy = (bounds.minY + bounds.maxY) / 2, H = (bounds.maxY - bounds.minY) / 2;
+
+      if (b.state === "ENTER" || b.state === "WEAVE") {
+        // A lazy figure of eight on the right, joints firing as it goes.
+        if (b.state === "ENTER" && p.x < cx + 2.5) { b.state = "WEAVE"; b.timer = enraged ? 4.5 : 6; b.t = 0; b.shotT = 1; }
+        const w = b.t * 0.95 * pace, gx = cx + Math.cos(w) * 2.5, gy = cy + Math.sin(w * 2) * (H - 1.1);
+        const ax = b.state === "ENTER" ? cx : gx, ay = b.state === "ENTER" ? cy : gy;
+        LEVIATHAN.steer(b, Math.atan2(ay - p.y, ax - p.x), 3.4, 4.6 * pace, dt);
+        b.shotT -= dt;
+        if (b.state === "WEAVE" && b.shotT <= 0 && target) {
+          b.shotT = (enraged ? 0.75 : 1.05) / Math.sqrt(b.fireMul);
+          b.gun = ((b.gun || 0) + 1) % b.obj.nodes.length;
+          const s = b.obj.segs[b.obj.nodes[b.gun].i].g.position, x = p.x + s.x, y = p.y + s.y, q = target.obj.mesh.position;
+          if (x < bounds.maxX) for (const sp of enraged ? [-0.16, 0.16] : [0]) {
+            const a = Math.atan2(q.y - y, q.x - x) + sp;
+            fireEnemyBullet(x, y, Math.cos(a), Math.sin(a), CONFIG.enemyBulletSpeed * 0.95);
+          }
+          GAME.Audio.enemyShot();
+        }
+        if (b.state === "WEAVE" && b.timer <= 0) {
+          b.moves++;
+          const next = ["RUN", "BREATH", "RUN", "COIL"][(b.moves - 1) % 4];
+          if (next === "RUN") { b.state = "LEAVE"; b.timer = 6; }
+          else if (next === "BREATH") { b.state = "BREATH"; b.timer = enraged ? 3 : 2.6; b.shotT = 0.7; }
+          else { b.state = "COIL"; b.timer = enraged ? 4 : 3.4; b.t = 0; b.shotT = 0.8; b.gun = 0; }
+        }
+      } else if (b.state === "LEAVE") {
+        // Off the right-hand side to line up a run. The body goes too.
+        LEVIATHAN.steer(b, 0, 4, 9 * pace, dt);
+        const tail = b.obj.segs[LEV_N - 1].g.position.x + p.x;
+        if (tail > bounds.maxX + 0.5 || b.timer <= 0) {
+          const y0 = THREE.MathUtils.lerp(bounds.minY + 1, bounds.maxY - 1, Math.random()), ty = target ? target.obj.mesh.position.y : 0;
+          const y2 = THREE.MathUtils.lerp(bounds.minY + 1, bounds.maxY - 1, Math.random());
+          b.curve = { p0: { x: bounds.maxX + 2.2, y: y0 }, p1: { x: (bounds.minX + bounds.maxX) / 2, y: THREE.MathUtils.clamp(2 * ty - (y0 + y2) / 2, bounds.minY - 3, bounds.maxY + 3) }, p2: { x: bounds.minX - 2, y: y2 } };
+          const tan = bezTangent(b.curve.p0, b.curve.p1, b.curve.p2, 0);
+          LEVIATHAN.place(b, b.curve.p0.x, b.curve.p0.y, Math.atan2(tan.y, tan.x));
+          b.state = "MARK"; b.timer = enraged ? 0.8 : 1.05; b.run = 0;
+          GAME.Audio.empLaunch();
+        }
+      } else if (b.state === "MARK") {
+        const c = b.curve;
+        shapeArc(b.arc, [c.p0.x, c.p0.y, c.p1.x, c.p1.y, c.p2.x, c.p2.y]);
+        b.arc.visible = true; b.arc.material.opacity = 0.5 + 0.4 * (0.5 + 0.5 * Math.sin(b.age * 22));
+        if (b.timer <= 0) { b.arc.visible = false; b.state = "RUN"; GAME.Audio.nukeLaunch(); }
+      } else if (b.state === "RUN") {
+        const c = b.curve, tan = bezTangent(c.p0, c.p1, c.p2, Math.min(1, b.run));
+        if (b.run < 1) {
+          b.run += 11.5 * pace / Math.max(0.001, tan.len) * dt;
+          const q = bez(c.p0, c.p1, c.p2, Math.min(1, b.run));
+          LEVIATHAN.move(b, q.x, q.y);
+        } else LEVIATHAN.steer(b, Math.PI, 2, 11.5 * pace, dt);
+        if (p.x + b.obj.segs[LEV_N - 1].g.position.x < bounds.minX - 1) {
+          LEVIATHAN.place(b, bounds.maxX + 1.5, THREE.MathUtils.lerp(bounds.minY + 1.5, bounds.maxY - 1.5, Math.random()), Math.PI);
+          b.state = "ENTER"; b.t = 0;
+        }
+      } else if (b.state === "BREATH") {
+        // Mouth open, sweeping a stream of fire across the screen.
+        const q = target ? target.obj.mesh.position : { x: bounds.minX, y: 0 };
+        const aim = Math.atan2(q.y - p.y, q.x - p.x);
+        LEVIATHAN.steer(b, aim, b.timer > 1.9 ? 2.4 : 0.75, 0.55, dt);
+        b.shotT -= dt;
+        if (b.shotT <= 0) {
+          b.shotT = 0.085;
+          const a = b.dir + (Math.random() - 0.5) * 0.3, x = p.x + Math.cos(b.dir) * 0.9, y = p.y + Math.sin(b.dir) * 0.9;
+          fireEnemyBullet(x, y, Math.cos(a), Math.sin(a), CONFIG.enemyBulletSpeed * (1.05 + Math.random() * 0.35));
+          if (Math.random() < 0.4) GAME.Audio.enemyShot();
+        }
+        if (b.timer <= 0) { b.state = "WEAVE"; b.timer = enraged ? 4 : 5.5; b.t = 0; b.shotT = 0.8; }
+      } else if (b.state === "COIL") {
+        // Winds itself into a ring and throws rings of fire, each with a gap.
+        const w = Math.atan2(p.y - cy, p.x - cx) + 0.75;
+        LEVIATHAN.steer(b, Math.atan2(cy + Math.sin(w) * 1.75 - p.y, cx + Math.cos(w) * 1.75 - p.x), 5, 6.4 * pace, dt);
+        b.shotT -= dt;
+        if (b.t > 1 && b.shotT <= 0) {
+          b.shotT = enraged ? 0.75 : 1.0;
+          const n = 18, gap = Math.floor(Math.random() * n);
+          for (let i = 0; i < n; i++) {
+            if ((i - gap + n) % n < 3) continue;
+            const a = i / n * Math.PI * 2 + b.gun * 0.2; fireEnemyBullet(cx, cy, Math.cos(a), Math.sin(a), CONFIG.enemyBulletSpeed * 0.72);
+          }
+          b.gun++; GAME.Audio.enemyShot();
+        }
+        if (b.timer <= 0) { b.state = "WEAVE"; b.timer = enraged ? 4 : 5.5; b.t = 0; b.shotT = 0.8; }
+      }
+    },
+  };
+
+  // --- PHANTOM (elite) ----------------------------------------------------------
+  // Fades out, moves, and fades back in beside someone. It can only be hurt
+  // while it can be seen; the shimmer shows where it is about to be.
+  function buildPhantomMesh() {
+    const g = new THREE.Group(), hull = alienHullMat(0x22263a), dark = fleetDark(), glow = lit(0xb26bff);
+    const wing = [[1.0, 0.05], [0.25, 0.3], [-0.2, 0.95], [-0.75, 1.15], [-0.42, 0.6], [-0.8, 0.3], [-0.55, 0.05]];
+    part(g, plate(wing, 0.12), hull); part(g, plate(mirrored(wing), 0.12), hull);
+    const spine = part(g, makeBodyGeometry(1.7, 0.2), dark, 0.1, 0, 0.08, 0, 0, -Math.PI / 2); spine.scale.z = 0.7;
+    for (const s of [1, -1]) {
+      part(g, new THREE.BoxGeometry(0.85, 0.025, 0.025), glow, -0.12, 0.62 * s, 0.09, 0, 0, -0.95 * s);
+      part(g, new THREE.SphereGeometry(0.055, 12, 8), glow, 0.55, 0.1 * s, 0.14);
+    }
+    const eye = glowSprite(0xb26bff, 0.9, 0.7); eye.position.set(0.55, 0, 0.2); g.add(eye);
+    const mats = [];
+    g.traverse((o) => { if (o.material && mats.indexOf(o.material) < 0) { mats.push(o.material); o.material.transparent = true; o.material.userData.full = o.material.opacity; } });
+    g.rotation.z = Math.PI; g.scale.setScalar(0.92);
+    return { mesh: g, bodyMat: hull, mats, eye };
+  }
+  function phantomFade(obj, k) { for (const m of obj.mats) m.opacity = m.userData.full * k; }
+  const PHANTOM = {
+    name: "PHANTOM", warning: "It can only be hurt while you can see it", hpMul: 0.5, mini: true,
+    build: buildPhantomMesh,
+    circles: (b) => (b.seen === false ? [] : [{ x: 0, y: 0, r: 0.42 }, { x: -0.35, y: 0.5, r: 0.24 }, { x: -0.35, y: -0.5, r: 0.24 }]),
+    init(b) { b.state = "ENTER"; b.timer = 0; b.vis = 1; b.seen = true; b.shotT = 0; b.move = 0; },
+    damageFilter(b, amount) { return b.vis > 0.5 ? amount : 0; },
+    spot(b, target) {
+      const v = GAME.getPlayBounds(), q = target ? target.obj.mesh.position : { x: 0, y: 0 };
+      const a = Math.random() * Math.PI * 2, r = 3.2 + Math.random() * 1.3;
+      return { x: THREE.MathUtils.clamp(q.x + Math.cos(a) * r, v.minX + 1.2, v.maxX - 1.2), y: THREE.MathUtils.clamp(q.y + Math.sin(a) * r, v.minY + 0.9, v.maxY - 0.9) };
+    },
+    update(b, dt) {
+      const p = b.obj.mesh.position, v = GAME.getPlayBounds(), target = nearestAlivePlayer(p), enraged = b.health < b.maxHealth * 0.5;
+      b.timer -= dt;
+      const show = b.state === "GONE" ? 0.0 : b.state === "SHIMMER" ? 0.16 + 0.12 * Math.sin(b.age * 40) : 1;
+      b.vis += (show - b.vis) * Math.min(1, (b.state === "STRIKE" ? 14 : 5) * dt);
+      b.seen = b.vis > 0.5;
+      phantomFade(b.obj, b.vis);
+      if (target) { const q = target.obj.mesh.position; b.obj.mesh.rotation.z = lerpAngle(b.obj.mesh.rotation.z, Math.atan2(q.y - p.y, q.x - p.x), Math.min(1, 5 * dt)); }
+      if (b.state === "ENTER") {
+        p.x += ((v.maxX - 2.5) - p.x) * Math.min(1, 2.2 * dt);
+        if (p.x < v.maxX - 2.2) { b.state = "FADE"; b.timer = 0.9; }
+      } else if (b.state === "FADE") {
+        if (b.timer <= 0) { b.state = "GONE"; b.timer = enraged ? 0.7 : 1.1; GAME.Audio.teleport(); }
+      } else if (b.state === "GONE") {
+        if (b.timer <= 0) {
+          const s = PHANTOM.spot(b, target); p.set(s.x, s.y, 0);
+          b.state = "SHIMMER"; b.timer = enraged ? 0.55 : 0.75;
+        }
+      } else if (b.state === "SHIMMER") {
+        if (Math.random() < 0.3) GAME.Effects.spark(new THREE.Vector3(p.x + (Math.random() - 0.5), p.y + (Math.random() - 0.5), 0), 0xb26bff);
+        if (b.timer <= 0) { b.state = "STRIKE"; b.move++; b.timer = enraged ? 2.2 : 2.6; b.shotT = 0.25; b.shots2 = 0; }
+      } else if (b.state === "STRIKE") {
+        b.shotT -= dt;
+        if (b.shotT <= 0 && b.shots2 < 4) {
+          b.shots2++;
+          if (b.move % 2) {                                   // a slow ring with a way out
+            b.shotT = 0.7;
+            const n = enraged ? 16 : 13, gap = Math.floor(Math.random() * n);
+            for (let i = 0; i < n; i++) if ((i - gap + n) % n > 1) { const a = i / n * Math.PI * 2; fireEnemyBullet(p.x, p.y, Math.cos(a), Math.sin(a), CONFIG.enemyBulletSpeed * 0.7); }
+          } else {                                             // quick pairs straight at you
+            b.shotT = 0.38;
+            for (const sp of [-0.12, 0.12]) aimedShot(b, p.x, p.y, CONFIG.enemyBulletSpeed * 1.2, sp);
+          }
+          GAME.Audio.enemyShot();
+        }
+        p.y += Math.sin(b.age * 3) * 0.5 * dt;
+        if (b.timer <= 0) { b.state = "FADE"; b.timer = 0.45; }
+      }
+    },
+  };
+
+  const BOSS_TYPES = { leviathan: LEVIATHAN, phantom: PHANTOM, cruiser: CRUISER, ram: RAM, wasp: WASP, tractor: TRACTOR, mother: MOTHER, hunter: HUNTER, tactician: TACTICIAN };
 
   // ==========================================================================
   // THE FLEET — specialists that join the ordinary fighters stage by stage.
@@ -13283,7 +13671,139 @@ GAME.CONFIG = {
     }
   }
 
+  // --- LASER GRID ----------------------------------------------------------------
+  // Pylons ride past with beams strung between them. Some beams pulse — they
+  // flicker before they fire — and some are always on with a gap that slides
+  // up and down. A dodge roll passes through; anything else gets burned.
+  let beams = [];
+  const beamGeo = new THREE.PlaneGeometry(1, 1);
+  const beamGlowTex = (function () {
+    const c = document.createElement("canvas"); c.width = 64; c.height = 4;
+    const g = c.getContext("2d"), gr = g.createLinearGradient(0, 0, 64, 0);
+    gr.addColorStop(0, "rgba(255,255,255,0)"); gr.addColorStop(0.5, "rgba(255,255,255,1)"); gr.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 4); return new THREE.CanvasTexture(c);
+  })();
+  const nodeGeo = new THREE.CylinderGeometry(0.2, 0.26, 0.34, 10);
+  const nodeMat = new THREE.MeshStandardMaterial({ color: 0x3a3f52, metalness: 0.8, roughness: 0.35 });
+  function makeBeam(x, y0, y1, on, id) {
+    const group = new THREE.Group();
+    const glow = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ map: beamGlowTex, color: 0xff2a6a, toneMapped: false, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const core = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: 0xffe0ec, toneMapped: false, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const ends = [1, -1].map((q) => { const n = new THREE.Mesh(nodeGeo, nodeMat); if (q > 0) n.rotation.z = Math.PI; return n; });
+    group.add(glow, core, ends[0], ends[1]); scene.add(group);
+    const b = { id: id === undefined ? GAME.eid() : id, kind: "beam", x, y0, y1, on, group, glow, core, ends };
+    lookBeam(b);
+    return b;
+  }
+  // on: 0 dark, 1 flickering up, 2 firing
+  function lookBeam(b) {
+    const len = Math.max(0.01, b.y1 - b.y0), mid = (b.y0 + b.y1) / 2, t = performance.now();
+    b.group.position.set(b.x, mid, 0);
+    const wob = 1 + 0.18 * Math.sin(t * 0.05 + b.x);
+    b.glow.visible = b.core.visible = b.on > 0;
+    b.glow.scale.set(b.on === 2 ? 0.85 * wob : 0.3, len, 1); b.core.scale.set(b.on === 2 ? 0.1 * wob : 0.02, len, 1);
+    b.glow.material.opacity = b.on === 2 ? 0.9 : Math.sin(t * 0.06) > 0 ? 0.5 : 0.12;
+    b.core.material.opacity = b.on === 2 ? 1 : 0.6;
+    b.ends[0].position.y = len / 2; b.ends[1].position.y = -len / 2;
+  }
+  function dropBeam(b) { scene.remove(b.group); b.glow.material.dispose(); b.core.material.dispose(); }
+  function burnPlayers(dt) {
+    for (const p of GAME.Players.list()) {
+      if (p.state !== "ALIVE" || p.terrainGhost > 0) continue;
+      const pp = p.obj.mesh.position;
+      for (const b of beams) {
+        if (b.on !== 2 || Math.abs(pp.x - b.x) > 0.24 || pp.y > b.y1 || pp.y < b.y0) continue;
+        if (p.beamCd > performance.now() || GAME.Players.isInvulnerable(p)) continue;
+        p.beamCd = performance.now() + 900;
+        GAME.Players.takeDamage(p, 1);
+        GAME.Effects.spark(pp.clone(), 0xff6a9a);
+        GAME.Audio.empZap();
+      }
+    }
+  }
+  function makeLasers(d, stage) {
+    const b0 = GAME.getPlayBounds(), n = 7 + Math.min(4, stage - 1), pc = { type: "lasers", t: 0, done: false, d, posts: [], spawnTimer: 4 };
+    let x = b0.maxX + 3;
+    for (let i = 0; i < n; i++) {
+      const slide = i % 3 === 2 || (stage >= 4 && i % 3 === 1), twin = !slide && i % 4 === 3;
+      const po = { x, slide, off: i * 0.75, rate: 0.9 + 0.06 * Math.min(5, stage), ph: Math.random() * 6 };
+      if (slide) po.beams = [makeBeam(x, 0, 1, 2), makeBeam(x, 0, 1, 2)];
+      else po.beams = [makeBeam(x, 0, 1, 0)].concat(twin ? [makeBeam(x + 1.3, 0, 1, 0)] : []);
+      beams.push(...po.beams); pc.posts.push(po);
+      x += twin ? 5.4 : 4.2;
+    }
+    pc.update = function (dt) {
+      pc.t += dt;
+      const bb = GAME.getPlayBounds(), H = bb.maxY - bb.minY, lo = bb.minY - 0.15, hi = bb.maxY + 0.15;
+      const period = Math.max(2.2, 3 - 0.12 * (stage - 1));
+      let left = false;
+      for (const po of pc.posts) {
+        po.x -= SCROLL * dt;
+        if (po.x > bb.minX - 3) left = true;
+        if (po.slide) {
+          const gap = Math.max(H * 0.3, biggestStackHeight() + 1.1), c = (lo + hi) / 2 + Math.sin(pc.t * po.rate + po.ph) * (H - gap) * 0.4;
+          po.beams[0].y0 = c + gap / 2; po.beams[0].y1 = hi; po.beams[1].y0 = lo; po.beams[1].y1 = c - gap / 2;
+          for (const q of po.beams) q.x = po.x;
+        } else po.beams.forEach((q, i) => {
+          const u = ((pc.t + po.off + i * period / 2) % period) / period;
+          q.x = po.x + i * 1.3; q.y0 = lo; q.y1 = hi; q.on = u < 0.44 ? 0 : u < 0.62 ? 1 : 2;
+        });
+      }
+      pc.spawnTimer -= dt;
+      if (pc.spawnTimer <= 0 && pc.posts[n - 1].x > bb.maxX) { pc.spawnTimer = 6 / Math.max(0.6, d.count); GAME.Enemies.spawnFleet("swooper", { speedMul: d.speed, healthMul: d.health, fireMul: d.fire, count: d.count * 0.7 }); }
+      if (!left) pc.done = true;
+    };
+    pc.openY = () => null;
+    return pc;
+  }
+
+  // --- SCRAPYARD -------------------------------------------------------------------
+  // Pieces of dead ships tumble through at their own speeds, drifting up and
+  // down. Solid, unbreakable, and good cover.
+  const scrapMats = [0xd8b49a, 0xa8bcd8, 0xc8a8cc].map((c) => new THREE.MeshStandardMaterial({ map: wallTex, color: c, metalness: 0.35, roughness: 0.6, envMapIntensity: 1, emissive: c, emissiveIntensity: 0.09 }));
+  const scrapRim = new THREE.MeshBasicMaterial({ color: 0xa8602a });
+  const scrapLight = new THREE.MeshBasicMaterial({ color: 0xffa040 });
+  function dressScrap(s, seed) {
+    let r = (seed * 7919) % 233280; const rnd = () => { r = (r * 9301 + 49297) % 233280; return r / 233280; };
+    const mat = scrapMats[Math.floor(rnd() * 3)];
+    s.body.material = mat; s.body.scale.set(s.w, s.h, DEPTH * 0.7);
+    const add = (w, h, d, x, y, z, rz, m) => { const q = new THREE.Mesh(boxGeo, m || mat); q.scale.set(w, h, d); q.position.set(x, y, z); q.rotation.z = rz || 0; s.group.add(q); return q; };
+    for (let i = 0; i < 6; i++) add(0.2 + rnd() * s.w * 0.4, 0.12 + rnd() * s.h * 0.35, 0.3 + rnd() * 0.5, (rnd() - 0.5) * s.w * 0.7, (rnd() - 0.5) * s.h * 0.7, DEPTH * 0.34, 0, scrapMats[Math.floor(rnd() * 3)]);
+    for (let i = 0; i < 5; i++) add(0.07, 0.25 + rnd() * 0.3, 0.07, (rnd() - 0.5) * s.w * 0.86, (rnd() < 0.5 ? -1 : 1) * s.h * 0.44, (rnd() - 0.5) * 0.6, (rnd() - 0.5) * 0.9, shaftMat);
+    for (let i = 0; i < 3; i++) add(0.1, 0.1, 0.06, (rnd() - 0.5) * s.w * 0.7, (rnd() - 0.5) * s.h * 0.6, DEPTH * 0.62, 0, scrapLight);
+    // A burnt edge all round, so its outline is plain against the dark.
+    for (const [w, h, x, y] of [[s.w, 0.05, 0, s.h / 2], [s.w, 0.05, 0, -s.h / 2], [0.05, s.h, -s.w / 2, 0], [0.05, s.h, s.w / 2, 0]]) add(w, h, 0.05, x, y, DEPTH * 0.36, 0, scrapRim);
+  }
+  function makeScrap(d, stage) {
+    const pc = { type: "scrap", t: 0, done: false, d, left: 24 + Math.min(12, stage * 2), timer: 0.6, spawnTimer: 5, last: 0 };
+    pc.update = function (dt) {
+      pc.t += dt; pc.timer -= dt;
+      const bb = GAME.getPlayBounds(), H = bb.maxY - bb.minY;
+      if (pc.left > 0 && pc.timer <= 0) {
+        pc.timer = 0.85 + Math.random() * 0.35; pc.left--;
+        const w = 1.1 + Math.random() * 1.7, h = Math.min(H * 0.27, 0.7 + Math.random() * 1.2);
+        // Never two in a row at the same height: there is always a way past.
+        let f = Math.random(); if (Math.abs(f - pc.last) < 0.3) f = (f + 0.45) % 1; pc.last = f;
+        const y = THREE.MathUtils.lerp(bb.minY + h / 2, bb.maxY - h / 2, f);
+        const s = makeSolid(bb.maxX + 2.5 + w / 2, y, w, h, { kind: "scrap", vx: -SCROLL * (0.9 + Math.random() * 0.45) });
+        s.vy = (Math.random() - 0.5) * (1 + 0.12 * stage); dressScrap(s, s.id);
+      }
+      for (const s of solids) if (s.kind === "scrap" && s.vy) {
+        s.y += s.vy * dt;
+        if ((s.y + s.h / 2 > bb.maxY + 0.2 && s.vy > 0) || (s.y - s.h / 2 < bb.minY - 0.2 && s.vy < 0)) s.vy *= -1;
+        s.group.position.y = s.y; syncRect(s);
+      }
+      pc.spawnTimer -= dt;
+      if (pc.spawnTimer <= 0 && pc.left > 4) { pc.spawnTimer = 7 / Math.max(0.6, d.count); GAME.Enemies.spawnFleet(Math.random() < 0.5 ? "splitter" : "swooper", { speedMul: d.speed, healthMul: d.health, fireMul: d.fire, count: d.count * 0.7 }); }
+      if (pc.left <= 0 && !solids.some((s) => s.kind === "scrap" && !s.removed)) pc.done = true;
+    };
+    pc.openY = () => null;
+    return pc;
+  }
+
   const NAMES = {
+    lasers: ["LASER GRID", "Beams flicker before they fire — a dodge roll goes straight through"],
+    scrap: ["SCRAPYARD", "Dead ships drifting through — weave between them"],
     corridor: ["TIGHT SQUEEZE", "Steer through the canyon — the walls hurt"],
     lanes: ["SPLIT LANES", "Pick a lane — linked ships may have to break apart"],
     crushers: ["CRUSHER ALLEY", "Pistons flash red before they slam — time your run"],
@@ -13295,6 +13815,8 @@ GAME.CONFIG = {
     if (type === "corridor") piece = makeCorridor(d, stage);
     else if (type === "lanes") piece = makeLanes(d, stage);
     else if (type === "crushers") piece = makeCrushers(d, stage);
+    else if (type === "lasers") piece = makeLasers(d, stage);
+    else if (type === "scrap") piece = makeScrap(d, stage);
     else piece = makeGates(d, stage, players);
     return NAMES[piece.type];
   }
@@ -13311,6 +13833,11 @@ GAME.CONFIG = {
     if (piece && piece.done) {
       for (const s of solids) if (!s.removed) removeSolid(s);
     }
+    if (beams.length) {
+      for (const q of beams) lookBeam(q);
+      burnPlayers(dt);
+      beams = beams.filter((q) => { if (q.x > b.minX - 3 && !(piece && piece.done)) return true; dropBeam(q); return false; });
+    }
     solids = solids.filter((s) => !s.removed);
     doors = doors.filter((s) => !s.removed);
     if (!solids.length) return;
@@ -13320,6 +13847,8 @@ GAME.CONFIG = {
 
   function resetAll() {
     for (const s of solids) scene.remove(s.group);
+    for (const q of beams) dropBeam(q);
+    beams = [];
     solids = []; doors = []; piece = null;
     // Names start again from one each run, so a wall remembered from the last
     // run would be mistaken for a new one and never built: invisible walls.
@@ -13337,9 +13866,10 @@ GAME.CONFIG = {
       if (s.edges && s.edges.length) o.e = s.edges;
       if (s.kind === "crusher") { o.bt = s.isBot ? 1 : 0; o.wn = s.warn ? 1 : 0; }
       if (s.kind === "door") { o.f = q(Math.max(0, s.hp / s.maxHp)); o.fl = s.flash > 0 ? 1 : 0; }
+      if (s.kind === "scrap") o.sd = s.id;
       if (s.ownGeo) { o.sl = 1; o.b0 = q(s.yb0); o.b1 = q(s.yb1); o.t0 = q(s.yt0); o.t1 = q(s.yt1); o.s0 = q(s.s0 || 0); }
       return o;
-    });
+    }).concat(beams.filter((s) => s.x < 13).map((s) => ({ i: s.id, k: "beam", x: q(s.x), y: q((s.y0 + s.y1) / 2), w: s.on, h: q(s.y1 - s.y0) })));
   }
   let wallViews = new Map();
   // Walls scroll past constantly, so a guest blends between the two
@@ -13366,12 +13896,18 @@ GAME.CONFIG = {
     }
     for (const sn of want.values()) {
       let v = wallViews.get(sn.i);
+      if (sn.k === "beam") {
+        if (!v) { v = makeBeam(sn.x, 0, 1, 0, sn.i); wallViews.set(sn.i, v); }
+        v.x = sn.x; v.y0 = sn.y - sn.h / 2; v.y1 = sn.y + sn.h / 2; v.on = Math.round(sn.w); lookBeam(v);
+        continue;
+      }
       if (!v) {
         v = sn.sl
           ? makeSlopedSolid(sn.x, sn.w, sn.b0, sn.b1, sn.t0, sn.t1, { edges: sn.e || [], kind: sn.k }, sn.s0 || 0)
           : makeSolid(sn.x, sn.y, sn.w, sn.h, { vx: 0, edges: sn.e || [], kind: sn.k });
         if (sn.k === "crusher") dressPiston(v, sn.w);
         if (sn.k === "door") dressDoor(v);
+        if (sn.k === "scrap") dressScrap(v, sn.sd);
         v.vx = 0;                       // we move it, the world does not
         wallViews.set(sn.i, v);
       }
@@ -13381,7 +13917,7 @@ GAME.CONFIG = {
       else if (sn.sl) v.group.position.set(sn.x, 0, 0);
       else {
         v.group.position.set(sn.x, sn.y, 0);
-        if (v.body && (v.w !== sn.w || v.h !== sn.h)) {   // crushers resize
+        if (v.body && sn.k !== "scrap" && (v.w !== sn.w || v.h !== sn.h)) {   // crushers resize
           v.w = sn.w; v.h = sn.h; v.body.scale.set(sn.w, sn.h, DEPTH);
         }
       }
@@ -14354,10 +14890,10 @@ GAME.CONFIG = {
 
   // Each stage: wave → set piece → wave → set piece → wave → boss. Set pieces
   // and bosses rotate so every stage plays differently. URL test switches:
-  // ?piece=corridor|lanes|crushers|gate  ?boss=ram|wasp|tractor|mother|cruiser
+  // ?piece=corridor|lanes|lasers|crushers|scrap|gate  ?boss=ram|wasp|leviathan|tractor|mother|cruiser
   // ?stage=N (start at a later stage).
-  const PIECES = ["corridor", "lanes", "crushers", "gate"];
-  const BOSSES = ["ram", "wasp", "tractor", "mother", "cruiser"];
+  const PIECES = ["corridor", "lanes", "lasers", "crushers", "scrap", "gate"];
+  const BOSSES = ["ram", "wasp", "leviathan", "tractor", "mother", "cruiser"];
   const params = new URLSearchParams(location.search);
   const forcePiece = PIECES.includes(params.get("piece")) ? params.get("piece") : null;
   const forceBoss = BOSSES.includes(params.get("boss")) ? params.get("boss") : null;
@@ -14396,7 +14932,9 @@ GAME.CONFIG = {
   // --- Enemy group patterns -----------------------------------------------
   function spawnGroup(pattern, d) {
     const b = GAME.getPlayBounds();
-    const size = Math.min(8, Math.round(4 + (d.count - 1) * 2));
+    const crowd = GAME.Enemies.countNonBoss();
+    if (crowd > 30) return;
+    const size = Math.max(3, Math.min(8, Math.round((4 + (d.count - 1) * 2) * (crowd > 20 ? 0.6 : 1))));
     const x0 = b.maxX + 2;
     const common = { speedMul: d.speed, healthMul: d.health, fireMul: d.fire, track: d.track };
     const yIn = (f) => THREE.MathUtils.lerp(b.minY + 0.8, b.maxY - 0.8, f);
@@ -14442,7 +14980,7 @@ GAME.CONFIG = {
     const duration = CONFIG.waveBaseDuration + w * 2;
     const list = [];
     const patterns = w >= 2 ? ["line", "vee", "sine", "dive"] : ["line", "vee", "sine"];
-    const groups = Math.round((2 + w) * d.count);
+    const groups = Math.round((2 + w) * d.count * (1 - 0.07 * Math.min(4, stage - 1)));
     for (let i = 0; i < groups; i++) {
       const t = 1 + (i / Math.max(1, groups)) * (duration - 5) + GAME.Rand.next() * 1.2;
       const pat = patterns[(i + w) % patterns.length];
@@ -14481,7 +15019,7 @@ GAME.CONFIG = {
     waveDuration = built.duration;
     waveTime = 0;
     phase = "WAVE";
-    banner(`WAVE ${wave}`, `Stage ${stage}`, "");
+    banner(`WAVE ${wave}`, `Stage ${stage} · ${GAME.Background.nameFor(stage)}`, "");
     GAME.Audio.waveStart();
     updateStageLabel();
   }
@@ -14502,7 +15040,7 @@ GAME.CONFIG = {
   }
 
   // --- Elite (minor boss) fight, mid-level ------------------------------------
-  const ELITES = ["hunter", "tactician"];
+  const ELITES = ["hunter", "tactician", "phantom"];
   let eliteDone = false, eliteType = "hunter", escortTimer = 0;
   function eliteFor(st) { return params.get("elite") || ELITES[(st - 1) % ELITES.length]; }
   function startEliteWarning(type) {
@@ -17134,8 +17672,9 @@ GAME.CONFIG = {
     const jump = e.target.closest("[data-jump]"), act = e.target.closest("[data-act]"), give = e.target.closest("[data-give]");
     if (jump) {
       markTest();
-      clearField();
       const [kind, type] = jump.dataset.jump.split(":");
+      if (kind === "fleet") { GAME.Enemies.spawnFleet(type, {}); paused = false; return; }
+      clearField();
       if (kind === "piece") GAME.Director.startSetPiece(type);
       else if (kind === "elite") GAME.Director.startElite(type);
       else if (kind === "boss") GAME.Director.startBoss(type);
