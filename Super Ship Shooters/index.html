@@ -6481,8 +6481,10 @@ GAME.CONFIG = {
       mesh.position.y += player.velocity.y * dt;
       if (mesh.position.x < bounds.minX) { mesh.position.x = bounds.minX; player.velocity.x = 0; }
       if (mesh.position.x > bounds.maxX) { mesh.position.x = bounds.maxX; player.velocity.x = 0; }
-      if (mesh.position.y < bounds.minY) { mesh.position.y = bounds.minY; player.velocity.y = 0; }
-      if (mesh.position.y > bounds.maxY) { mesh.position.y = bounds.maxY; player.velocity.y = 0; }
+      // A big ship keeps all of itself on the screen, not just the pilot.
+      const ends = player.formation.members.length > 2 ? GAME.Formations.reach(player.formation) : { up: 0, down: 0 };
+      if (mesh.position.y < bounds.minY - ends.down) { mesh.position.y = bounds.minY - ends.down; player.velocity.y = 0; }
+      if (mesh.position.y > bounds.maxY - ends.up) { mesh.position.y = bounds.maxY - ends.up; player.velocity.y = 0; }
 
       const bank = THREE.MathUtils.clamp(player.velocity.y * 0.06, -0.5, 0.5);
       const yaw = THREE.MathUtils.clamp(-player.velocity.x * 0.05, -0.35, 0.35);
@@ -6738,13 +6740,355 @@ GAME.CONFIG = {
     const ring = new THREE.Mesh(g.ring, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
     root.add(ring);
     GAME.scene.add(root);
-    return { root, joints, wings, flames, ring, paints, white, t: 0, clunk: false, done: false };
+    const extra = n === 3 ? armourThree(members, wings, paintOf, metal, joints) : [];
+    return { root, joints, wings, flames, ring, paints, white, extra, t: 0, clunk: false, done: false };
   }
   function scrapCombined(v) {
+    if (v.capital) { scrapCapital(v); return; }
+    for (const q of v.extra) q.o.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
     GAME.scene.remove(v.root);
     for (const q of v.paints.values()) for (const m of [q.paint, q.deep, q.trim]) m.dispose();
     v.white.dispose(); v.ring.material.dispose();
     for (const J of v.joints) { J.tip.material.dispose(); J.flash.material.dispose(); J.flame.group.traverse((o) => { if (o.isMesh) o.geometry.dispose(); if (o.material) o.material.dispose(); }); }
+  }
+
+  // --- Capital ships: four or more ------------------------------------------------
+  // Two ships hook together, and three do the same with armour over the
+  // shoulders. From four on they are too many to be a stack, so they dock:
+  // one hull, a different one for every size, with the ships clamped into it in
+  // two staggered rows. It gets longer and heavier each time instead of taller,
+  // and at eight it is a carrier.
+  //
+  // All in ship-sized units, nose along +X, +Z at the camera.
+  const CLASS = [, , "TWIN", "GUNSHIP", "FRIGATE", "DESTROYER", "CRUISER", "BATTLECRUISER", "CARRIER"];
+  const LANE = [0, 0, 0.46, 0.46, 0.38, 0.35, 0.32, 0.295, 0.275];
+  // Where each ship sits, bottom to top, from the middle of the formation.
+  function layout(n) {
+    const gap = LANE[Math.min(8, n)], out = [];
+    for (let i = 0; i < n; i++) {
+      const c = i - (n - 1) / 2, ring = Math.floor(Math.abs(c) + 0.01);
+      out.push({ x: n < 4 ? 0 : -0.05 * ring - (ring % 2 ? 0.3 : 0), y: c * gap });
+    }
+    const mid = out.reduce((s, q) => s + q.x, 0) / n;
+    for (const q of out) q.x -= mid;
+    return out;
+  }
+  const heightOf = (n) => (n < 2 ? 0 : LANE[Math.min(8, n)] * (n - 1));
+
+  const steel = {
+    dark: GAME.shade3D(new THREE.MeshStandardMaterial({ color: 0x10141d, metalness: 0.6, roughness: 0.55, envMapIntensity: 0.5 }), { rim: 0x6f8fd0, rimStrength: 0.18 }),
+    plate: GAME.shade3D(new THREE.MeshStandardMaterial({ color: 0x222a3a, metalness: 0.6, roughness: 0.5, envMapIntensity: 0.45, bumpMap: GAME.shipMetal.bumpMap, bumpScale: 0.006 }), { form: true, rim: 0xa8c4ff, rimStrength: 0.3 }),
+    mid: GAME.shade3D(new THREE.MeshStandardMaterial({ color: 0x232c40, metalness: 0.55, roughness: 0.48, envMapIntensity: 0.5, bumpMap: GAME.shipMetal.bumpMap, bumpScale: 0.005 }), { form: true, rim: 0xa8c4ff, rimStrength: 0.25 }),
+    light: GAME.shade3D(new THREE.MeshStandardMaterial({ color: 0x64718c, metalness: 0.5, roughness: 0.42, envMapIntensity: 0.6, bumpMap: GAME.shipMetal.bumpMap, bumpScale: 0.004 }), { form: true, rim: 0xd8e6ff, rimStrength: 0.35 }),
+    lamp: new THREE.MeshBasicMaterial({ color: 0xffe2a0 }), ice: new THREE.MeshBasicMaterial({ color: 0x9fe8ff }), red: new THREE.MeshBasicMaterial({ color: 0xff4a3a }),
+    bell: bellMat,
+  };
+  // Hundreds of small parts, a handful of meshes: everything a module is made
+  // of is baked into one mesh per material.
+  function kit(mats) {
+    const parts = new Map(), M = new THREE.Matrix4(), Q = new THREE.Quaternion(), E = new THREE.Euler(), P = new THREE.Vector3(), Z = new THREE.Vector3();
+    const api = {
+      add(geo, key, x, y, z, o) {
+        o = o || {}; const s = o.s || 1, sv = Array.isArray(s) ? s : [s, s, s];
+        M.compose(P.set(x, y, z), Q.setFromEuler(E.set(o.rx || 0, o.ry || 0, o.rz || 0)), Z.set(sv[0], sv[1], sv[2]));
+        if (!parts.has(key)) parts.set(key, []);
+        parts.get(key).push([geo, M.clone()]); return api;
+      },
+      box(key, x, y, z, w, h, d, o) { return api.add(slab(w, h, d), key, x, y, z, o); },
+      done() {
+        const g = new THREE.Group();
+        for (const [key, list] of parts) {
+          const flat = list.map(([geo, m]) => { const q = geo.index ? geo.toNonIndexed() : geo.clone(); q.applyMatrix4(m); return q; });
+          const n = flat.reduce((c, q) => c + q.attributes.position.count, 0), geo = new THREE.BufferGeometry();
+          for (const [name, size] of [["position", 3], ["normal", 3], ["uv", 2]]) {
+            const arr = new Float32Array(n * size); let at = 0;
+            for (const q of flat) { arr.set(q.attributes[name].array, at); at += q.attributes[name].array.length; }
+            geo.setAttribute(name, new THREE.BufferAttribute(arr, size));
+          }
+          for (const q of flat) q.dispose();
+          const mesh = new THREE.Mesh(geo, mats(key)); mesh.userData.own = true; g.add(mesh);
+        }
+        return g;
+      },
+    };
+    return api;
+  }
+  // A block with its edges taken off.
+  const slabs = new Map();
+  function slab(w, h, d) {
+    const key = [w, h, d].map((v) => v.toFixed(3)).join();
+    if (!slabs.has(key)) {
+      const c = Math.min(w, h) * 0.18, b = Math.min(0.02, w * 0.2, h * 0.2, d * 0.3), x = w / 2 - b * 0.8, y = h / 2 - b * 0.8;
+      slabs.set(key, cut([[x - c, y], [-x + c, y], [-x, y - c], [-x, -y + c], [-x + c, -y], [x - c, -y], [x, -y + c], [x, y - c]].reverse(), Math.max(0.004, d - 2 * b), b));
+    }
+    return slabs.get(key);
+  }
+  const mirrorY = (half) => [...half.map(([x, y]) => [x, y]), ...half.filter(([, y]) => y > 0.001).map(([x, y]) => [x, -y]).reverse()];
+  const inside = (pts, x, y) => { let c = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [a, b] = pts[i], [d, e] = pts[j]; if ((b > y) !== (e > y) && x < (d - a) * (y - b) / (e - b) + a) c = !c; } return c; };
+  // The front edge of the hull at a given height across it.
+  const backAt = (pts, y) => { for (let k = -8; k < 4; k += 0.05) if (inside(pts, k, y)) return k; return 0; };
+  const frontAt = (pts, y) => { let x = 0; for (let k = 6; k > -4; k -= 0.05) if (inside(pts, k, y)) { x = k; break; } return x; };
+
+  // One outline per size. W: half the width of the rows of ships. F / B: how
+  // far forward and back those ships reach.
+  function outline(n, W, F, B) {
+    return {
+      // Frigate: a dagger.
+      4: [[F + 1.55, 0], [F + 1.4, 0.09], [F + 0.55, 0.36], [0.95, W * 0.6], [0.35, W + 0.36], [-0.75, W + 0.46], [B - 0.25, W * 0.72], [B - 0.55, 0.42], [B - 0.55, 0]],
+      // Destroyer: a fork, with the bridge standing behind it.
+      5: [[F + 0.35, 0], [F + 0.55, 0.2], [F + 1.75, 0.3], [F + 1.95, 0.4], [F + 0.95, 0.76], [0.8, W * 0.78], [0.25, W + 0.36], [-0.95, W + 0.48], [B - 0.45, W * 0.74], [B - 0.85, 0.52], [B - 0.85, 0]],
+      // Cruiser: a broad arrowhead around one long gun.
+      6: [[F + 1.7, 0], [F + 1.65, 0.24], [F + 0.95, 0.46], [F + 1.35, 0.78], [F + 1.2, 0.98], [0.75, W * 0.86], [0.2, W + 0.36], [-1.15, W + 0.5], [B - 0.6, W * 0.8], [B - 0.9, 0.86], [B - 1.35, 0.78], [B - 1.35, 0]],
+      // Battlecruiser: a hammerhead.
+      7: [[F + 2.2, 0], [F + 2.35, 0.26], [F + 2.85, 0.34], [F + 2.85, 0.92], [F + 2.05, 1.1], [F + 1.6, 0.7], [F + 0.5, 0.84], [0.7, W * 0.84], [0.2, W + 0.36], [-1.3, W + 0.5], [B - 0.7, W * 0.8], [B - 1.1, 0.95], [B - 1.8, 0.88], [B - 1.8, 0]],
+      // Carrier: two flight decks with the hangar mouth between them.
+      8: [[F + 0.9, 0], [F + 0.95, 0.34], [F + 3.7, 0.4], [F + 3.95, 0.54], [F + 3.6, 1.12], [F + 1.5, 1.3], [0.95, W * 0.86], [0.3, W + 0.38], [-1.5, W + 0.52], [B - 0.8, W * 0.86], [B - 1.3, 1.2], [B - 2.5, 1.02], [B - 2.5, 0]],
+    }[Math.min(8, n)];
+  }
+
+  function buildCapital(members) {
+    const n = members.length, g = shapes(), L = layout(n).map((q) => ({ x: q.x / S, y: q.y / S }));
+    const W = L[n - 1].y, F = Math.max(...L.map((q) => q.x)) + 0.62, B = Math.min(...L.map((q) => q.x)) - 0.6;
+    const paints = new Map(), paintOf = (c) => { if (!paints.has(c)) paints.set(c, GAME.shipPaint(c)); return paints.get(c); };
+    const own = [], glowMat = (color, o) => { const m = new THREE.SpriteMaterial({ map: flashTexture, color, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false }); own.push(m); return m; };
+    const mats = (key) => { const [k, i] = key.split(":"); return i === undefined ? steel[k] : paintOf(members[+i].color)[k]; };
+    const root = new THREE.Group(), body = new THREE.Group(), mods = [], flames = [], turrets = [], spinners = [], clamps = [];
+    root.add(body); body.scale.setScalar(S);
+    // A module is a piece that arrives on its own: from where, and when.
+    const module = (k, min, t0, t1, from) => { const o = k.done ? k.done() : k; const m = { o, min, t0, t1, from: from || {} }; body.add(o); mods.push(m); return m; };
+    const low = -0.62, deck = -0.36;                    // underside, and the top of the armour the ships sit on
+    const half = outline(n, W, F, B), pts = mirrorY(half), tail = half[half.length - 1][0], sides = [1, -1];
+    const rnd = (() => { let s = 7 * n + 3; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
+    const shrink = (k, dx) => pts.map(([x, y]) => [x * k + (dx || 0), y * k]);
+
+    // The hull: a dark keel, a slab of armour, and a raised deck down the middle.
+    const hull = kit(mats);
+    hull.add(cut(shrink(0.95).reverse(), 0.2, 0.05), "dark", 0, 0, low);
+    // The belly shows below it, with its own row of lights, so it has a side.
+    hull.add(cut(shrink(0.93, -0.05).reverse(), 0.12, 0.05), "dark", 0, -0.2, low - 0.12);
+    hull.add(cut(shrink(0.99).reverse(), 0.05, 0.02), "light", 0, -0.02, deck - 0.2);
+    for (let x = tail + 0.35; x < half[0][0] + 1.6; x += 0.16) { let y = 9; for (let k = -W - 0.7; k < 0; k += 0.03) if (inside(pts, x, k)) { y = k; break; } if (y < 0 && rnd() < 0.72) hull.box(rnd() < 0.85 ? "lamp" : "ice", x, y * 0.95 - 0.12, deck - 0.2, 0.06, 0.028, 0.03); }
+    // A second deck stepped up from the first, painted in the pilots' colours at the shoulders.
+    hull.add(cut(shrink(0.8, -0.06).reverse(), 0.04, 0.02), "mid", 0, 0, deck - 0.02);
+    hull.add(cut(shrink(0.815, -0.06).reverse(), 0.02, 0.01), "dark", 0, 0, deck - 0.012);
+    hull.add(cut(pts.slice().reverse(), 0.12, 0.035), "plate", 0, 0, deck - 0.12);
+    // Armour bars all the way round the edge, lit along the outside.
+    for (let i = 0; i < half.length - 1; i++) for (const sg of sides) {
+      const [ax, ay] = half[i], [bx, by] = half[i + 1], len = Math.hypot(bx - ax, by - ay); if (len < 0.3 || ay + by < 0.1) continue;
+      const a = Math.atan2((by - ay) * sg, bx - ax), mx = (ax + bx) / 2, my = (ay + by) / 2 * sg, nx = Math.sin(a) * 0.075 * sg, ny = -Math.cos(a) * 0.075 * sg;
+      hull.box("light", mx + nx, my + ny, deck - 0.03, len * 0.94, 0.13, 0.13, { rz: a });
+      hull.add(new THREE.CylinderGeometry(0.085, 0.1, 0.17, 10), "mid", bx + nx, by * sg + ny, deck - 0.03, { rx: Math.PI / 2 });
+      for (let q = 0.3; q < len - 0.25; q += 0.42) hull.box("dark", ax + (bx - ax) * q / len + nx, ay * sg + (by - ay) * sg * q / len + ny, deck + 0.01, 0.035, 0.135, 0.1, { rz: a });
+      const who = L.reduce((b, q, k) => (Math.abs(q.y - my) < Math.abs(L[b].y - my) ? k : b), sg > 0 ? n - 1 : 0);
+      if (my * sg > 0.55) hull.box("paint:" + who, mx - nx * 1.3, my - ny * 1.3, deck - 0.01, len * 0.84, 0.13, 0.05, { rz: a });
+      hull.box("trim:" + who, mx - nx * 0.25, my - ny * 0.25, deck - 0.0, len * 0.86, 0.035, 0.05, { rz: a });
+    }
+    // A painted lane out in front of every ship, in its pilot's colour.
+    L.forEach((q, i) => {
+      const x0 = q.x + 0.5, x1 = Math.min(frontAt(pts, q.y) - 0.16, x0 + 1.5), w = LANE[Math.min(8, n)] / S * 0.62;
+      if (x1 - x0 > 0.22) {
+        hull.add(cut([[x0, w / 2], [x1 - w * 0.5, w / 2], [x1, 0], [x1 - w * 0.5, -w / 2], [x0, -w / 2]].reverse(), 0.03, 0.012), "deep:" + i, 0, q.y, deck + 0.02);
+        for (const sg of sides) hull.box("trim:" + i, (x0 + x1 - w * 0.5) / 2, q.y + sg * w * 0.36, deck + 0.05, (x1 - x0) * 0.72, 0.022, 0.02);
+      }
+      const back = backAt(pts, q.y) + 0.14;                          // and a duct behind it to the engines
+      if (q.x - 0.62 - back > 0.25) { hull.box("dark", (q.x - 0.62 + back) / 2, q.y, deck + 0.0, q.x - 0.62 - back, w * 0.72, 0.08); hull.box("trim:" + i, (q.x - 0.62 + back) / 2, q.y, deck + 0.045, (q.x - 0.62 - back) * 0.8, 0.03, 0.015); }
+      hull.box("dark", q.x - 0.05, q.y, deck + 0.0, 1.05, w * 0.95, 0.05);
+    });
+    // Hatches, vents and lit windows wherever there's room.
+    const free = (x, y, r) => inside(pts, x + r, y) && inside(pts, x - r, y) && inside(pts, x, y + r) && inside(pts, x, y - r) && !L.some((q) => Math.abs(q.y - y) < 0.3 && x > tail && x < q.x + 2.1) && !(n >= 6 && x > F && Math.abs(y) < (n >= 8 ? 1.3 : 0.3)) && !(Math.abs(y) < 0.7 && x < tail + 1.6);
+    for (let i = 0, made = 0; i < 700 && made < 26 + n * 7; i++) {
+      const x = tail + rnd() * (half[0][0] + 2.6 - tail), y = (rnd() * 2 - 1) * (W + 0.4); if (!free(x, y, 0.15)) continue;
+      made++; const w = 0.06 + rnd() * 0.2, h = 0.05 + rnd() * 0.12;
+      hull.box(rnd() < 0.55 ? "plate" : rnd() < 0.5 ? "light" : "dark", x, y, deck + 0.02 + rnd() * 0.02, w, h, 0.05 + rnd() * 0.07);
+      if (rnd() < 0.5) hull.box(rnd() < 0.8 ? "lamp" : "ice", x + w * 0.2, y + h * 0.7 + 0.03, deck + 0.01, 0.045, 0.02, 0.02);
+    }
+    module(hull, 4, 0, 0.5, { hull: true });
+
+    // Flanks: overlapping shoulder plates down both sides, and swept fins.
+    for (const sg of sides) {
+      const k = kit(mats), who = sg > 0 ? n - 1 : 0, count = 3 + Math.floor((n - 4) / 2);
+      for (let i = 0; i < count; i++) {
+        const x = 0.12 - i * 0.44, y = (W + 0.3 + 0.045 * Math.min(i, 2)) * sg;
+        k.add(slab(0.5, 0.3, 0.13), i % 2 ? "light" : "plate", x, y, deck + 0.08 + 0.02 * (count - i), { rz: -0.1 * sg, rx: -0.3 * sg });
+        k.box("trim:" + who, x + 0.12, y + 0.1 * sg, deck + 0.17 + 0.02 * (count - i), 0.2, 0.03, 0.02, { rz: -0.1 * sg });
+      }
+      const fin = 0.62 - 0.05 * (n - 4), fx = -0.55 - 0.08 * (n - 4);
+      k.add(sg > 0 ? g.wingUp : g.wingDown, "paint:" + who, fx, (W + 0.22) * sg, deck - 0.1, { s: [1.05, fin, 1.3] });
+      k.add(sg > 0 ? g.inlayUp : g.inlayDown, "plate", fx, (W + 0.22) * sg, deck - 0.02, { s: [1.05, fin, 1.6] });
+      k.box("trim:" + who, fx + 0.12, (W + 0.22 + 0.42 * fin) * sg, deck - 0.02, 0.74 * (0.55 + fin * 0.5), 0.03, 0.04, { rz: Math.atan2(0.62 * fin * sg, -0.4) });
+      k.add(g.pipe, "dark", fx + 0.1, (W + 0.22 + 1.0 * fin) * sg, deck, { rz: Math.PI / 2, s: [1.1, 0.75, 1.1] });
+      k.box("ice", fx + 0.5, (W + 0.22 + 1.0 * fin) * sg, deck, 0.06, 0.05, 0.05);
+      module(k, 4, 0.34, 0.72, { y: 0.9 * sg });
+    }
+
+    // Clamps: a pair for every ship, closing on it from both sides.
+    L.forEach((q, i) => {
+      const pair = sides.map((sg) => {
+        const k = kit(mats);
+        for (const x of [0.12, -0.32]) {
+          k.box("dark", x, 0.0, deck + 0.13, 0.13, 0.09, 0.3); k.box("dark", x, -0.05 * sg, deck + 0.3, 0.15, 0.17, 0.06);
+          k.box("trim:" + i, x, 0.0, deck + 0.34, 0.08, 0.05, 0.02);
+        }
+        const o = k.done(); body.add(o); return { o, sg };
+      });
+      clamps.push({ q, pair, id: members[i].id });
+    });
+
+    // Engines across the stern.
+    const eng = new THREE.Group(), count = [, , , , 2, 3, 3, 4, 5][Math.min(8, n)], ek = kit(mats), size = 1.35 + 0.1 * (n - 4), wide = Math.min(half[half.length - 2][1] * 0.86, 0.95);
+    for (let i = 0; i < count; i++) {
+      const y = count === 1 ? 0 : (i / (count - 1) * 2 - 1) * wide, big = n === 6 && i === 1 ? 1.3 : 1, r = size * big * (count > 3 ? 0.88 : 1);
+      ek.add(g.pod, "plate", tail + 0.06, y, deck - 0.1, { s: [1.15, r, r] }); ek.add(g.bell, "bell", tail - 0.24, y, deck - 0.1, { s: [1.1, r, r] });
+      ek.box("light", tail + 0.12, y, deck + 0.02, 0.22, 0.2 * r, 0.1);
+      const fl = GAME.makeFlame(1.25 + 0.08 * n, 0.115 * r, 0x8fdcff); fl.group.position.set(tail - 0.34, y, deck - 0.1); eng.add(fl.group); flames.push(fl);
+    }
+    eng.add(ek.done()); module(eng, 4, 0.5, 0.9, { x: 0.6 });
+
+    // Down the middle: a spine and guns on the frigate, a bridge from five on.
+    const tx = n >= 7 ? tail + 1.05 : Math.min(B + 0.12, tail + 0.95);
+    if (n === 4) {
+      const k = kit(mats);
+      k.box("light", tail + 0.42, 0, deck + 0.08, 0.7, 0.3, 0.16); k.box("plate", tail + 0.36, 0, deck + 0.18, 0.46, 0.18, 0.12);
+      for (let i = 0; i < 4; i++) k.box("lamp", tail + 0.22 + i * 0.1, 0, deck + 0.25, 0.03, 0.12, 0.02);
+      for (const sg of sides) { k.add(g.pipe, "dark", F + 0.42, 0.13 * sg, deck + 0.04, { rz: Math.PI / 2, s: [1.3, 1.5, 1.3] }); k.box("light", F + 0.05, 0.13 * sg, deck + 0.04, 0.3, 0.12, 0.13); k.box("ice", F + 1.18, 0.13 * sg, deck + 0.04, 0.05, 0.07, 0.07); }
+      module(k, 9, 0.55, 0.95, { z: -0.5 });
+    } else {
+      const k = kit(mats), up = 1 + 0.12 * (n - 5), y0 = 0;
+      k.add(slab(1.2 * up, 0.72 * up, 0.1), "dark", tx, y0, deck + 0.02); k.add(slab(1.05 * up, 0.6 * up, 0.2), "mid", tx, y0, deck + 0.1); k.add(slab(0.78 * up, 0.44 * up, 0.2), "plate", tx - 0.04, y0, deck + 0.27); for (const sg of sides) { k.add(slab(0.7 * up, 0.09, 0.06), "paint:" + (sg > 0 ? n - 1 : 0), tx + 0.05, y0 + 0.235 * up * sg, deck + 0.21); k.add(g.pipe, "bell", tx + 0.3 * up, y0 + 0.13 * up * sg, deck + 0.42, { rz: Math.PI / 2, s: [0.9, 0.5, 0.9] }); }
+      k.add(slab(0.5 * up, 0.34 * up, 0.18), "mid", tx - 0.02, y0, deck + 0.44); k.add(slab(0.3 * up, 0.6 * up, 0.12), "light", tx + 0.02, y0, deck + 0.58);
+      k.box("ice", tx + 0.02 + 0.15 * up, y0, deck + 0.59, 0.03, 0.5 * up, 0.05);       // bridge windows
+      for (const sg of sides) {
+        k.box("lamp", tx, y0 + 0.235 * up * sg, deck + 0.29, 0.52 * up, 0.02, 0.03); k.box("lamp", tx, y0 + 0.315 * up * sg, deck + 0.1, 0.7 * up, 0.02, 0.03);
+        k.box("trim:" + (sg > 0 ? n - 1 : 0), tx - 0.3 * up, y0 + 0.2 * up * sg, deck + 0.37, 0.2, 0.06, 0.03);
+        k.add(g.pipe, "dark", tx - 0.12, y0 + 0.2 * up * sg, deck + 0.78, { rx: Math.PI / 2, s: [0.3, 0.34, 0.3] }); k.box("red", tx - 0.12, y0 + 0.2 * up * sg, deck + 0.96, 0.035, 0.035, 0.035);
+      }
+      module(k, 5, 0.5, 0.95, { z: -0.9 });
+      const dish = kit(mats); dish.box("light", 0, 0, 0, 0.09, 0.62, 0.05); dish.box("dark", 0.04, 0, 0, 0.03, 0.5, 0.08); dish.box("ice", 0.06, 0, 0, 0.015, 0.06, 0.05);
+      if (n >= 6) { const m = module(dish, 6, 0.8, 1, {}); m.o.position.set(tx - 0.2, 0, deck + 0.74); m.home = m.o.position.clone(); spinners.push(m.o); }
+    }
+    if (n === 5) {                                       // twin guns laid in the fork
+      const k = kit(mats);
+      for (const sg of sides) { k.box("light", F + 0.75, 0.42 * sg, deck + 0.06, 0.5, 0.17, 0.14); k.add(g.pipe, "dark", F + 1.35, 0.42 * sg, deck + 0.07, { rz: Math.PI / 2, s: [1.4, 1.1, 1.4] }); k.box("ice", F + 1.92, 0.42 * sg, deck + 0.07, 0.05, 0.08, 0.08); }
+      module(k, 9, 0.55, 0.95, { x: -0.7 });
+    }
+    if (n === 6 || n === 7) {                            // one great gun down the middle
+      const k = kit(mats), end = half[0][0];
+      k.box("light", F + 0.35, 0, deck + 0.08, 0.7, 0.34, 0.2); k.add(new THREE.CylinderGeometry(0.085, 0.1, 1.9, 16), "dark", end + 0.05, 0, deck + 0.1, { rz: Math.PI / 2 });
+      for (let i = 0; i < 4; i++) k.add(new THREE.CylinderGeometry(0.135, 0.135, 0.08, 16), "plate", end - 0.62 + i * 0.36, 0, deck + 0.1, { rz: Math.PI / 2 });
+      for (const sg of sides) k.box("ice", end + 0.05, 0.115 * sg, deck + 0.1, 1.2, 0.025, 0.03);
+      k.add(new THREE.CylinderGeometry(0.06, 0.06, 0.03, 16), "ice", end + 1.01, 0, deck + 0.1, { rz: Math.PI / 2 });
+      module(k, 6, 0.55, 0.95, { x: -1.2 });
+    }
+    // Turrets that look about.
+    const spots = n < 6 ? [] : n === 6 ? [[-0.35, W + 0.26]] : n === 7 ? [[-0.35, W + 0.26], [F + 2.45, 0.62]] : [[0.0, W + 0.28], [-1.1, W + 0.32], [F + 1.05, 1.1]];
+    for (const [x, y] of spots) for (const sg of sides) {
+      const base = kit(mats); base.add(new THREE.CylinderGeometry(0.17, 0.2, 0.1, 20), "dark", 0, 0, 0, { rx: Math.PI / 2 }); base.add(slab(0.3, 0.26, 0.14), "light", -0.02, 0, 0.1);
+      for (const b of [0.07, -0.07]) { base.add(g.pipe, "dark", 0.3, b, 0.11, { rz: Math.PI / 2, s: [0.9, 0.5, 0.9] }); base.box("red", 0.56, b, 0.11, 0.03, 0.04, 0.04); }
+      const m = module(base, x === -0.35 ? 6 : 9, 0.7, 1, {}); m.o.position.set(x, y * sg, deck + 0.2); m.home = m.o.position.clone(); turrets.push({ o: m.o, sg, ph: x * 3 + sg });
+    }
+    // Carrier: flight decks, the hangar mouth, and something to fly off them.
+    let decks = null; const drones = [];
+    if (n >= 8) {
+      const k = kit(mats), a = F + 0.75, b = F + 3.5, len = b - a, mid = (a + b) / 2;
+      for (const sg of sides) {
+        const y = 0.76 * sg;
+        k.box("dark", mid, y, deck + 0.01, len, 0.5, 0.05);
+        for (const e of [1, -1]) k.box("trim:" + (sg > 0 ? 5 : 2), mid, y + 0.235 * e, deck + 0.04, len * 0.96, 0.03, 0.03);
+        for (let i = 0; i < 7; i++) k.box("lamp", a + 0.18 + i * (len - 0.36) / 6, y, deck + 0.04, 0.16, 0.03, 0.012);
+        for (let i = 0; i < 3; i++) k.box("light", b - 0.12 - i * 0.07, y, deck + 0.04, 0.03, 0.4, 0.012);
+      }
+      k.box("light", F + 0.72, 0, deck + 0.08, 0.3, 0.74, 0.26); k.box("lamp", F + 0.89, 0, deck + 0.05, 0.03, 0.56, 0.12);
+      for (const e of [0.2, 0, -0.2]) k.box("dark", F + 0.9, e, deck + 0.05, 0.05, 0.03, 0.14);
+      // Hangar bays down both flanks, doors open.
+      for (const sg of sides) for (let i = 0; i < 3; i++) {
+        const x = tail + 0.42 + i * 0.52, y = 0.93 * sg;
+        k.box("light", x, y, deck + 0.04, 0.44, 0.22, 0.09); k.box("lamp", x, y, deck + 0.08, 0.34, 0.12, 0.03); k.box("dark", x - 0.06, y, deck + 0.1, 0.03, 0.13, 0.02); k.box("dark", x + 0.07, y, deck + 0.1, 0.03, 0.13, 0.02);
+      }
+      const m = module(k, 8, 0.45, 0.85, { x: -0.8 });
+      const gl = new THREE.Sprite(glowMat(0xffc060, 0.55)); gl.position.set(F + 1.15, 0, deck + 0.02); gl.scale.set(1.3, 0.9, 1); m.o.add(gl);
+      decks = { a, b, dots: sides.flatMap((sg) => [0, 0.5].map((ph) => { const s = new THREE.Sprite(glowMat(0xbff4ff, 0.9)); s.scale.setScalar(0.34); m.o.add(s); return { s, sg, ph }; })) };
+      for (let i = 0; i < 4; i++) {
+        const d = kit(mats), who = [5, 2, 6, 1][i];
+        d.add(cut([[0.2, 0], [-0.06, 0.05], [-0.14, 0.17], [-0.18, 0.04], [-0.18, -0.04], [-0.14, -0.17], [-0.06, -0.05]].reverse(), 0.03, 0.01), "paint:" + who, 0, 0, 0); d.box("light", 0.0, 0, 0.03, 0.16, 0.05, 0.04);
+        const o = d.done(), tr = new THREE.Sprite(glowMat(0x9fe8ff, 0.8)); tr.scale.set(0.3, 0.12, 1); tr.position.x = -0.26; o.add(tr); body.add(o); drones.push({ o, ph: i / 4, sg: i % 2 ? -1 : 1 });
+      }
+    }
+
+    const flash = new THREE.Sprite(glowMat(0xffffff, 0)); flash.position.z = 1; body.add(flash);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }); own.push(ringMat);
+    const ring = new THREE.Mesh(g.ring, ringMat); root.add(ring);
+    GAME.scene.add(root);
+    return { capital: true, n, root, body, mods, clamps, flames, turrets, spinners, decks, drones, flash, ring, paints, own, joints: members.slice(1), wings: [], t: 0, clunk: false, reach: half[0][0], tail };
+  }
+
+  function poseCapital(v, f, dt) {
+    v.t = Math.min(BUILD_TIME * 1.9, v.t + dt);
+    const t = v.t / (BUILD_TIME * 1.25), M = f.members, lead = f.pilot.obj.mesh, T = performance.now() / 1000;
+    v.root.visible = M.every((m) => m.obj.mesh.visible);
+    let x = 0, y = 0; for (const m of M) { x += m.obj.mesh.position.x / v.n; y += m.obj.mesh.position.y / v.n; }
+    v.body.position.set(x, y, 0);
+    v.body.rotation.set(-0.12 + lead.rotation.x * 0.5, lead.rotation.y * 0.5, lead.rotation.z * 0.5);
+    for (const m of v.mods) {
+      const k = v.was && m.min <= v.was ? 1 : over(t, m.t0, m.t1), q = 1 - Math.min(1, k), h = m.home;
+      if (m.from.hull) { const s = v.was ? 0.86 + 0.14 * k : 0.15 + 0.85 * k; m.o.scale.set(s, v.was ? s : 0.4 + 0.6 * k, 1); m.o.visible = k > 0.01 || !!v.was; continue; }
+      m.o.visible = k > 0.02;
+      m.o.position.set((h ? h.x : 0) + (m.from.x || 0) * q, (h ? h.y : 0) + (m.from.y || 0) * q, (h ? h.z : 0) + (m.from.z || 0) * q);
+      const s = Math.max(0.02, h ? k : 0.5 + 0.5 * k); m.o.scale.setScalar(s);
+    }
+    // The clamps follow the ships themselves, so they hold on while the rows settle.
+    v.clamps.forEach((c, i) => {
+      const p = M[i].obj.mesh.position, k = c.old ? 1 : step(t, 0.3, 0.55), lx = (p.x - x) / S, ly = (p.y - y) / S;
+      for (const a of c.pair) { a.o.position.set(lx, ly + a.sg * (0.23 + 0.3 * (1 - k)), -0.12 * (1 - k)); a.o.visible = k > 0.02; }
+    });
+    const sp = f.pilot.velocity ? f.pilot.velocity.length() / 6 : 0.4, thrust = 0.6 + 0.35 * Math.min(1, sp);
+    v.flames.forEach((fl, i) => fl.group.scale.set(thrust * (0.88 + 0.12 * Math.sin(T * 50 + i * 2)) * (t > 0.8 || v.was ? 1 : 0.01), 1, 1));
+    for (const q of v.turrets) q.o.rotation.z = Math.sin(T * 0.7 + q.ph) * 0.5 + Math.sin(T * 0.31 + q.ph * 2) * 0.3;
+    for (const q of v.spinners) q.rotation.z = T * 1.6;
+    if (v.decks) for (const d of v.decks.dots) { const k = (T * 0.55 + d.ph) % 1; d.s.position.set(v.decks.a + (v.decks.b - v.decks.a) * k * k, 0.76 * d.sg, -0.28); d.s.material.opacity = 0.9 * Math.min(1, k * 4) * Math.min(1, (1 - k) * 6); }
+    // Escorts: off the deck, round the ship, and home again.
+    for (const d of v.drones) {
+      const a = (T * 0.09 + d.ph) * Math.PI * 2 * d.sg, rx = (v.reach - v.tail) / 2 + 1.5, cx = (v.reach + v.tail) / 2 + 0.6, ry = 2.9, px = cx + Math.cos(a) * rx, py = Math.sin(a) * ry;
+      d.o.visible = t > 1; d.o.position.set(px, py, 0.35 + 0.25 * Math.sin(a * 2)); d.o.rotation.z = Math.atan2(Math.cos(a) * ry * d.sg, -Math.sin(a) * rx * d.sg); d.o.rotation.x = 0.5 * d.sg; d.o.scale.setScalar(1.15);
+    }
+    const hit = Math.max(0, 1 - Math.abs(t - 0.45) / 0.2); v.flash.material.opacity = hit * (v.was ? 0.45 : 0.8); v.flash.scale.set(4 + hit * (3 + v.n), 2 + hit * 4, 1);
+    if (!v.clunk && t > 0.4) {
+      v.clunk = true;
+      if (!GAME.Net.isGuest()) GAME.Audio.dock();
+      GAME.Effects.floatText(new THREE.Vector3(x, y + heightOf(v.n) / 2 + 0.7, 0), CLASS[Math.min(8, v.n)] + " CLASS", "#bfe6ff", true);
+    }
+    const e = THREE.MathUtils.clamp((t - 0.95) / 0.45, 0, 1); v.ring.visible = e > 0 && e < 1; v.ring.position.set(x, y, 0.1); v.ring.scale.setScalar(0.5 + e * (1.6 + 0.35 * v.n)); v.ring.material.opacity = 0.8 * (1 - e);
+  }
+  function scrapCapital(v) {
+    GAME.scene.remove(v.root);
+    v.root.traverse((o) => { if (o.isMesh && o.userData.own) o.geometry.dispose(); });
+    for (const q of v.paints.values()) for (const m of [q.paint, q.deep, q.trim]) m.dispose();
+    for (const m of v.own) m.dispose();
+    for (const fl of v.flames) fl.group.traverse((o) => { if (o.isMesh) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+  }
+
+  // Three ships: the same as two, in armour.
+  function armourThree(members, wings, paintOf, metal, joints) {
+    const mats = (key) => { const [k, i] = key.split(":"); return k === "metal" ? metal : i === undefined ? steel[k] : paintOf(members[+i].color)[k]; };
+    const made = [];
+    for (const W of wings) {
+      const sg = W.top ? 1 : -1, who = W.top ? 2 : 0, k = kit(mats);
+      for (let i = 0; i < 3; i++) {                      // shoulder plates, lapped like a lobster's tail
+        k.add(slab(0.42, 0.3, 0.1), i === 1 ? "deep:" + who : "light", 0.16 - i * 0.32, (0.3 + 0.03 * i) * sg, 0.13 - 0.025 * i, { rz: -0.14 * sg, rx: -0.35 * sg });
+        k.box("trim:" + who, 0.2 - i * 0.32, (0.43 + 0.03 * i) * sg, 0.15 - 0.025 * i, 0.22, 0.026, 0.02, { rz: -0.14 * sg });
+      }
+      k.add(slab(0.62, 0.13, 0.13), "plate", 0.3, 0.3 * sg, -0.02, { rz: -0.1 * sg });
+      k.add(G.pipe, "dark", 0.78, 0.27 * sg, 0.0, { rz: Math.PI / 2, s: [1, 0.55, 1] }); k.box("ice", 1.07, 0.27 * sg, 0, 0.05, 0.05, 0.05);
+      const o = k.done(); W.i.add(o); made.push({ o, sg });
+    }
+    // Over each join: a collar, so the armour runs unbroken from wing to wing.
+    joints.forEach((J, j) => {
+      const k = kit(mats);
+      k.add(slab(0.26, GAP * 0.62, 0.08), "light", -0.05, 0, 0.2); k.add(slab(0.13, GAP * 0.42, 0.07), "deep:" + (j ? 2 : 0), -0.05, 0, 0.25);
+      k.box("ice", -0.05, 0, 0.292, 0.04, GAP * 0.26, 0.015);
+      for (const sg of [1, -1]) k.add(slab(0.5, 0.12, 0.1), "plate", 0.52, 0.17 * sg, 0.02, { rz: -0.16 * sg });
+      const o = k.done(); J.i.add(o); made.push({ o, sg: 0 });
+    });
+    return made;
   }
 
   const views = new Map();                     // "ids, bottom to top" -> the ship built for them
@@ -6755,15 +7099,21 @@ GAME.CONFIG = {
       want.add(key);
       let v = views.get(key);
       if (!v) {
-        v = buildCombined(f.members);
+        v = f.members.length > 3 ? buildCapital(f.members) : buildCombined(f.members);
         // Growing from two ships to three keeps the joins that were already
         // made; only the new one has to close.
         const had = [...views.keys()].filter((k) => !want.has(k)).map((k) => k.split(","));
-        v.joints.forEach((J, j) => { const a = String(f.members[j].id), b = String(f.members[j + 1].id); J.old = had.some((ids) => Math.abs(ids.indexOf(a) - ids.indexOf(b)) === 1 && ids.includes(a) && ids.includes(b)); });
+        if (v.capital) {
+          // One size up from a ship that was already built: only what is new arrives.
+          const from = had.filter((ids) => ids.length > 3 && f.members.filter((m) => ids.includes(String(m.id))).length > 2).sort((a, b) => b.length - a.length)[0];
+          v.was = from ? from.length : 0;
+          for (const c of v.clamps) c.old = !!from && from.includes(String(c.id));
+        } else v.joints.forEach((J, j) => { const a = String(f.members[j].id), b = String(f.members[j + 1].id); J.old = had.some((ids) => Math.abs(ids.indexOf(a) - ids.indexOf(b)) === 1 && ids.includes(a) && ids.includes(b)); });
         views.set(key, v);
       }
       pose(v, f, dt);
-      f.members.forEach((m, i) => { linked.add(m); m.wingFold = [i < f.members.length - 1 ? 1 : 0, i > 0 ? 1 : 0]; });
+      if (v.capital) f.members.forEach((m) => { linked.add(m); m.wingFold = [1, 1]; });
+      else f.members.forEach((m, i) => { linked.add(m); m.wingFold = [i < f.members.length - 1 ? 1 : 0, i > 0 ? 1 : 0]; });
     }
     for (const [key, v] of views) if (!want.has(key)) { scrapCombined(v); views.delete(key); }
     // Wings fold in as ships join and spring back out as they part.
@@ -6776,6 +7126,7 @@ GAME.CONFIG = {
     }
   }
   function pose(v, f, dt) {
+    if (v.capital) { poseCapital(v, f, dt); return; }
     v.t = Math.min(BUILD_TIME + 0.6, v.t + dt);
     const t = v.t / BUILD_TIME, M = f.members, lead = f.pilot.obj.mesh, spin = (o) => { o.rotation.copy(lead.rotation); };
     const seen = M.every((m) => m.obj.mesh.visible);
@@ -6804,6 +7155,7 @@ GAME.CONFIG = {
       W.hinge.scale.set(0.7 + 0.3 * open, Math.max(0.02, open * W.span), 1);
       W.hinge.rotation.x = (W.top ? 1 : -1) * (0.22 + 1.1 * (1 - Math.min(1, open)));
     }
+    for (const q of v.extra) { const k = over(t, 0.55, 1.05); q.o.visible = k > 0.02; q.o.position.set(0, q.sg * 0.5 * (1 - Math.min(1, k)), q.sg ? 0 : -0.3 * (1 - Math.min(1, k))); q.o.scale.setScalar(Math.max(0.02, k)); }
     if (!v.clunk && t > 0.36) { v.clunk = true; if (!GAME.Net.isGuest()) GAME.Audio.dock(); }
     // Finished: a ring runs out from the middle.
     const e = THREE.MathUtils.clamp((t - 0.92) / 0.5, 0, 1), a = M[0].obj.mesh.position, b = M[M.length - 1].obj.mesh.position;
@@ -6818,9 +7170,11 @@ GAME.CONFIG = {
   }
 
   function recomputeOffsets(formation) {
-    const pilotIdx = formation.members.indexOf(formation.pilot);
+    const spots = layout(formation.members.length), at = spots[Math.max(0, formation.members.indexOf(formation.pilot))], lead = formation.pilot.obj.mesh.position;
     formation.members.forEach((m, i) => {
-      m.stackOffset = (i - pilotIdx) * CONFIG.shipStackSpacing;
+      m.stackOffset = spots[i].y - at.y; m.stackX = spots[i].x - at.x;
+      // The rows shuffle up when someone joins or leaves: from where each ship is now.
+      m.nowX = m.obj.mesh.position.x - lead.x; m.nowY = m.obj.mesh.position.y - lead.y;
     });
   }
 
@@ -7021,10 +7375,16 @@ GAME.CONFIG = {
     for (const f of formations) {
       if (f.members.length <= 1) continue;
       const pilot = f.pilot;
+      if (f.members.length > 3) {                        // something this size leans, it doesn't tumble
+        const r = pilot.obj.mesh.rotation, c = THREE.MathUtils.clamp, k = 0.7 / f.members.length;
+        r.x = c(r.x, -k, k); r.y = c(r.y, -0.06, 0.06); r.z = c(r.z, -0.05, 0.05);
+      }
       for (const m of f.members) {
         if (m === pilot) continue;
-        const targetX = pilot.obj.mesh.position.x;
-        const targetY = pilot.obj.mesh.position.y + m.stackOffset;
+        const settle = 1 - Math.exp(-11 * dt);
+        m.nowX += (m.stackX - m.nowX) * settle; m.nowY += (m.stackOffset - m.nowY) * settle;
+        const targetX = pilot.obj.mesh.position.x + (m.dockAnim ? m.stackX : m.nowX);
+        const targetY = pilot.obj.mesh.position.y + (m.dockAnim ? m.stackOffset : m.nowY);
 
         if (m.dockAnim) {
           m.dockAnim.t = Math.min(1, m.dockAnim.t + dt / DOCK_ANIM_TIME);
@@ -7034,7 +7394,7 @@ GAME.CONFIG = {
             THREE.MathUtils.lerp(m.dockAnim.from.y, targetY, ease),
             0
           );
-          if (m.dockAnim.t >= 1) m.dockAnim = null;
+          if (m.dockAnim.t >= 1) { m.dockAnim = null; m.nowX = m.stackX; m.nowY = m.stackOffset; }
         } else {
           m.obj.mesh.position.set(targetX, targetY, 0);
         }
@@ -7073,6 +7433,11 @@ GAME.CONFIG = {
   }
   GAME.Formations = {
     net, mirror, mirrorCue,
+    // How tall a formation of this many is, and how far its ships reach either
+    // side of the one steering.
+    heightOf, className: (n) => CLASS[Math.min(8, n)] || "",
+    reach: (f) => { const ys = f.members.map((m) => m.stackOffset || 0), pad = ys.length > 3 ? 0.18 : 0; return { up: Math.max(0, ...ys) + pad, down: Math.min(0, ...ys) - pad }; },
+    debugLink: (list) => { for (const p of GAME.Players.list()) { if (p.formation) p.formation.members = p.formation.members.filter((m) => m === p); p.formation = soloFormation(p); p.stackOffset = 0; } const f = { members: list.slice(), pilot: list[Math.floor((list.length - 1) / 2)] }; for (const m of list) m.formation = f; recomputeOffsets(f); },
     update, resetAll, handleDeath, isFreeAimGunner, getSpeedMultiplier, getPowerMultiplier, disengage,
     debugConnectorCount: () => [...views.values()].reduce((n, v) => n + v.joints.length, 0), // used by automated tests
   };
@@ -12765,7 +13130,7 @@ GAME.CONFIG = {
   function teleSpec(player) {
     const L = player.upg.teleport || 0, n = teleGroup(player).length, len = CONFIG.shipLength;
     const range = (n > 1 ? CONFIG.teleportRangeLinked : CONFIG.teleportRange) * (1 + CONFIG.teleportRangePerLevel * L);
-    const kill = n > 1 ? CONFIG.shipStackSpacing * (n - 1) / 2 + 0.8 + 0.15 * L
+    const kill = n > 1 ? GAME.Formations.heightOf(n) / 2 + 0.8 + 0.15 * L
       : CONFIG.teleportImpactLengths * len * (1 + CONFIG.teleportImpactPerLevel * L);
     return { range, kill, warp: kill + (n > 1 ? CONFIG.teleportWarpLinked + 0.5 * L : CONFIG.teleportWarpLengths) * len };
   }
@@ -12808,7 +13173,7 @@ GAME.CONFIG = {
     }
     if (am > 0.15) { h.off.x += aim.x * CONFIG.teleportMarkSpeed * dt; h.off.y += aim.y * CONFIG.teleportMarkSpeed * dt; }
     const d = Math.hypot(h.off.x, h.off.y); if (d > spec.range) { h.off.x *= spec.range / d; h.off.y *= spec.range / d; }
-    const tall = CONFIG.shipStackSpacing * (teleGroup(player).length - 1) / 2;
+    const tall = GAME.Formations.heightOf(teleGroup(player).length) / 2;
     const x = THREE.MathUtils.clamp(from.x + h.off.x, b.minX, b.maxX), y = THREE.MathUtils.clamp(from.y + h.off.y, Math.min(0, b.minY + tall), Math.max(0, b.maxY - tall));
     h.off.x = x - from.x; h.off.y = y - from.y;
     placeTeleMark(h, from, x, y, spec.kill, spec.warp);
@@ -14100,7 +14465,7 @@ GAME.CONFIG = {
   function biggestStackHeight() {
     let n = 1;
     for (const p of GAME.Players.list()) if (p.formation) n = Math.max(n, p.formation.members.length);
-    return (n - 1) * CONFIG.shipStackSpacing + 0.45;
+    return GAME.Formations.heightOf(n) + 0.45;
   }
   function smooth(t) { t = THREE.MathUtils.clamp(t, 0, 1); return t * t * (3 - 2 * t); }
 
