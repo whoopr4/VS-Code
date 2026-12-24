@@ -2131,7 +2131,8 @@ GAME.CONFIG = {
   empSpeed: 8,
   empLife: 2.5,
   empRadius: 0.5,       // ~2x the player ship's length
-  empBlastRadius: 3.2,  // ~14 ship-lengths wide (doubled per feedback)
+  empBlastRadius: 2.0,                     // to begin with...
+  empBlastPerLevel: [1, 1.35, 1.75, 2.2],  // ...and by upgrade level: the last reaches 4.4
   empStunDuration: 3.0,
   eliteStunDuration: 5.0,             // EMP freeze on mini-bosses
   attackPickupChance: 0.65,           // attack vs defense special drops
@@ -2146,10 +2147,10 @@ GAME.CONFIG = {
 
   // Reflector shield
   shieldMaxAmmo: 4,
-  shieldDuration: 3.0,
-  shieldRadius: 0.5,       // reflect hit-test radius around the panel
-  shieldOffsetX: 0.5,      // how far in front of the ship the panel sits
-  shieldPanelHeight: 0.9,
+  shieldDuration: 6.0,
+  shieldRadius: 0.62,      // the bubble goes all the way round the ship
+  shieldRadiusPerPower: 0.4, // how much of an upgrade's extra power goes into its size
+  shieldRamShare: 0.2,     // ramming a boss or elite: this much of a guided nuke
 
   // Ship connection / formation mechanic
   connectRange: 1.3,                 // ~1 ship length — how close triggers the prompt
@@ -6001,6 +6002,7 @@ GAME.CONFIG = {
   function cheatProtected(player) { return GAME.Cheats && GAME.Cheats.invincible && !GAME.isBot(player.source); }
   function takeDamage(player, amount) {
     if (player.state !== "ALIVE") return; // respawning/out players are invulnerable
+    if (player.shieldTimer > 0) return;   // nothing gets through the bubble
     if (cheatProtected(player)) return;
     if (isInvulnerable(player)) return;
     if (player.hp <= 0) {
@@ -6026,7 +6028,7 @@ GAME.CONFIG = {
 
   // Ramming an object: straight to 0 bars, or destroyed if already critical.
   function crash(player) {
-    if (player.state !== "ALIVE") return;
+    if (player.state !== "ALIVE" || player.shieldTimer > 0) return;
     if (cheatProtected(player)) return;
     if (isInvulnerable(player)) return;
     if (player.hp <= 0) {
@@ -6219,18 +6221,14 @@ GAME.CONFIG = {
         && player.formation.members.length === 1) {
       // The dodge goes exactly where you're holding (8 directions) and always
       // covers the same distance, so the end point is predictable. Not
-      // holding anything: it follows the way you were drifting (or up).
+      // holding anything: a roll on the spot, ending exactly where it began.
       const inp = GAME.Input.getMovement(player.source);
       let dxh = Math.abs(inp.x) > 0.35 ? Math.sign(inp.x) : 0, dyh = Math.abs(inp.y) > 0.35 ? Math.sign(inp.y) : 0;
-      if (!dxh && !dyh) {
-        const v = player.velocity;
-        if (v.length() > 0.8) { if (Math.abs(v.x) > Math.abs(v.y) * 2) dxh = Math.sign(v.x); else if (Math.abs(v.y) > Math.abs(v.x) * 2) dyh = Math.sign(v.y); else { dxh = Math.sign(v.x); dyh = Math.sign(v.y); } }
-        else dyh = 1;
-      }
-      const dl = Math.hypot(dxh, dyh);
+      const dl = Math.hypot(dxh, dyh) || 1;
+      player.dodgeStill = !dxh && !dyh;
       player.dodgeDir = { x: dxh / dl, y: dyh / dl };
       player.dodgeFlip = dxh;                 // forward / back: flip nose-over-tail
-      player.dodgeRoll = dyh;                 // up / down: barrel roll (both on a diagonal)
+      player.dodgeRoll = player.dodgeStill ? 1 : dyh;                 // up / down: barrel roll (both on a diagonal)
       player.velocity.set(0, 0);
       player.dodgeTimer = CONFIG.dodgeDuration;
       player.dodgeCooldown = CONFIG.dodgeCooldown;
@@ -6250,7 +6248,7 @@ GAME.CONFIG = {
       // Partial steering: holding a direction bends the path toward it a little,
       // so you can nudge where you land without losing the committed dodge.
       const si = GAME.Input.getMovement(player.source);
-      if (Math.hypot(si.x, si.y) > 0.35) {
+      if (!player.dodgeStill && Math.hypot(si.x, si.y) > 0.35) {
         const cur = Math.atan2(player.dodgeDir.y, player.dodgeDir.x), want = Math.atan2(si.y, si.x);
         let diff = want - cur;
         while (diff > Math.PI) diff -= Math.PI * 2;
@@ -9985,6 +9983,43 @@ GAME.CONFIG = {
     GAME.Audio.explosion(!isSmall);
   }
 
+  // Flying into things with the shield up. Ordinary enemies are smashed. A boss,
+  // an elite or a carrier takes one solid hit and throws you back: to hit it
+  // again you have to get clear of it first and come in for another run.
+  function bubbleRam(p) {
+    const pp = p.obj.mesh.position, R = GAME.Weapons.bubbleOf(p), power = p.shieldPower || 1;
+    if (!p.rammed) p.rammed = new Set();
+    for (const e of enemies) {
+      if (e.health <= 0 && !(e.dying > 0)) continue;
+      if (e.dying > 0) continue;
+      const big = e.sizeCategory === "boss" || e.kind === "carrier";
+      if (big && p.rammed.has(e.id)) {
+        if (!touchesCircle(e, pp.x, pp.y, R + 0.45)) p.rammed.delete(e.id);
+        continue;
+      }
+      if (!touchesCircle(e, pp.x, pp.y, R)) continue;
+      const near = circlesOf(e).sort((a, b) => Math.hypot(a.x - pp.x, a.y - pp.y) - a.r - Math.hypot(b.x - pp.x, b.y - pp.y) + b.r)[0] || e.obj.mesh.position;
+      let nx = pp.x - near.x, ny = pp.y - near.y; const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
+      const at = new THREE.Vector3(pp.x - nx * R, pp.y - ny * R, 0);
+      if (big) {
+        p.rammed.add(e.id);
+        const done = hurt(e, CONFIG.nukeDamage * CONFIG.shieldRamShare * power, near.tag);
+        if (done > 0) e.lastHitBy = p;
+        GAME.Stats.hit(p, done);
+        const pilot = (p.formation && p.formation.pilot) || p;
+        pilot.velocity.set(nx * 7, ny * 7);
+        GAME.Effects.explode(at, 0x3dffb0, 1.1);
+        GAME.Effects.floatText(at.clone(), done > 0 ? "RAM!" : "NO EFFECT", done > 0 ? "#6dffc0" : "#9fd8ff");
+        GAME.Weapons.ramWave(at.x, at.y);
+        GAME.Audio.explosion(true);
+      } else {
+        e.health = 0; e.lastHitBy = p;
+        GAME.Effects.spark(at, 0x3dffb0); GAME.Audio.impact();
+      }
+      p.shieldHit = performance.now();
+    }
+  }
+
   function checkCollisions() {
     const bounds = GAME.getPlayBounds();
 
@@ -10062,6 +10097,7 @@ GAME.CONFIG = {
       if (!GAME.Players.isArmed(p)) continue;
       const protectedRam = p.state !== "ALIVE";   // the armed half of a respawn
       const pp = p.obj.mesh.position;
+      if (!protectedRam && p.shieldTimer > 0) { bubbleRam(p); continue; }
       for (const enemy of enemies) {
         if (enemy.health <= 0) continue;
         if (enemy.noRam) continue;   // swarm bugs latch on instead of crashing into you
@@ -10127,12 +10163,10 @@ GAME.CONFIG = {
         if (p.state !== "ALIVE") continue;
         const pp = p.obj.mesh.position;
         let blocked = false;
-        if (p.shieldTimer > 0) {
-          const shieldX = pp.x + CONFIG.shieldOffsetX;
-          blocked = Math.hypot(bp.x - shieldX, bp.y - pp.y) < CONFIG.shieldRadius;
-        }
-        const reach = blocked ? CONFIG.shieldRadius : CONFIG.playerHitRadius * (p.hitScale || 1) + 0.05;
-        const hitX = blocked ? pp.x + CONFIG.shieldOffsetX : pp.x;
+        const bubble = p.shieldTimer > 0 ? GAME.Weapons.bubbleOf(p) : 0;
+        if (bubble) blocked = Math.hypot(bp.x - pp.x, bp.y - pp.y) < bubble + 0.05;
+        const reach = blocked ? bubble + 0.05 : CONFIG.playerHitRadius * (p.hitScale || 1) + 0.05;
+        const hitX = pp.x;
         if (nearSeg(bullet, hitX, pp.y) < CONFIG.nearMissRadius) { bullet.near = true; bullet.nearTo = p; }
         if (Math.hypot(bp.x - hitX, bp.y - pp.y) < reach) {
           if (!blocked && GAME.Players.isInvulnerable(p)) continue; // rolled through it
@@ -12549,9 +12583,9 @@ GAME.CONFIG = {
     const pos = e.mesh.position.clone();
     GAME.Effects.spark(pos, EMP_HOLO);
     GAME.Audio.empZap();
-    noteBurst("emp", pos.x, pos.y, CONFIG.empBlastRadius * (e.powerMul || 1), EMP_HOLO);
+    noteBurst("emp", pos.x, pos.y, e.blast, EMP_HOLO);
     scene.remove(e.mesh);
-    spawnEmpBlast(pos, CONFIG.empBlastRadius * e.powerMul);
+    spawnEmpBlast(pos, e.blast);
   }
   function spawnEmpBlast(pos, maxRadius) {
     // Expanding wireframe "lattice" sphere marking the blast, plus a ring
@@ -12720,30 +12754,53 @@ GAME.CONFIG = {
   // --- Reflector shield -------------------------------------------------------
   let shields = [];
 
+  // A bubble of hexagons all the way round the ship: bright where it curves
+  // away from you, nearly clear over the ship itself.
+  const bubbleGeo = new THREE.IcosahedronGeometry(1, 4);
+  const BUBBLE_VS = "varying vec3 vN; varying vec3 vP; void main(){ vN = normalize(normalMatrix * normal); vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }";
+  const BUBBLE_FS = `uniform vec3 tint; uniform float t; uniform float fade; uniform float hit; varying vec3 vN; varying vec3 vP;
+    float hexEdge(vec2 p){ p = abs(p); return max(dot(p, vec2(0.5, 0.8660254)), p.x); }
+    void main(){
+      float rim = pow(1.0 - clamp(abs(vN.z), 0.0, 1.0), 2.2);
+      vec2 u = vec2(atan(vP.z, vP.x) * 2.2, vP.y * 3.4) * 1.5; u.x += t * 0.25;
+      vec2 r = vec2(1.0, 1.7320508), h = r * 0.5, a = mod(u, r) - h, b = mod(u - h, r) - h, g = dot(a, a) < dot(b, b) ? a : b;
+      float line = smoothstep(0.40, 0.49, hexEdge(g));
+      float sweep = pow(0.5 + 0.5 * sin(vP.x * 3.0 - t * 5.0), 6.0);
+      float k = rim * 1.05 + line * (0.16 + 0.5 * rim + 0.35 * sweep) + 0.05 + hit * (0.35 + 0.6 * line);
+      gl_FragColor = vec4(mix(tint, vec3(1.0), clamp(rim * 0.35 + hit * 0.6, 0.0, 1.0)), clamp(k, 0.0, 1.0) * fade);
+    }`;
   function buildShieldMesh() {
-    // A solid glowing panel (rounded via a stretched capsule-ish shape),
-    // not a shape surrounding the ship — it only guards the front.
-    const geo = new THREE.CylinderGeometry(0.16, 0.16, CONFIG.shieldPanelHeight, 12); // (r128 has no CapsuleGeometry)
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-      color: SHIELD_HOLO, transparent: true, opacity: 0.85,
-      blending: THREE.AdditiveBlending, depthWrite: false,
+    const mesh = new THREE.Mesh(bubbleGeo, new THREE.ShaderMaterial({
+      uniforms: { tint: { value: new THREE.Color(SHIELD_HOLO) }, t: { value: 0 }, fade: { value: 1 }, hit: { value: 0 } },
+      vertexShader: BUBBLE_VS, fragmentShader: BUBBLE_FS, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
-    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTexture, color: SHIELD_HOLO, transparent: true, opacity: 0.5,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    }));
-    glow.scale.setScalar(CONFIG.shieldPanelHeight * 1.6);
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture, color: SHIELD_HOLO, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false }));
+    glow.scale.setScalar(3.1);
     mesh.add(glow);
     return mesh;
+  }
+  // How far out a ship's bubble reaches: an upgraded shield is a bigger one.
+  function bubbleOf(p) { return CONFIG.shieldRadius * (1 + ((p.shieldPower || 1) - 1) * CONFIG.shieldRadiusPerPower); }
+  // Host and guest draw it alike, from the time it has left.
+  function drawShield(mesh, p) {
+    const m = p.obj.mesh, left = p.shieldTimer, u = mesh.material.uniforms, since = (performance.now() - (p.shieldHit || -1e9)) / 1000;
+    const age = CONFIG.shieldDuration - left, pop = Math.min(1, age / 0.22), grow = 1 - Math.pow(1 - pop, 3);
+    // The last second and a half it stutters, so nobody is caught out.
+    const warn = left < 1.5 ? 0.55 + 0.45 * (Math.sin(left * 26) > 0 ? 1 : 0) : 1;
+    u.t.value = performance.now() / 1000; u.hit.value = Math.max(0, 1 - since / 0.25);
+    u.fade.value = 0.95 * Math.min(1, left / 0.15) * pop * warn;
+    mesh.position.set(m.position.x, m.position.y, m.position.z);
+    mesh.scale.setScalar(bubbleOf(p) * (0.4 + 0.6 * grow) * (1 + 0.1 * u.hit.value));
+    mesh.children[0].material.opacity = 0.22 * u.fade.value + 0.5 * u.hit.value;
   }
 
   function activateShield(player, powerMul) {
     player.shieldTimer = CONFIG.shieldDuration;
+    player.shieldPower = powerMul || 1; player.rammed = new Set();
     GAME.Audio.shieldUp();
     const mesh = buildShieldMesh();
-    mesh.scale.setScalar(powerMul || 1);
     scene.add(mesh);
-    shields.push({ player, mesh, powerMul: powerMul || 1 });
+    shields.push({ player, mesh });
   }
 
   function updateShields(dt) {
@@ -12753,18 +12810,12 @@ GAME.CONFIG = {
       if (p.shieldTimer <= 0 || p.state !== "ALIVE") {
         if (p.shieldTimer <= 0) GAME.Audio.shieldDown();
         scene.remove(s.mesh);
-        s.mesh.material.dispose();
+        s.mesh.material.dispose(); s.mesh.children[0].material.dispose();
         shields.splice(i, 1);
         continue;
       }
       p.shieldTimer -= dt;
-      const pp = p.obj.mesh.position;
-      s.mesh.position.set(pp.x + CONFIG.shieldOffsetX, pp.y, 0.02);
-      s.mesh.visible = p.dodgeTimer <= 0; // drops out for the dodge roll, back when it ends
-      const flicker = 0.85 + 0.15 * Math.sin(p.shieldTimer * 14);
-      const fadeIn = Math.min(1, (CONFIG.shieldDuration - p.shieldTimer) / 0.15);
-      const fadeOut = Math.min(1, p.shieldTimer / 0.3);
-      s.mesh.material.opacity = 0.85 * flicker * fadeIn * fadeOut;
+      drawShield(s.mesh, p);
     }
   }
 
@@ -12834,6 +12885,7 @@ GAME.CONFIG = {
         consumeAmmo(p);
       } else if (slot.type === "emp") {
         launchEmp(p, powerMul);
+        emps[emps.length - 1].blast = CONFIG.empBlastRadius * CONFIG.empBlastPerLevel[Math.min(3, p.upg.emp || 0)] * GAME.Formations.getPowerMultiplier(p.formation);
         consumeAmmo(p);
       } else if (slot.type === "mine") {
         dropMine(p, powerMul);
@@ -13063,11 +13115,7 @@ GAME.CONFIG = {
       if (!pl || pl.shieldTimer <= 0 || pl.state !== "ALIVE") {
         scene.remove(sh.mesh); sh.mesh.material.dispose(); shields.splice(i, 1); continue;
       }
-      const pp = pl.obj.mesh.position;
-      sh.mesh.position.set(pp.x + CONFIG.shieldOffsetX, pp.y, 0.02);
-      sh.mesh.visible = pl.dodgeTimer <= 0;
-      const flicker = 0.85 + 0.15 * Math.sin(pl.shieldTimer * 14);
-      sh.mesh.material.opacity = 0.85 * flicker * Math.min(1, pl.shieldTimer / 0.3);
+      drawShield(sh.mesh, pl);
     }
   }
 
@@ -13103,11 +13151,14 @@ GAME.CONFIG = {
   function shipSpecials(p) {
     const h = swordHolds.get(p);
     return { sh: p.shieldTimer > 0 ? Math.round(p.shieldTimer * 100) / 100 : 0,
+             sq: p.shieldTimer > 0 ? Math.round((p.shieldPower || 1) * 100) / 100 : 1,
+             si: p.shieldHit && performance.now() - p.shieldHit < 120 ? 1 : 0,
              sw: h ? Math.round(Math.atan2(h.dir.y, h.dir.x) * 100) / 100 : null };
   }
   function puppetShipSpecials(p, st) {
     if (!st) return;
-    p.shieldTimer = st.sh || 0;
+    p.shieldTimer = st.sh || 0; p.shieldPower = st.sq || 1;
+    if (st.si && performance.now() - (p.shieldHit || 0) > 200) p.shieldHit = performance.now();
     if (p.shieldTimer > 0 && !shields.some((q) => q.player === p)) {
       const mesh = buildShieldMesh();
       scene.add(mesh);
@@ -13126,6 +13177,7 @@ GAME.CONFIG = {
     views = new Map();
   }
   GAME.Weapons = {
+    bubbleOf, ramWave: (x, y) => swordShock(x, y, 1.3),
     prewarm, netSpecials, puppetSpecials, clearViews, takeBursts, playBursts, noteFx, noteSound,
     updateViews, shipSpecials, puppetShipSpecials, shipAnim, puppetShipAnim,
     update, resetAll: resetAllWithViews, list: () => pickups, collectPickup, spawnPickup,
@@ -14127,7 +14179,9 @@ GAME.CONFIG = {
   ];
   for (const t of ["laser", "nuke", "teleport", "emp", "mine", "shield"]) {
     ITEMS.push({ id: t, group: "Special weapons", name: SPECIAL_NAMES[t], kind: "special", max: 3, costs: [1, 1, 2],
-      desc: ["+25% power, +1 max ammo.", "+50% power, +2 max ammo.", "+75% power, +3 max ammo."] });
+      desc: t === "emp" ? ["35% wider blast, +1 max ammo.", "75% wider blast, +2 max ammo.", "More than twice as wide, +3 max ammo."]
+        : t === "shield" ? ["Bigger bubble that rams 25% harder, +1 max ammo.", "Bigger still, 50% harder, +2 max ammo.", "Biggest, 75% harder, +3 max ammo."]
+        : ["+25% power, +1 max ammo.", "+50% power, +2 max ammo.", "+75% power, +3 max ammo."] });
   }
   ITEMS.push({ id: "sword", group: "Special weapons", name: SPECIAL_NAMES.sword, kind: "special", max: 3, costs: [1, 1, 2],
     desc: ["Longer blade, a little more dash, bigger aim arrow.",
