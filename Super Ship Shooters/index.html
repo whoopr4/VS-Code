@@ -964,6 +964,14 @@
       <button type="button" data-jump="fleet:bulwark">Bulwark</button>
       <button type="button" data-jump="fleet:minelayer">Minelayer</button>
       <button type="button" data-jump="fleet:carrier">Carrier</button>
+      <button type="button" data-jump="fleet:drifter">Drifters</button>
+      <button type="button" data-jump="fleet:tether">Live Wires</button>
+      <button type="button" data-jump="fleet:blinker">Blinkers</button>
+      <button type="button" data-jump="fleet:buzzsaw">Buzzsaws</button>
+      <button type="button" data-jump="fleet:spitter">Spitter</button>
+      <button type="button" data-jump="fleet:pulsar">Pulsar</button>
+      <button type="button" data-jump="fleet:scorcher">Scorcher</button>
+      <button type="button" data-jump="fleet:harpooner">Harpooner</button>
     </div>
     <div class="tp-sec">Jump to · bosses</div>
     <div class="tp-grid">
@@ -9431,6 +9439,8 @@ GAME.CONFIG = {
   function keepExtrasTidy() {
     for (const e of enemies) if (FLEET[e.kind] && e.extras && e.extras.length && (e.stunned > 0 || e.thrown || e.sliced || isHooked(e))) {
       for (const x of e.extras) x.visible = false;
+      if (e.kind === "harpooner") { e.caught = null; e.state = "POST"; e.timer = 1.5; }
+      if (e.kind === "pulsar") e.r = 0;
       if (e.state === "AIM") { e.state = "HOLD"; e.timer = 1; }
     }
   }
@@ -9765,7 +9775,327 @@ GAME.CONFIG = {
     }
   }
 
+  // ---- the second squadron ------------------------------------------------------
+  // Eight that hurt you in ways a bullet doesn't: trailing stingers, a live
+  // wire, time bombs, saw blades, acid, shock rings, fire, and a harpoon.
+  // Hurt a ship, but not again for a moment, so brushing past isn't fatal.
+  function sting(p, dmg, every) {
+    const t = performance.now();
+    if ((p.stungAt || 0) > t || GAME.Players.isInvulnerable(p)) return false;
+    p.stungAt = t + (every || 0.9) * 1000;
+    GAME.Players.takeDamage(p, dmg);
+    return true;
+  }
+  const at = (p) => p.obj.mesh.position;
+  const soft = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+
+  function buildDrifter() {
+    const g = new THREE.Group(), hull = alienHullMat(0x8a3a86); hull.transparent = true; hull.opacity = 0.92;
+    const bell = part(g, new THREE.SphereGeometry(0.36, 26, 14, 0, Math.PI * 2, 0, Math.PI * 0.56), hull); bell.scale.set(1, 0.95, 0.8);
+    part(g, new THREE.TorusGeometry(0.35, 0.035, 8, 28), lit(0xff9af0), 0, -0.03, 0, Math.PI / 2, 0, 0).scale.set(1, 0.8, 1);
+    const heart = glowSprite(0xff7ae8, 0.8, 0.8); heart.position.set(0, 0.06, 0.2); g.add(heart);
+    const arms = [];
+    for (let i = 0; i < 5; i++) {
+      const a = new THREE.Group(); a.position.set((i - 2) * 0.13, -0.04, 0.05); g.add(a);
+      for (let k = 0; k < 4; k++) part(a, new THREE.BoxGeometry(0.03 - k * 0.004, 0.27, 0.03), k % 2 ? lit(0x9afcff) : lit(0xff9af0), 0, -0.13 - k * 0.25, 0);
+      arms.push(a);
+    }
+    const zap = part(g, new THREE.PlaneGeometry(0.62, 1.0), soft(0x7af4ff, 0.12), 0, -0.55, 0);
+    g.scale.setScalar(0.8);
+    return { mesh: g, bodyMat: hull, bell, arms, zap };
+  }
+  function flyDrifter(e, dt) {
+    const m = e.obj.mesh, b = GAME.getPlayBounds();
+    // One stroke lifts it, then it sinks until the next.
+    const beat = (e.age * 0.75 + e.wobblePhase) % 1, push = beat < 0.28 ? Math.sin(beat / 0.28 * Math.PI) : 0;
+    e.vy = (e.vy || 0) + (push * 13 - 2.6 - (m.position.y - e.baseY) * 0.8) * dt; e.vy *= Math.exp(-1.4 * dt);
+    m.position.y = THREE.MathUtils.clamp(m.position.y + e.vy * dt, b.minY + 0.9, b.maxY - 0.3); m.position.x -= e.speed * (0.7 + push) * dt;
+    e.obj.bell.scale.set(1 + 0.16 * (1 - push) - 0.1 * push, 0.95 + 0.25 * push, 0.8);
+    e.obj.arms.forEach((a, i) => { a.rotation.z = Math.sin(e.age * 2.6 + i) * 0.16 + e.vy * 0.02 * (i - 2); a.scale.y = 1 + 0.12 * push; });
+    e.obj.zap.material.opacity = 0.08 + 0.16 * Math.max(0, Math.sin(e.age * 17));
+    for (const p of alivePlayers()) { const q = at(p); if (Math.abs(q.x - m.position.x) < 0.36 && q.y < m.position.y - 0.05 && q.y > m.position.y - 1.0 && sting(p, 1)) { GAME.Effects.spark(q.clone(), 0x9afcff); GAME.Audio.empZap(); } }
+  }
+
+  function buildTether() {
+    const g = new THREE.Group(), hull = alienHullMat(0x6e6414), dark = fleetDark();
+    part(g, new THREE.OctahedronGeometry(0.26, 1), hull).scale.set(1, 1, 0.8);
+    for (let i = 0; i < 3; i++) { const a = i / 3 * Math.PI * 2; part(g, new THREE.ConeGeometry(0.07, 0.34, 8), dark, Math.cos(a) * 0.32, Math.sin(a) * 0.32, 0, 0, 0, a - Math.PI / 2); part(g, new THREE.SphereGeometry(0.045, 10, 8), lit(0xfff27a), Math.cos(a) * 0.5, Math.sin(a) * 0.5, 0); }
+    const orb = glowSprite(0xfff27a, 0.9, 0.8); orb.position.z = 0.2; g.add(orb);
+    g.scale.setScalar(0.72);
+    return { mesh: g, bodyMat: hull };
+  }
+  function flyTether(e, dt) {
+    const m = e.obj.mesh, arc = e.extras[0], q = e.partner, live = q && q.health > 0 && !q.thrown && !isHooked(q) && enemies.includes(q) && !(q.stunned > 0);
+    m.rotation.z += dt * 4;
+    if (!live) {                                    // the survivor comes for you
+      if (arc) arc.visible = false;
+      const t = nearestAlivePlayer(m.position);
+      if (t) m.position.y += THREE.MathUtils.clamp(at(t).y - m.position.y, -1, 1) * 2.2 * dt;
+      m.position.x -= 4.4 * dt; return;
+    }
+    const L = e.lead;
+    if (e === L.first) { L.x -= e.speed * dt; L.a += L.spin * dt; L.y += Math.sin(e.age * 0.8) * 0.4 * dt; }
+    const s = e === L.first ? 1 : -1;
+    m.position.set(L.x + Math.cos(L.a) * L.r * s, L.y + Math.sin(L.a) * L.r * s, 0);
+    if (e !== L.first) return;
+    const A = m.position, B = q.obj.mesh.position;
+    placeLine(arc, A.x, A.y, B.x, B.y, 0.1 + 0.1 * Math.random()); arc.material.opacity = 0.55 + 0.45 * Math.random();
+    for (const p of alivePlayers()) if (segDist(at(p).x, at(p).y, A.x, A.y, B.x, B.y) < 0.24 && sting(p, 1)) { GAME.Effects.spark(at(p).clone(), 0xfff27a); GAME.Audio.empZap(); }
+  }
+
+  function buildBlinker() {
+    const g = new THREE.Group(), hull = alienHullMat(0x4a3aa8), dark = fleetDark();
+    const fin = [[0.55, 0], [0.05, 0.22], [-0.5, 0.52], [-0.24, 0.1], [-0.3, 0]];
+    part(g, plate(fin, 0.08), hull); part(g, plate(mirrored(fin), 0.08), hull);
+    part(g, new THREE.TorusGeometry(0.42, 0.028, 8, 36), lit(0xc4b2ff)); part(g, new THREE.TorusGeometry(0.3, 0.02, 8, 30), dark);
+    part(g, new THREE.SphereGeometry(0.1, 14, 10), lit(0xffffff), 0, 0, 0.1);
+    const gl = glowSprite(0xa88cff, 1.0, 0.8); gl.position.z = 0.15; g.add(gl);
+    g.scale.setScalar(0.66); g.rotation.z = Math.PI;
+    return { mesh: g, bodyMat: hull };
+  }
+  function flyBlinker(e, dt) {
+    const m = e.obj.mesh, b = GAME.getPlayBounds(), S0 = 0.66;
+    m.position.x -= e.speed * dt; e.timer -= dt;
+    // Draws itself in just before it goes.
+    m.scale.setScalar(S0 * (e.timer < 0.18 ? Math.max(0.1, e.timer / 0.18) : Math.min(1, (e.gapT - e.timer) / 0.12 + 0.2)));
+    if (e.timer > 0) return;
+    e.gapT = e.timer = 0.85 + Math.random() * 0.35;
+    if (onView(e)) { const o = buildEcho(); o.mesh.position.copy(m.position); spawnCustom({ obj: o, kind: "echo", health: 9, noRam: true, noTally: true, circles: () => [], timer: 0.95, customUpdate: tickEcho }); }
+    const t = nearestAlivePlayer(m.position), dy = t ? THREE.MathUtils.clamp(at(t).y - m.position.y, -2, 2) * 0.7 : 0;
+    m.position.x -= 1.3 + Math.random() * 0.9; m.position.y = THREE.MathUtils.clamp(m.position.y + dy + (Math.random() - 0.5) * 2, b.minY + 0.4, b.maxY - 0.4);
+    GAME.Effects.spark(m.position.clone(), 0xa88cff);
+  }
+  function buildEcho() {
+    const g = new THREE.Group(), body = soft(0xa88cff, 0.7);
+    const ring = part(g, new THREE.TorusGeometry(0.8, 0.02, 6, 48), soft(0xc4b2ff, 0.8)), core = glowSprite(0xa88cff, 0.9, 0.8);
+    part(g, new THREE.SphereGeometry(0.09, 12, 8), body); g.add(core);
+    body.emissiveIntensity = 0;
+    return { mesh: g, bodyMat: body, ring, core };
+  }
+  // Where a Blinker was, a moment later, goes off.
+  function tickEcho(e, dt) {
+    e.timer -= dt; const k = 1 - Math.max(0, e.timer) / 0.95, p0 = e.obj.mesh.position;
+    e.obj.ring.scale.setScalar(1.25 - 0.95 * k); e.obj.ring.material.opacity = 0.3 + 0.7 * k; e.obj.core.scale.setScalar(0.4 + k * 0.9 + 0.15 * Math.sin(e.age * 40 * k));
+    if (e.timer > 0) return;
+    GAME.Effects.explode(p0.clone(), 0xa88cff, 0.8); GAME.Audio.empZap();
+    for (const p of alivePlayers()) if (at(p).distanceTo(p0) < 0.95) sting(p, 1, 0.3);
+    e.health = 0; e.noScore = e.silent = true;
+  }
+
+  function buildBuzzsaw() {
+    const g = new THREE.Group(), hull = new THREE.MeshStandardMaterial({ color: 0xaab2c4, metalness: 0.95, roughness: 0.25, envMapIntensity: 1.4, emissive: 0xffffff, emissiveIntensity: 0 }), dark = fleetDark();
+    const blade = new THREE.Group(); g.add(blade);
+    const pts = [], n = 10; for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2; pts.push([Math.cos(a) * 0.36, Math.sin(a) * 0.36], [Math.cos(a + 0.24) * 0.56, Math.sin(a + 0.24) * 0.56]); }
+    part(blade, plate(pts, 0.05), hull); part(blade, new THREE.TorusGeometry(0.33, 0.025, 8, 32), lit(0xff4a3a), 0, 0, 0.05);
+    part(g, new THREE.CylinderGeometry(0.2, 0.24, 0.24, 14), dark, 0, 0, 0.05, Math.PI / 2, 0, 0); part(g, new THREE.SphereGeometry(0.1, 14, 10), lit(0xff4a3a), 0, 0, 0.18);
+    const gl = glowSprite(0xff4a3a, 0.9, 0.4); g.add(gl);
+    g.scale.setScalar(0.74);
+    return { mesh: g, bodyMat: hull, blade };
+  }
+  function flyBuzzsaw(e, dt) {
+    const m = e.obj.mesh, b = GAME.getPlayBounds();
+    e.obj.blade.rotation.z -= dt * 16;
+    m.position.x -= e.speed * dt; m.position.y += e.vy * dt;
+    if ((m.position.y > b.maxY - 0.2 && e.vy > 0) || (m.position.y < b.minY + 0.2 && e.vy < 0)) { e.vy *= -1; for (let i = 0; i < 3; i++) GAME.Effects.spark(m.position.clone(), 0xffc27a); GAME.Audio.impact(); }
+    for (const p of alivePlayers()) if (at(p).distanceTo(m.position) < 0.5 && sting(p, 2, 1.1)) { for (let i = 0; i < 4; i++) GAME.Effects.spark(at(p).clone(), 0xffc27a); e.vy *= -1; }
+  }
+
+  function buildSpitter() {
+    const g = new THREE.Group(), hull = alienHullMat(0x3f7a1a), dark = fleetDark();
+    const sac = part(g, new THREE.SphereGeometry(0.34, 22, 14), hull, -0.12, 0, 0); sac.scale.set(1.1, 1, 0.8);
+    part(g, new THREE.CylinderGeometry(0.09, 0.17, 0.42, 12, 1, true), dark, 0.34, 0.08, 0, 0, 0, -Math.PI / 2 + 0.5);
+    for (const [x, y, r] of [[-0.2, 0.18, 0.12], [-0.3, -0.12, 0.1], [0.02, -0.16, 0.09]]) part(g, new THREE.SphereGeometry(r, 12, 8), lit(0xb6ff4a), x, y, 0.2);
+    for (const s of [1, -1]) part(g, plate(s > 0 ? [[-0.1, 0.24], [-0.35, 0.62], [-0.62, 0.6], [-0.42, 0.2]] : mirrored([[-0.1, 0.24], [-0.35, 0.62], [-0.62, 0.6], [-0.42, 0.2]]), 0.05), dark);
+    const gl = glowSprite(0xb6ff4a, 0.8, 0.5); gl.position.z = 0.2; g.add(gl);
+    g.scale.set(0.7, 0.7, 0.7); g.rotation.z = Math.PI;
+    return { mesh: g, bodyMat: hull, sac };
+  }
+  function flySpitter(e, dt) {
+    const m = e.obj.mesh, t = nearestAlivePlayer(m.position);
+    if (e.spits <= 0 && e.fireTimer < 1) { m.position.x -= 4 * dt; return; }
+    m.position.x += (e.post - m.position.x) * Math.min(1, 1.8 * dt); m.position.y = e.baseY + Math.sin(e.age * 1.7) * 0.6;
+    e.fireTimer -= dt;
+    const swell = Math.max(0, 1 - e.fireTimer / 0.6); e.obj.sac.scale.set(1.1 + 0.3 * swell, 1 + 0.35 * swell, 0.8);
+    if (e.fireTimer > 0 || !t) return;
+    e.fireTimer = 2.1 / Math.sqrt(e.fireMul); e.spits--;
+    const T = 1.15, G0 = 7, o = buildGoo(), q = at(t); o.mesh.position.copy(m.position);
+    spawnCustom({ obj: o, kind: "goo", health: 1, radius: 0.18, score: 5, noTally: true, noRam: true, vx: (q.x - m.position.x) / T, vy: (q.y - m.position.y) / T + 0.5 * G0 * T, g: G0, timer: T, customUpdate: flyGoo });
+    GAME.Audio.dodge();
+  }
+  function buildGoo() {
+    const g = new THREE.Group(), mat = new THREE.MeshStandardMaterial({ color: 0x5aa81a, emissive: 0xb6ff4a, emissiveIntensity: 0.0, roughness: 0.15 });
+    part(g, new THREE.SphereGeometry(0.16, 16, 10), mat); part(g, new THREE.SphereGeometry(0.08, 10, 8), lit(0xb6ff4a), 0.05, 0.05, 0.1); g.add(glowSprite(0xb6ff4a, 0.7, 0.8));
+    return { mesh: g, bodyMat: mat };
+  }
+  function flyGoo(e, dt) {
+    const m = e.obj.mesh; e.vy -= e.g * dt; m.position.x += e.vx * dt; m.position.y += e.vy * dt; m.scale.set(1.25, 0.85, 1); m.rotation.z = Math.atan2(e.vy, e.vx); e.timer -= dt;
+    if (e.timer > 0) return;
+    const o = buildAcid(); o.mesh.position.copy(m.position); e.health = 0; e.noScore = e.silent = true;
+    hatch.push({ onDeath() { spawnCustom({ obj: o, kind: "acid", health: 9, noRam: true, noTally: true, circles: () => [], customUpdate: flyAcid }); } });
+    GAME.Effects.spark(m.position.clone(), 0xb6ff4a); GAME.Audio.impact();
+  }
+  function buildAcid() {
+    const g = new THREE.Group(), body = soft(0xb6ff4a, 0.3), puffs = []; body.emissiveIntensity = 0;
+    part(g, new THREE.TorusGeometry(0.92, 0.015, 6, 44), body);
+    for (let i = 0; i < 6; i++) { const s = glowSprite(i % 2 ? 0x8cff2a : 0xc8ff6a, 1.25, 0.4), a = i / 6 * Math.PI * 2; s.position.set(Math.cos(a) * 0.45, Math.sin(a) * 0.4, 0); g.add(s); puffs.push(s); }
+    return { mesh: g, bodyMat: body, puffs };
+  }
+  function flyAcid(e, dt) {
+    const m = e.obj.mesh, life = 3.4, k = Math.min(1, e.age / 0.35), out = Math.min(1, (life - e.age) / 0.6);
+    m.position.x -= 0.7 * dt; m.scale.setScalar(0.3 + 0.7 * k); m.rotation.z += dt * 0.6;
+    e.obj.puffs.forEach((s, i) => { s.material.opacity = Math.max(0, out) * (0.3 + 0.14 * Math.sin(e.age * 5 + i * 1.7)); }); e.obj.bodyMat.opacity = 0.3 * Math.max(0, out);
+    for (const p of alivePlayers()) if (Math.hypot(at(p).x - m.position.x, at(p).y - m.position.y) < 0.86 * k && out > 0.3 && sting(p, 1, 1.1)) GAME.Effects.spark(at(p).clone(), 0xb6ff4a);
+    if (e.age > life) { e.health = 0; e.noScore = e.silent = true; }
+  }
+
+  function buildPulsar() {
+    const g = new THREE.Group(), hull = alienHullMat(0x2a4c86), dark = fleetDark(), glow = lit(0x8ad4ff);
+    part(g, new THREE.SphereGeometry(0.36, 26, 18), hull); part(g, new THREE.CylinderGeometry(0.16, 0.16, 0.86, 16), dark);
+    const rings = [];
+    for (const [r, ry] of [[0.58, 0.5], [0.72, -0.6]]) { const t = part(g, new THREE.TorusGeometry(r, 0.045, 10, 44), hull, 0, 0, 0, 0.5, ry, 0); for (let i = 0; i < 4; i++) { const a = i / 4 * Math.PI * 2; part(t, new THREE.SphereGeometry(0.065, 10, 8), glow, Math.cos(a) * r, Math.sin(a) * r, 0); } rings.push(t); }
+    const core = glowSprite(0x8ad4ff, 0.9, 0.7); core.position.z = 0.4; g.add(core);
+    g.scale.setScalar(0.82);
+    return { mesh: g, bodyMat: hull, rings, core };
+  }
+  const pulseGeo = new THREE.RingGeometry(0.955, 1, 72, 1, 0, Math.PI * 2 - 0.95);
+  function flyPulsar(e, dt) {
+    const m = e.obj.mesh, ring = e.extras[0], t = nearestAlivePlayer(m.position);
+    e.timer -= dt; const charge = e.state === "CHARGE" ? 1 - Math.max(0, e.timer) / 0.9 : 0;
+    e.obj.rings[0].rotation.x += dt * (1.4 + charge * 9); e.obj.rings[1].rotation.y += dt * (1.1 + charge * 9);
+    e.obj.core.scale.setScalar(0.9 + charge * 1.8 + (charge ? 0.2 * Math.sin(e.age * 45) : 0));
+    if (e.state === "OUT") m.position.x -= 3.4 * dt; else { m.position.x += (e.post - m.position.x) * Math.min(1, 1.5 * dt); if (t) m.position.y += THREE.MathUtils.clamp(at(t).y - m.position.y, -1, 1) * 0.6 * dt; }
+    if (e.state === "CALM" && e.timer <= 0) { e.state = e.waves > 0 ? "CHARGE" : "OUT"; e.timer = 0.9; if (e.state === "CHARGE") GAME.Audio.empLaunch(); }
+    else if (e.state === "CHARGE" && e.timer <= 0) { e.state = "CALM"; e.timer = 2.9 / Math.sqrt(e.fireMul); e.waves--; e.r = 0.3; e.cx = m.position.x; e.cy = m.position.y; e.hitBy = new Set(); ring.rotation.z = Math.random() * 6.28; GAME.Audio.nukeLaunch(); }
+    if (!(e.r > 0)) { ring.visible = false; return; }
+    e.r += 5 * dt; ring.visible = e.r < 14; ring.position.set(e.cx, e.cy, 0.05); ring.scale.setScalar(e.r); ring.material.opacity = 0.95 * Math.min(1, (14 - e.r) / 4);
+    if (e.r > 14) { e.r = 0; return; }
+    for (const p of alivePlayers()) {
+      const dx = at(p).x - e.cx, dy = at(p).y - e.cy; if (e.hitBy.has(p) || Math.abs(Math.hypot(dx, dy) - e.r) > 0.17) continue;
+      let a = (Math.atan2(dy, dx) - ring.rotation.z) % (Math.PI * 2); if (a < 0) a += Math.PI * 2;
+      e.hitBy.add(p); if (a < Math.PI * 2 - 0.95) { if (sting(p, 1, 0.4)) GAME.Effects.spark(at(p).clone(), 0x8ad4ff); }
+    }
+  }
+
+  const fireTex = (function () {
+    const c = document.createElement("canvas"); c.width = 128; c.height = 64; const g = c.getContext("2d"), im = g.createImageData(128, 64);
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 128; x++) { const u = x / 127, v = Math.abs(y - 31.5) / 31.5, n = 0.75 + 0.25 * Math.sin(x * 0.35 + Math.sin(y * 0.5) * 2), a = Math.max(0, 1 - v * v * 1.1) * Math.pow(1 - u, 0.7) * Math.min(1, u * 14) * n, i = (y * 128 + x) * 4; im.data[i] = 255; im.data[i + 1] = 235 - 150 * u - 60 * v; im.data[i + 2] = 150 * (1 - u) * (1 - v); im.data[i + 3] = 255 * a; }
+    g.putImageData(im, 0, 0); return new THREE.CanvasTexture(c);
+  })();
+  function buildScorcher() {
+    const g = new THREE.Group(), hull = alienHullMat(0x7a2f10), dark = fleetDark(), hot = lit(0xffa23a);
+    const body = part(g, makeBodyGeometry(1.5, 0.36), hull, -0.1, 0, 0, 0, 0, -Math.PI / 2); body.scale.z = 0.7;
+    for (const s of [1, -1]) {
+      const tank = part(g, new THREE.CylinderGeometry(0.15, 0.15, 0.8, 16), dark, -0.3, 0.42 * s, 0.04, 0, 0, Math.PI / 2); part(tank, new THREE.TorusGeometry(0.155, 0.02, 8, 24), hot, 0, 0.18, 0, Math.PI / 2, 0, 0); part(tank, new THREE.TorusGeometry(0.155, 0.02, 8, 24), hot, 0, -0.18, 0, Math.PI / 2, 0, 0);
+      const wing = [[0.1, 0.3], [-0.2, 0.86], [-0.62, 0.92], [-0.5, 0.3]]; part(g, plate(s > 0 ? wing : mirrored(wing), 0.06), hull, 0, 0, -0.08);
+    }
+    part(g, new THREE.CylinderGeometry(0.2, 0.1, 0.36, 16, 1, true), dark, 0.78, 0, 0, 0, 0, -Math.PI / 2); const pilot = glowSprite(0xffa23a, 0.4, 0.9); pilot.position.set(0.95, 0, 0.1); g.add(pilot);
+    const jet = new THREE.Group(); jet.position.set(0.92, 0, 0.06); g.add(jet); const cone = new THREE.PlaneGeometry(1, 1); cone.translate(0.5, 0, 0);
+    const pos = cone.attributes.position; for (let i = 0; i < pos.count; i++) if (pos.getX(i) < 0.01) pos.setY(i, pos.getY(i) * 0.22);
+    for (const z of [0, 0.7]) { const f = new THREE.Mesh(cone, new THREE.MeshBasicMaterial({ map: fireTex, toneMapped: false, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })); f.rotation.x = z; jet.add(f); }
+    g.scale.setScalar(0.72); g.rotation.z = Math.PI;
+    return { mesh: g, bodyMat: hull, pilot, jet };
+  }
+  function flyScorcher(e, dt) {
+    const m = e.obj.mesh, b = GAME.getPlayBounds(), t = nearestAlivePlayer(m.position), flames = e.obj.jet.children;
+    e.timer -= dt; const on = e.state === "BURN" ? 1 : 0; e.heat = (e.heat || 0) + (on - (e.heat || 0)) * Math.min(1, 9 * dt);
+    flames.forEach((f, i) => { f.material.opacity = e.heat * (0.8 + 0.2 * Math.sin(e.age * 50 + i * 2)); f.scale.set(3.6 * (0.3 + 0.7 * e.heat) * (0.95 + 0.05 * Math.sin(e.age * 37 + i)), 1.75 * (0.9 + 0.1 * Math.sin(e.age * 43)), 1); });
+    e.obj.pilot.scale.setScalar(e.state === "LIGHT" ? 0.5 + 0.6 * Math.random() : 0.4);
+    if (e.state === "OUT" || !t) { m.position.x -= 4.5 * dt; head(e, -1, 0, 0.1); return; }
+    const q = at(t), gx = Math.min(b.maxX - 0.6, q.x + 2.5), slow = e.state === "BURN" ? 0.35 : 1;
+    m.position.x += THREE.MathUtils.clamp(gx - m.position.x, -1, 1) * e.speed * slow * dt; m.position.y += THREE.MathUtils.clamp(q.y - m.position.y, -1, 1) * 2.3 * slow * dt;
+    head(e, q.x - m.position.x, q.y - m.position.y, Math.min(1, (e.state === "BURN" ? 1.6 : 6) * dt));
+    const near = Math.hypot(q.x - m.position.x, q.y - m.position.y) < 3.1;
+    if (e.state === "CHASE" && e.timer <= 0 && near) { e.state = "LIGHT"; e.timer = 0.55; GAME.Audio.mineArm(); }
+    else if (e.state === "LIGHT" && e.timer <= 0) { e.state = "BURN"; e.timer = 1.5; GAME.Audio.nukeLaunch(); }
+    else if (e.state === "BURN") {
+      const a = m.rotation.z, ox = m.position.x + Math.cos(a) * 0.66, oy = m.position.y + Math.sin(a) * 0.66;
+      for (const p of alivePlayers()) { const dx = at(p).x - ox, dy = at(p).y - oy, f = dx * Math.cos(a) + dy * Math.sin(a), s = Math.abs(-dx * Math.sin(a) + dy * Math.cos(a)); if (e.heat > 0.5 && f > 0 && f < 2.35 && s < 0.14 + f * 0.2 && sting(p, 1, 0.7)) GAME.Effects.spark(at(p).clone(), 0xffa23a); }
+      if (e.timer <= 0) { e.state = --e.burns > 0 ? "CHASE" : "OUT"; e.timer = 1.6; }
+    }
+  }
+
+  function buildHarpooner() {
+    const g = new THREE.Group(), hull = alienHullMat(0x1c6a5a), dark = fleetDark(), glow = lit(0x7affd8);
+    const body = part(g, new THREE.CylinderGeometry(0.34, 0.42, 1.2, 10), hull, -0.2, 0, 0, 0, 0, -Math.PI / 2); body.scale.z = 0.75;
+    const drum = part(g, new THREE.CylinderGeometry(0.3, 0.3, 0.42, 22), dark, -0.05, 0, 0.28, Math.PI / 2, 0, 0); for (let i = 0; i < 3; i++) part(drum, new THREE.TorusGeometry(0.31, 0.02, 6, 26), glow, 0, -0.12 + i * 0.12, 0, Math.PI / 2, 0, 0);
+    for (const s of [1, -1]) { part(g, new THREE.BoxGeometry(0.9, 0.1, 0.14), dark, 0.55, 0.17 * s, 0); const fin = [[-0.1, 0.36], [-0.3, 0.95], [-0.75, 1.0], [-0.72, 0.36]]; part(g, plate(s > 0 ? fin : mirrored(fin), 0.07), hull); part(g, new THREE.BoxGeometry(0.4, 0.025, 0.025), glow, -0.48, 0.9 * s, 0.06); }
+    const burn = glowSprite(0x7affd8, 0.8, 0.8); burn.position.set(-0.95, 0, 0); g.add(burn);
+    g.scale.setScalar(0.72); g.rotation.z = Math.PI;
+    return { mesh: g, bodyMat: hull, drum };
+  }
+  function harpoonExtras(e) {
+    makeWarnLine(e, 0x7affd8);
+    const h = new THREE.Group(); part(h, new THREE.ConeGeometry(0.1, 0.34, 8), new THREE.MeshStandardMaterial({ color: 0xd8e8e4, metalness: 0.9, roughness: 0.2 }), 0.14, 0, 0, 0, 0, -Math.PI / 2);
+    for (const s of [1, -1]) part(h, new THREE.BoxGeometry(0.24, 0.045, 0.05), lit(0x7affd8), -0.02, 0.09 * s, 0, 0, 0, -0.6 * s);
+    h.visible = false; GAME.scene.add(h); e.extras.push(h);
+  }
+  function flyHarpooner(e, dt) {
+    const m = e.obj.mesh, [line, h] = e.extras, t = nearestAlivePlayer(m.position); e.timer -= dt;
+    const muzzle = () => ({ x: m.position.x + Math.cos(m.rotation.z) * 0.72, y: m.position.y + Math.sin(m.rotation.z) * 0.72 });
+    const letGo = () => { e.caught = null; e.state = "REEL"; };
+    if (e.state === "POST" || e.state === "AIM") {
+      m.position.x += (e.post - m.position.x) * Math.min(1, 2 * dt); if (t) { if (e.state === "POST") m.position.y += THREE.MathUtils.clamp(at(t).y - m.position.y, -1, 1) * 1.5 * dt; head(e, at(t).x - m.position.x, at(t).y - m.position.y, Math.min(1, (e.state === "AIM" ? 2.2 : 6) * dt)); }
+      h.visible = false; const z = muzzle();
+      if (e.state === "AIM") { placeLine(line, z.x, z.y, z.x + Math.cos(m.rotation.z) * 9, z.y + Math.sin(m.rotation.z) * 9, 0.03); line.material.opacity = 0.25 + 0.25 * Math.sin(e.age * 30); } else line.visible = false;
+      if (e.timer <= 0 && e.state === "POST") { if (e.throws <= 0 || !t) e.state = "OUT"; else { e.state = "AIM"; e.timer = 0.8; } }
+      else if (e.timer <= 0) { e.state = "FLY"; e.throws--; e.timer = 1.05; e.dir2 = m.rotation.z; h.position.set(z.x, z.y, 0.05); GAME.Audio.lancer(); }
+      return;
+    }
+    if (e.state === "OUT") { line.visible = h.visible = false; m.position.x -= 4 * dt; head(e, -1, 0, 0.1); return; }
+    const z = muzzle(); h.visible = true;
+    if (e.state === "FLY") {
+      h.position.x += Math.cos(e.dir2) * 14 * dt; h.position.y += Math.sin(e.dir2) * 14 * dt; h.rotation.z = e.dir2;
+      for (const p of alivePlayers()) if (Math.hypot(at(p).x - h.position.x, at(p).y - h.position.y) < 0.34 && !GAME.Players.isInvulnerable(p) && !(p.shieldTimer > 0)) { e.state = "DRAG"; e.caught = p; e.timer = 3; e.hp0 = e.health; GAME.Effects.floatText(at(p).clone(), "HOOKED! ROLL OUT!", "#7affd8"); GAME.Audio.dock(); break; }
+      if (e.state === "FLY" && e.timer <= 0) e.state = "REEL";
+    } else if (e.state === "DRAG") {
+      const p = e.caught;
+      if (!p || p.state !== "ALIVE" || p.dodgeTimer > 0 || p.shieldTimer > 0 || e.timer <= 0 || e.health <= e.hp0 - 3) { if (p && p.state === "ALIVE") GAME.Effects.floatText(at(p).clone(), "BROKE FREE!", "#7affd8"); letGo(); }
+      else {
+        const q = at(p), dx = m.position.x - q.x, dy = m.position.y - q.y, l = Math.hypot(dx, dy) || 1;
+        const pull = 3.4 * dt; for (const f of (p.formation && p.formation.members) || [p]) { at(f).x += dx / l * pull; at(f).y += dy / l * pull; }
+        h.position.set(q.x, q.y, 0.2); h.rotation.z = Math.atan2(-dy, -dx); head(e, -dx, -dy, 0.2); e.obj.drum.rotation.y += dt * 9;
+        if (l < 1.0) { GAME.Players.crash(p); p.stungAt = performance.now() + 900; letGo(); }
+      }
+    } else {
+      const dx = z.x - h.position.x, dy = z.y - h.position.y, l = Math.hypot(dx, dy); e.obj.drum.rotation.y += dt * 14;
+      if (l < 0.4) { h.visible = line.visible = false; e.state = "POST"; e.timer = 1.8 / Math.sqrt(e.fireMul); return; }
+      h.position.x += dx / l * Math.min(l, 15 * dt); h.position.y += dy / l * Math.min(l, 15 * dt);
+    }
+    placeLine(line, z.x, z.y, h.position.x, h.position.y, 0.05); line.material.opacity = 0.9;
+  }
+
+  const mid = (b, a, c) => THREE.MathUtils.lerp(b.minY + 1, b.maxY - 1, a + Math.random() * (c - a));
+  const FLEET2 = {
+    drifter: { name: "DRIFTERS", tip: "Don't fly underneath — the tentacles sting", build: buildDrifter, radius: 0.3, size: "small",
+      send(o, b) { const n = Math.min(5, 2 + Math.round(o.count)); for (let i = 0; i < n; i++) this.one(o, b.maxX + 1 + i * 1.5, mid(b, 0.3, 1), { fly: flyDrifter, health: 2 * o.healthMul, speed: 1.5 * o.speedMul, score: 20, wobblePhase: i * 0.37 }); } },
+    tether: { name: "LIVE WIRES", tip: "The bolt between them is what hurts — break one end", build: buildTether, radius: 0.26, size: "small", extras(e) { makeWarnLine(e, 0xfff27a); },
+      send(o, b) {
+        const n = o.count > 1.8 ? 2 : 1;
+        for (let i = 0; i < n; i++) {
+          const L = { x: b.maxX + 2 + i * 3.4, y: mid(b, 0.2, 0.8), a: Math.random() * 6, r: 1.15, spin: (Math.random() < 0.5 ? -1 : 1) * 1.35 }, S2 = { fly: flyTether, health: 2 * o.healthMul, speed: 1.9 * o.speedMul, score: 25, lead: L };
+          L.first = this.one(o, L.x, L.y, { ...S2 }); const q = this.one(o, L.x, L.y, { ...S2 }); L.first.partner = q; q.partner = L.first;
+        }
+      } },
+    blinker: { name: "BLINKERS", tip: "Where they were is about to explode", build: buildBlinker, radius: 0.28, size: "small",
+      send(o, b) { const n = Math.min(4, 1 + Math.round(o.count)); for (let i = 0; i < n; i++) this.one(o, b.maxX + 1 + i * 0.8, mid(b, 0, 1), { fly: flyBlinker, health: 1, speed: 0.9, score: 30, timer: 0.7 + i * 0.25, gapT: 1 }); } },
+    echo: { build: buildEcho, radius: 0.1, size: "small", circles: () => [] },
+    buzzsaw: { name: "BUZZSAWS", tip: "They bounce off the edges and cut twice as deep", build: buildBuzzsaw, radius: 0.36, size: "small",
+      send(o, b) { const n = Math.min(4, 1 + Math.round(o.count)); for (let i = 0; i < n; i++) this.one(o, b.maxX + 1 + i * 1.3, mid(b, 0, 1), { fly: flyBuzzsaw, health: 2 * o.healthMul, speed: 2.3 * o.speedMul, vy: (i % 2 ? -1 : 1) * (3.4 + Math.random()), score: 25, noRam: true }); } },
+    spitter: { name: "SPITTER", tip: "Shoot the acid out of the air, or stay out of the cloud", build: buildSpitter, radius: 0.3, size: "small",
+      send(o, b) { const n = o.count > 1.6 ? 2 : 1; for (let i = 0; i < n; i++) this.one(o, b.maxX + 1.5, mid(b, i * 0.5, 0.5 + i * 0.5), { fly: flySpitter, health: 2 * o.healthMul, speed: 2, score: 30, spits: 5, fireTimer: 1.6 + i * 0.7, post: b.maxX - 1.4 - Math.random() * 2.4 }); } },
+    goo: { build: buildGoo, radius: 0.18, size: "small" },
+    acid: { build: buildAcid, radius: 0.1, size: "small", circles: () => [] },
+    pulsar: { name: "PULSAR", tip: "Its ring has a gap — find it, or roll straight through", build: buildPulsar, radius: 0.42, size: "medium",
+      extras(e) { const r = new THREE.Mesh(pulseGeo, new THREE.MeshBasicMaterial({ color: 0x8ad4ff, toneMapped: false, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })); r.visible = false; GAME.scene.add(r); e.extras.push(r); },
+      send(o, b) { this.one(o, b.maxX + 2, mid(b, 0.2, 0.8), { fly: flyPulsar, health: 6 * o.healthMul, speed: 2, score: 70, state: "CALM", timer: 1.8, waves: 5, post: THREE.MathUtils.lerp(b.minX, b.maxX, 0.54 + Math.random() * 0.18) }); } },
+    scorcher: { name: "SCORCHER", tip: "It wants to get close — keep your distance from the flames", build: buildScorcher, radius: 0.4, size: "medium",
+      send(o, b) { this.one(o, b.maxX + 2, mid(b, 0.1, 0.9), { fly: flyScorcher, health: 7 * o.healthMul, speed: 3.4 * o.speedMul, score: 80, state: "CHASE", timer: 0.8, burns: 4 }); } },
+    harpooner: { name: "HARPOONER", tip: "If it hooks you, dodge roll to break the cable", build: buildHarpooner, radius: 0.42, size: "medium", extras: harpoonExtras,
+      send(o, b) { this.one(o, b.maxX + 2, mid(b, 0.1, 0.9), { fly: flyHarpooner, health: 7 * o.healthMul, speed: 2, score: 80, state: "POST", timer: 1.6, throws: 4, post: b.maxX - 0.9 - Math.random() * 1.4 }); } },
+  };
+
   const FLEET = {
+    ...FLEET2,
     swooper: { name: "SWOOPERS", tip: "They loop back on themselves — catch them at the top", build: buildSwooper, radius: 0.27, size: "small",
       send(o, b) {
         const n = Math.min(6, 3 + Math.round((o.count - 1) * 1.5)), side = Math.random() < 0.5 ? 1 : -1;
@@ -10486,7 +10816,7 @@ GAME.CONFIG = {
       const nxt = laterById.get(snap.i) || snap;
       // Something that leaves one side and comes back on the other has jumped,
       // not flown: blended, it was drawn for a frame in the middle of nowhere.
-      const jumped = Math.hypot(nxt.x - snap.x, nxt.y - snap.y) > 3;
+      const jumped = Math.hypot(nxt.x - snap.x, nxt.y - snap.y) > (snap.t === "blinker" ? 0.9 : 3);
       const k = jumped ? 1 : kIn;
       e.health = nxt.h; e.maxHealth = nxt.mh;
       const m = e.obj.mesh;
@@ -15146,10 +15476,10 @@ GAME.CONFIG = {
   }
 
   function castFor(st, w) {
-    if (st === 1) return w === 1 ? [] : w === 2 ? ["swooper"] : ["swooper", "splitter"];
-    if (st === 2) return ["splitter", "lancer", "swooper"];
-    if (st === 3) return ["bulwark", "minelayer", "lancer", "swooper"];
-    return ["bulwark", "lancer", "splitter", "minelayer", "swooper"];
+    if (st === 1) return w === 1 ? ["drifter"] : w === 2 ? ["swooper", "buzzsaw", "drifter"] : ["swooper", "splitter", "spitter", "buzzsaw"];
+    if (st === 2) return ["tether", "blinker", "lancer", "splitter", "spitter", "pulsar", "swooper"];
+    if (st === 3) return ["scorcher", "bulwark", "harpooner", "minelayer", "blinker", "tether", "pulsar"];
+    return ["harpooner", "scorcher", "pulsar", "bulwark", "lancer", "splitter", "minelayer", "tether", "blinker", "spitter", "buzzsaw", "swooper", "drifter"];
   }
   let met = new Set();
   function sendFleet(kind, d) {
@@ -15164,7 +15494,7 @@ GAME.CONFIG = {
     const duration = CONFIG.waveBaseDuration + w * 2;
     const list = [];
     const patterns = w >= 2 ? ["line", "vee", "sine", "dive"] : ["line", "vee", "sine"];
-    const groups = Math.round((2 + w) * d.count * (1 - 0.07 * Math.min(4, stage - 1)));
+    const groups = Math.round((2 + w) * d.count * (1 - 0.09 * Math.min(4, stage)));
     for (let i = 0; i < groups; i++) {
       const t = 1 + (i / Math.max(1, groups)) * (duration - 5) + GAME.Rand.next() * 1.2;
       const pat = patterns[(i + w) % patterns.length];
@@ -15184,11 +15514,11 @@ GAME.CONFIG = {
     // turns up it is introduced, so nobody is killed by something unexplained.
     const cast = castFor(stage, w);
     if (cast.length) {
-      const n = Math.max(1, Math.round((0.6 + 0.6 * w + 0.45 * Math.min(4, stage - 1)) * Math.sqrt(d.count)));
-      const start = Math.floor(GAME.Rand.next() * cast.length);
+      const n = Math.max(1, Math.round((1 + 0.8 * w + 0.6 * Math.min(4, stage - 1)) * Math.sqrt(d.count)));
+      const start = Math.floor(GAME.Rand.next() * cast.length), stride = cast.length > 4 ? 2 + (w % 2) : 1;
       for (let i = 0; i < n; i++) {
         const t = 3 + ((i + 0.5) / n) * (duration - 8) + GAME.Rand.next();
-        list.push({ t, fn: () => sendFleet(cast[(start + i) % cast.length], d) });
+        list.push({ t, fn: () => sendFleet(cast[(start + i * stride + Math.floor(i / cast.length)) % cast.length], d) });
       }
       if (stage >= 4 && w >= 2) list.push({ t: duration * 0.45, fn: () => sendFleet("carrier", d) });
     }
