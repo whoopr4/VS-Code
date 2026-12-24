@@ -924,7 +924,7 @@
 <div id="pause-overlay" class="overlay hidden">
   <div class="gameover-title" style="color:#eaf6ff; text-shadow:0 0 20px rgba(95,208,255,0.6);">PAUSED</div>
   <button id="btn-resume" class="menu-btn">Resume</button>
-  <div class="sound-toggles"><button id="btn-gfx" class="menu-btn sound-btn" type="button">Graphics</button><button id="btn-music" class="menu-btn sound-btn" type="button">Music: ON</button><button id="btn-voice" class="menu-btn sound-btn" type="button" hidden>Voice: ON</button></div>
+  <div class="sound-toggles"><button id="btn-gfx" class="menu-btn sound-btn" type="button">Graphics</button><button id="btn-music" class="menu-btn sound-btn" type="button">Music: ON</button><button id="btn-sfx" class="menu-btn sound-btn" type="button" hidden>Sounds: New</button><button id="btn-voice" class="menu-btn sound-btn" type="button" hidden>Voice: ON</button></div>
   <button class="menu-btn sound-btn" type="button" data-controls>Controls</button>
   <section id="net-panel" class="net-panel">
     <h2>ONLINE</h2>
@@ -4507,8 +4507,11 @@ GAME.CONFIG = {
   function ctxInfo() { return ensureContext() ? { ctx, master, noiseBuffer } : null; }
   function ready() { return !!ctx && ctx.state === "running"; } // true once a click/key has unlocked audio
 
+  // A big creature, and a rail gun: plain versions, for when the files are off.
+  function roar() { sweep("sawtooth", 130, 45, 1.1, 0.09); noise(1.0, 0.06, 900); }
+  function lancer() { sweep("sawtooth", 1800, 70, 0.3, 0.07); noise(0.2, 0.08, 4000); }
   GAME.Audio = {
-    deathGag, extraLife, ctxInfo, ready, eliteWarning,
+    roar, lancer, deathGag, extraLife, ctxInfo, ready, eliteWarning,
     swordSwing, minigunHeat, minigunVent, waveStart, bossWarning, stageClear, dodge, beacon, shotgun, minigunShot, minigunMotor, playerShot, enemyShot, impact, explosion, pickup, laserBeam, nukeLaunch, teleport, empLaunch, empZap, mineArm, shieldUp, shieldDown };
 })();
 
@@ -4605,12 +4608,60 @@ GAME.CONFIG = {
   function preload(list) { return Promise.all((list || Object.keys(SOUND_FILES)).filter((k) => SOUND_FILES[k]).map(load)); }
   GAME.Sounds = { has, play, gainOf: (k) => SOUND_GAINS[k] || 1, preload };
 
+  // --- The sound effect set ----------------------------------------------------
+  // audio/sfx/sounds.json lists the files for each effect. Swap the files (or
+  // the whole folder, as the sound maker script writes it) and the game picks
+  // them up. No folder, or switched off in the pause menu, and every effect
+  // falls back to the ones worked out on the fly.
+  const SFX_KEY = "superShipShooters.sfx";
+  let sfxOn = true, sfxHave = false;
+  try { sfxOn = localStorage.getItem(SFX_KEY) !== "classic"; } catch (e) {}
+  // Shots are constant and explosions are rare, so each has its own level.
+  const SFX_VOL = { playerShot: 0.055, enemyShot: 0.034, explosion: 0.11, explosionBig: 0.24, impact: 0.055, shotgun: 0.17, minigunShot: 0.03,
+    nukeLaunch: 0.11, teleport: 0.1, empZap: 0.09, empLaunch: 0.07, mineArm: 0.03, pickup: 0.05, shieldUp: 0.08, shieldDown: 0.08, dodge: 0.06,
+    waveStart: 0.13, bossWarning: 0.26, eliteWarning: 0.13, stageClear: 0.2, roar: 0.26, lancer: 0.13 };
+  const SFX_SWING = { playerShot: 0.05, enemyShot: 0.06, explosion: 0.12, explosionBig: 0.08, impact: 0.12, minigunShot: 0.05, dodge: 0.08 };
+  const sfx = new Map();                      // slot -> its files
+  fetch("audio/sfx/sounds.json").then((r) => (r.ok ? r.json() : null)).then((j) => {
+    if (!j || !j.sounds) return;
+    for (const [slot, files] of Object.entries(j.sounds)) {
+      if (!SFX_VOL[slot] || !Array.isArray(files)) continue;
+      const keys = files.filter((f) => /^[\w.-]+$/.test(f)).map((f, i) => { const k = "sfx " + slot + " " + i; SOUND_FILES[k] = "audio/sfx/" + f; return k; });
+      if (keys.length) sfx.set(slot, keys);
+    }
+    sfxHave = sfx.size > 0;
+    if (GAME.Audio.ctxInfo && GAME.Audio.ctxInfo()) preload([...sfx.values()].flat());
+  }).catch(() => {});
+  const lastAt = new Map();
+  // True when the effect has been dealt with; false means "play the built-in one".
+  function playSfx(slot) {
+    if (!sfxOn) return false;
+    const ready = (sfx.get(slot) || []).filter((k) => buffers.has(k));
+    if (!ready.length) { for (const k of sfx.get(slot) || []) if (!failed.has(k)) load(k); return false; }
+    const info = GAME.Audio.ctxInfo();
+    if (!info) return false;
+    const t = info.ctx.currentTime;
+    if (t - (lastAt.get(slot) || -1) < 0.03) return true;      // several in one frame are heard as one
+    lastAt.set(slot, t);
+    const src = info.ctx.createBufferSource(), g = info.ctx.createGain(), sw = SFX_SWING[slot] || 0;
+    src.buffer = buffers.get(ready[Math.floor(Math.random() * ready.length)]);
+    src.playbackRate.value = 1 + (Math.random() - 0.5) * 2 * sw;
+    g.gain.value = SFX_VOL[slot]; src.connect(g); g.connect(info.master); src.start();
+    return true;
+  }
+  GAME.Sfx = { files: () => [...sfx.values()].flat(), has: () => sfxHave, isOn: () => sfxOn, loaded: () => [...sfx.values()].flat().filter((k) => buffers.has(k)).length,
+    setOn(on) { sfxOn = !!on; try { localStorage.setItem(SFX_KEY, on ? "new" : "classic"); } catch (e) {} } };
+
   // Built-in sounds step aside for any slot that has a file.
   const A = GAME.Audio;
   for (const name of Object.keys(A)) {
     if (typeof A[name] !== "function" || name === "ctxInfo" || name === "ready" || name === "minigunMotor" || name === "deathGag") continue;
     const orig = A[name];
-    A[name] = function () { return has(name) ? play(name) : orig.apply(this, arguments); };
+    A[name] = function (big) {
+      if (has(name)) return play(name);
+      if (sfx.size && playSfx(name === "explosion" && big ? "explosionBig" : name)) return;
+      return orig.apply(this, arguments);
+    };
   }
   const origGag = A.deathGag;
   let lastGag = 0;
@@ -9153,7 +9204,7 @@ GAME.CONFIG = {
           b.moves++;
           const next = ["RUN", "BREATH", "RUN", "COIL"][(b.moves - 1) % 4];
           if (next === "RUN") { b.state = "LEAVE"; b.timer = 6; }
-          else if (next === "BREATH") { b.state = "BREATH"; b.timer = enraged ? 3 : 2.6; b.shotT = 0.7; }
+          else if (next === "BREATH") { b.state = "BREATH"; b.timer = enraged ? 3 : 2.6; b.shotT = 0.7; GAME.Audio.roar(); }
           else { b.state = "COIL"; b.timer = enraged ? 4 : 3.4; b.t = 0; b.shotT = 0.8; b.gun = 0; }
         }
       } else if (b.state === "LEAVE") {
@@ -9173,7 +9224,7 @@ GAME.CONFIG = {
         const c = b.curve;
         shapeArc(b.arc, [c.p0.x, c.p0.y, c.p1.x, c.p1.y, c.p2.x, c.p2.y]);
         b.arc.visible = true; b.arc.material.opacity = 0.5 + 0.4 * (0.5 + 0.5 * Math.sin(b.age * 22));
-        if (b.timer <= 0) { b.arc.visible = false; b.state = "RUN"; GAME.Audio.nukeLaunch(); }
+        if (b.timer <= 0) { b.arc.visible = false; b.state = "RUN"; GAME.Audio.roar(); }
       } else if (b.state === "RUN") {
         const c = b.curve, tan = bezTangent(c.p0, c.p1, c.p2, Math.min(1, b.run));
         if (b.run < 1) {
@@ -9563,7 +9614,7 @@ GAME.CONFIG = {
       e.obj.lens.scale.setScalar(0.3 + 0.9 * (1 - Math.max(0, e.timer) / 1.25));
       if (e.timer <= 0) {
         line.visible = false; e.state = "FIRE"; e.left = 5; e.gap = 0; e.volleys++;
-        GAME.Audio.nukeLaunch();
+        GAME.Audio.lancer();
       }
     } else if (e.state === "FIRE") {
       e.gap -= dt;
@@ -15851,6 +15902,7 @@ GAME.CONFIG = {
       preloaded = true;
       GAME.Sounds.preload(["musicTitle"].concat(LEVEL_SLOTS)).then(() => { if (!levelSlot(stageOf)) mode = "?"; });
       setTimeout(() => GAME.Sounds.preload(), 15000);
+      setTimeout(() => GAME.Sounds.preload(GAME.Sfx.files()), 400);
     }
     stageKey = [0, 3, -2, 5, 2][((stage || 1) - 1) % 5];
     stageOf = stage;
@@ -17290,7 +17342,12 @@ GAME.CONFIG = {
   gfxBtn.addEventListener("click", () => { GAME.Gfx.cycle(); gfxBtn.blur(); });
   GAME.Gfx.onChange(() => { gfxBtn.textContent = "Graphics: " + GAME.Gfx.label(); });
   const musicBtn = document.getElementById("btn-music"), voiceBtn = document.getElementById("btn-voice");
+  const sfxBtn = document.getElementById("btn-sfx");
+  sfxBtn.addEventListener("click", () => { GAME.Sfx.setOn(!GAME.Sfx.isOn()); refreshSoundBtns(); GAME.Audio.explosion(false); });
+  setInterval(() => { if (sfxBtn.hidden && GAME.Sfx.has()) refreshSoundBtns(); }, 1000);
   function refreshSoundBtns() {
+    sfxBtn.hidden = !GAME.Sfx.has();
+    sfxBtn.textContent = "Sounds: " + (GAME.Sfx.isOn() ? "New" : "Classic");
     musicBtn.textContent = "Music: " + (GAME.Music.isOn() ? "ON" : "OFF");
     musicBtn.classList.toggle("off", !GAME.Music.isOn());
     voiceBtn.textContent = "Voice: " + (GAME.Voice.isOn() ? "ON" : "OFF");
