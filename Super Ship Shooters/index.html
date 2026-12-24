@@ -3538,7 +3538,7 @@ GAME.CONFIG = {
 
     group.scale.setScalar(GAME.CONFIG.shipVisualScale);
     return {
-      mesh: group, tilt,
+      mesh: group, tilt, wingPivots,
       glowSprite,
       materials: [paintMat, wingMat],
       flames: [mainFlame, flameTop, flameBottom],
@@ -3559,6 +3559,26 @@ GAME.CONFIG = {
     }
   }
 
+  // Paint, trim and metal in one player's colours, for the parts that join
+  // ships together: the same recipe as the ships, so the join doesn't show.
+  GAME.shipPaint = (color) => {
+    const col = new THREE.Color(color), rim = col.clone().lerp(new THREE.Color(0xffffff), 0.55);
+    const paint = new THREE.MeshStandardMaterial({ color: col.clone().multiplyScalar(0.22), metalness: 0, roughness: 0.6, emissive: col, emissiveIntensity: 0.62, envMapIntensity: 0.1, bumpMap: panelTexture, bumpScale: 0.006 });
+    const deep = new THREE.MeshStandardMaterial({ color: col.clone().multiplyScalar(0.18), metalness: 0, roughness: 0.55, emissive: col, emissiveIntensity: 0.3, envMapIntensity: 0.3, bumpMap: panelTexture, bumpScale: 0.005 });
+    const trim = new THREE.MeshBasicMaterial({ color: col });
+    for (const m of [paint, deep]) GAME.shade3D(m, { form: true, rim, rimStrength: 0.4 });
+    for (const m of [paint, deep, trim]) m.toneMapped = false;
+    return { paint, deep, trim };
+  };
+  GAME.shipMetal = GAME.shade3D(new THREE.MeshStandardMaterial({ color: 0x343b4a, metalness: 0.8, roughness: 0.4, bumpMap: panelTexture, bumpScale: 0.005, envMapIntensity: 0.9 }), { rim: 0x9fc4ff, rimStrength: 0.35 });
+  GAME.makeFlame = makeFlame;
+  // up / down: how far the wing on that side is folded away, 0 to 1.
+  GAME.foldWings = (ship, up, down) => {
+    for (const w of ship.wingPivots) {
+      const sg = w.userData.sign, k = sg > 0 ? up : down, rest = GAME.Gfx.enhanced() ? sg * 0.3 : 0;
+      w.rotation.x = rest + (sg * 1.32 - rest) * k; w.scale.y = 1 - 0.38 * k;
+    }
+  };
   GAME.buildShip = buildShip;
   GAME.updateShipVisual = updateShipVisual;
 })();
@@ -4509,9 +4529,10 @@ GAME.CONFIG = {
 
   // A big creature, and a rail gun: plain versions, for when the files are off.
   function roar() { sweep("sawtooth", 130, 45, 1.1, 0.09); noise(1.0, 0.06, 900); }
+  function dock() { impact(); sweep('square', 120, 60, 0.18, 0.04); }
   function lancer() { sweep("sawtooth", 1800, 70, 0.3, 0.07); noise(0.2, 0.08, 4000); }
   GAME.Audio = {
-    roar, lancer, deathGag, extraLife, ctxInfo, ready, eliteWarning,
+    roar, lancer, dock, deathGag, extraLife, ctxInfo, ready, eliteWarning,
     swordSwing, minigunHeat, minigunVent, waveStart, bossWarning, stageClear, dodge, beacon, shotgun, minigunShot, minigunMotor, playerShot, enemyShot, impact, explosion, pickup, laserBeam, nukeLaunch, teleport, empLaunch, empZap, mineArm, shieldUp, shieldDown };
 })();
 
@@ -4619,7 +4640,7 @@ GAME.CONFIG = {
   // Shots are constant and explosions are rare, so each has its own level.
   const SFX_VOL = { playerShot: 0.055, enemyShot: 0.034, explosion: 0.11, explosionBig: 0.24, impact: 0.055, shotgun: 0.17, minigunShot: 0.03,
     nukeLaunch: 0.11, teleport: 0.1, empZap: 0.09, empLaunch: 0.07, mineArm: 0.03, pickup: 0.05, shieldUp: 0.08, shieldDown: 0.08, dodge: 0.06,
-    waveStart: 0.13, bossWarning: 0.26, eliteWarning: 0.13, stageClear: 0.2, roar: 0.26, lancer: 0.13 };
+    waveStart: 0.13, bossWarning: 0.26, eliteWarning: 0.13, stageClear: 0.2, roar: 0.26, lancer: 0.13, dock: 0.13 };
   const SFX_SWING = { playerShot: 0.05, enemyShot: 0.06, explosion: 0.12, explosionBig: 0.08, impact: 0.12, minigunShot: 0.05, dodge: 0.08 };
   const sfx = new Map();                      // slot -> its files
   fetch("audio/sfx/sounds.json").then((r) => (r.ok ? r.json() : null)).then((j) => {
@@ -6420,112 +6441,192 @@ GAME.CONFIG = {
   }
   GAME.Formations_soloFormation = soloFormation; // used by players.js at create/respawn time
 
-  // --- Connector hull junctions: an angled plate + a glowing seam, built
-  // from the same material language as the ships, so a formation reads as
-  // one docked vessel rather than loose ships in formation. Plays a quick
-  // snap-together animation the moment it's created.
+  // --- The combined ship -------------------------------------------------------
+  // Linked ships become one bigger ship. The wings between them fold away,
+  // hooks reach across and lock, armour closes over the join, a prow and
+  // engines grow out of it, and the ships on the ends spread great wings that
+  // make the whole thing one shape. All of it is dressing: where the ships are
+  // and what can hit them doesn't change.
+  //
+  // Built from nothing but the list of who is joined, so the host and every
+  // guest put together the same ship for themselves.
   const DOCK_ANIM_TIME = 0.28;
+  const S = CONFIG.shipVisualScale, GAP = CONFIG.shipStackSpacing / S, H = GAP / 2;   // in ship-sized units
+  const BUILD_TIME = 0.95;
+  const step = (t, a, b) => { const k = THREE.MathUtils.clamp((t - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };
+  const over = (t, a, b) => { const k = THREE.MathUtils.clamp((t - a) / (b - a), 0, 1) - 1; return 1 + 2.4 * k * k * k + 1.4 * k * k; };   // arrives a touch too far, settles
 
-  function makeJunctionShape() {
-    // A hexagonal hull-plate outline (wider in the middle, tapered ends) —
-    // echoes the angular wedge language of the ship/enemy hulls.
-    const s = new THREE.Shape();
-    s.moveTo(-0.14, 0);
-    s.lineTo(-0.08, 0.16);
-    s.lineTo(0.08, 0.16);
-    s.lineTo(0.14, 0);
-    s.lineTo(0.08, -0.16);
-    s.lineTo(-0.08, -0.16);
-    s.lineTo(-0.14, 0);
-    return s;
+  const flashTexture = (function () {
+    const c = document.createElement("canvas"); c.width = c.height = 128;
+    const g = c.getContext("2d"), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, "rgba(255,255,255,1)"); gr.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+    return new THREE.CanvasTexture(c);
+  })();
+  function cut(pts, depth, bevel) {
+    const sh = new THREE.Shape(); pts.forEach(([x, y], i) => (i ? sh.lineTo(x, y) : sh.moveTo(x, y))); sh.closePath();
+    const b = bevel === undefined ? 0.018 : bevel;
+    const geo = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: b > 0, bevelThickness: b, bevelSize: b * 0.8, bevelSegments: 2 });
+    geo.translate(0, 0, -depth / 2);
+    return geo;
   }
-  const junctionGeo = new THREE.ExtrudeGeometry(makeJunctionShape(), {
-    depth: 0.05, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.012, bevelSegments: 1,
-  });
-  junctionGeo.rotateZ(Math.PI / 2); // tall axis along the stack (Y), not X
-  junctionGeo.translate(0, 0, -0.025);
-  const junctionMat = new THREE.MeshStandardMaterial({ color: 0x20242e, metalness: 0.55, roughness: 0.45, flatShading: true });
-
-  function makeGlowTexture() {
-    const size = 128;
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = size;
-    const ctx = canvas.getContext("2d");
-    const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-    grad.addColorStop(0, "rgba(255,255,255,1)");
-    grad.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
-    return new THREE.CanvasTexture(canvas);
+  const flip = (pts) => pts.map(([x, y]) => [x, -y]).reverse();
+  function put(g, geo, mat, x, y, z, rz) { const m = new THREE.Mesh(geo, mat); m.position.set(x || 0, y || 0, z || 0); m.rotation.z = rz || 0; g.add(m); return m; }
+  // Every shape is cut once and shared by every combined ship.
+  const G = {};
+  function shapes() {
+    if (G.keel) return G;
+    G.keel = cut([[0.34, H * 0.9], [0.24, 0.12], [0.3, 0], [0.24, -0.12], [0.34, -H * 0.9], [-0.5, -H * 0.9], [-0.44, 0], [-0.5, H * 0.9]], 0.1);
+    const half = [[0.27, 0.035], [0.31, H * 0.62], [0.12, H * 0.78], [-0.36, H * 0.78], [-0.42, H * 0.5], [-0.3, 0.035]];
+    G.halfUp = cut(half, 0.05); G.halfDown = cut(flip(half), 0.05);
+    const hook = [[-0.045, H * 0.7], [-0.045, -0.13], [0.0, -0.19], [0.1, -0.16], [0.1, -0.1], [0.045, -0.08], [0.045, H * 0.7]];
+    G.hookUp = cut(hook, 0.07, 0.012); G.hookDown = cut(flip(hook).map(([x, y]) => [-x, y]).reverse(), 0.07, 0.012);
+    const wing = [[0.4, 0.1], [0.02, 0.62], [-0.34, 1.2], [-0.74, 1.52], [-0.82, 1.46], [-0.62, 1.02], [-0.66, 0.5], [-0.5, 0.1]];
+    G.wingUp = cut(wing, 0.07); G.wingDown = cut(flip(wing), 0.07);
+    const inlay = [[0.18, 0.24], [-0.08, 0.62], [-0.38, 1.06], [-0.56, 1.0], [-0.56, 0.54], [-0.44, 0.24]];
+    G.inlayUp = cut(inlay, 0.02, 0.006); G.inlayDown = cut(flip(inlay), 0.02, 0.006);
+    G.prow = cut([[0, 0.17], [0.55, 0.1], [1.0, 0.02], [1.0, -0.02], [0.55, -0.1], [0, -0.17], [-0.1, 0]], 0.12);
+    G.prowTop = cut([[0.02, 0.1], [0.46, 0.055], [0.74, 0], [0.46, -0.055], [0.02, -0.1]], 0.03, 0.01);
+    G.box = new THREE.BoxGeometry(1, 1, 1);
+    G.pipe = new THREE.CylinderGeometry(0.034, 0.034, 1, 10);
+    G.bell = new THREE.CylinderGeometry(0.13, 0.095, 0.2, 16, 1, true); G.bell.rotateZ(Math.PI / 2);
+    G.pod = new THREE.CylinderGeometry(0.1, 0.13, 0.4, 14); G.pod.rotateZ(Math.PI / 2);
+    G.ring = new THREE.RingGeometry(0.965, 1, 64);
+    return G;
   }
-  const flashTexture = makeGlowTexture();
+  const bellMat = new THREE.MeshStandardMaterial({ color: 0x14171e, metalness: 0.7, roughness: 0.5, side: THREE.DoubleSide });
 
-  function buildConnector(color) {
-    const group = new THREE.Group();
-    const plate = new THREE.Mesh(junctionGeo, junctionMat);
-    group.add(plate);
-
-    const seamGeo = new THREE.BoxGeometry(0.03, 0.26, 0.01);
-    const seam = new THREE.Mesh(seamGeo, new THREE.MeshBasicMaterial({ color }));
-    seam.position.z = 0.03;
-    group.add(seam);
-
-    const flash = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: flashTexture, color, transparent: true, opacity: 1,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    }));
-    flash.scale.setScalar(0.1);
-    group.add(flash);
-
-    return { group, plate, seam, flash, animT: 0 };
-  }
-
-  const allConnectorGroups = new Set(); // every connector ever created, for the orphan sweep below
-
-  function syncConnectors(formation, dt) {
-    const needed = formation.members.length - 1;
-    if (!formation.connectors) formation.connectors = [];
-    while (formation.connectors.length < needed) {
-      const c = buildConnector(formation.pilot.color);
-      GAME.scene.add(c.group);
-      allConnectorGroups.add(c);
-      formation.connectors.push(c);
-      GAME.Audio.impact();
-    }
-    while (formation.connectors.length > needed) {
-      const c = formation.connectors.pop();
-      GAME.scene.remove(c.group);
-      allConnectorGroups.delete(c);
-    }
-    for (let i = 0; i < needed; i++) {
-      const a = formation.members[i].obj.mesh.position;
-      const b = formation.members[i + 1].obj.mesh.position;
-      const c = formation.connectors[i];
-      c.group.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, 0);
-
-      if (c.animT < 1) {
-        c.animT = Math.min(1, c.animT + dt / DOCK_ANIM_TIME);
-        const ease = 1 - Math.pow(1 - c.animT, 3);
-        c.group.scale.setScalar(0.4 + ease * 0.6);
-        c.flash.scale.setScalar(0.8 * (1 - c.animT));
-        c.flash.material.opacity = 1 - c.animT;
-      } else {
-        c.group.scale.setScalar(1);
-        c.flash.material.opacity = 0;
+  function buildCombined(members) {
+    const g = shapes(), metal = GAME.shipMetal, n = members.length;
+    const paints = new Map(), paintOf = (c) => { if (!paints.has(c)) paints.set(c, GAME.shipPaint(c)); return paints.get(c); };
+    const white = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const root = new THREE.Group(), joints = [], wings = [], flames = [];
+    // Each piece tips and rolls exactly as the ships do: outer group takes the
+    // ship's roll, inner group its three-quarter tilt.
+    const place = () => { const o = new THREE.Group(), i = new THREE.Group(); i.rotation.x = -CONFIG.shipTilt; o.add(i); o.scale.setScalar(S); root.add(o); return { o, i }; };
+    const middle = (n - 2) / 2;
+    for (let j = 0; j < n - 1; j++) {
+      const lo = paintOf(members[j].color), hi = paintOf(members[j + 1].color), P = place(), i = P.i, J = { ...P };
+      // Structure underneath, then two halves of armour that close over it.
+      J.keel = put(i, g.keel, metal, 0, 0, -0.05);
+      J.up = put(i, g.halfUp, hi.paint, 0, 0, 0.07); J.down = put(i, g.halfDown, lo.paint, 0, 0, 0.07);
+      J.seam = put(i, g.box, white, -0.02, 0, 0.105); J.seam.scale.set(0.5, 0.022, 0.02);
+      // Hooks: two from each ship, passing each other and locking.
+      J.hooks = [];
+      for (const [x, up] of [[0.16, true], [0.05, false], [-0.2, true], [-0.31, false]]) {
+        const h = put(i, up ? g.hookUp : g.hookDown, metal, x, 0, 0.15); h.userData = { up };
+        const lampY = up ? H * 0.42 : -H * 0.42, lamp = new THREE.Mesh(g.box, up ? hi.trim : lo.trim); lamp.scale.set(0.03, 0.12, 0.02); lamp.position.set(0, lampY, 0.045); h.add(lamp);
+        J.hooks.push(h);
       }
+      for (const [x, m] of [[0.27, hi.trim], [-0.4, lo.trim]]) { const q = put(i, g.pipe, m, x, 0, 0.06); q.scale.y = GAP * 0.72; }
+      // Prow: longest in the middle of the ship, so the nose comes to a point.
+      J.reach = 1.12 - 0.26 * Math.abs(j - middle);
+      J.prow = new THREE.Group(); i.add(J.prow);
+      put(J.prow, g.prow, metal, 0, 0, 0); put(J.prow, g.prowTop, (j < middle ? lo : hi).paint, 0.06, 0, 0.085);
+      for (const sg of [1, -1]) { const e = put(J.prow, g.box, (sg > 0 ? hi : lo).trim, 0.5, 0.118 * sg, 0.03, -0.145 * sg); e.scale.set(0.82, 0.018, 0.03); }
+      J.tip = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTexture, color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+      J.tip.position.set(1.02, 0, 0.05); J.prow.add(J.tip);
+      // One big engine in the join.
+      J.engine = new THREE.Group(); i.add(J.engine);
+      put(J.engine, g.pod, metal, 0, 0, 0.03); put(J.engine, g.bell, bellMat, -0.27, 0, 0.03);
+      const fl = GAME.makeFlame(1.05, 0.12, 0x9fe0ff); fl.group.position.set(-0.36, 0, 0.03); J.engine.add(fl.group); flames.push(fl); J.flame = fl;
+      J.flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTexture, color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+      J.flash.position.z = 0.4; P.o.add(J.flash);
+      joints.push(J);
     }
+    // Great wings on the two outside ships, bigger the more ships there are.
+    const span = 1 + 0.13 * (n - 2);
+    for (const top of [true, false]) {
+      const m = members[top ? n - 1 : 0], q = paintOf(m.color), P = place(), W = { ...P, top, span };
+      W.hinge = new THREE.Group(); P.i.add(W.hinge);
+      put(W.hinge, top ? g.wingUp : g.wingDown, q.paint, 0, 0, -0.1); put(W.hinge, top ? g.inlayUp : g.inlayDown, metal, 0, 0, -0.045);
+      const sg = top ? 1 : -1;
+      const e1 = put(W.hinge, g.box, q.trim, 0.2, 0.37 * sg, -0.05, Math.atan2(0.52 * sg, -0.38)); e1.scale.set(0.62, 0.026, 0.03);
+      const e2 = put(W.hinge, g.box, q.trim, -0.17, 0.92 * sg, -0.05, Math.atan2(0.58 * sg, -0.36)); e2.scale.set(0.66, 0.026, 0.03);
+      const gun = put(W.hinge, g.pipe, metal, -0.02, 1.0 * sg, -0.02, Math.PI / 2); gun.scale.set(0.9, 0.62, 0.9);
+      const lamp = put(W.hinge, g.box, white, 0.3, 1.0 * sg, -0.02); lamp.scale.set(0.05, 0.045, 0.045);
+      wings.push(W);
+    }
+    const ring = new THREE.Mesh(g.ring, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+    root.add(ring);
+    GAME.scene.add(root);
+    return { root, joints, wings, flames, ring, paints, white, t: 0, clunk: false, done: false };
+  }
+  function scrapCombined(v) {
+    GAME.scene.remove(v.root);
+    for (const q of v.paints.values()) for (const m of [q.paint, q.deep, q.trim]) m.dispose();
+    v.white.dispose(); v.ring.material.dispose();
+    for (const J of v.joints) { J.tip.material.dispose(); J.flash.material.dispose(); J.flame.group.traverse((o) => { if (o.isMesh) o.geometry.dispose(); if (o.material) o.material.dispose(); }); }
   }
 
-  function clearConnectors(formation) {
-    if (!formation.connectors) return;
-    for (const c of formation.connectors) {
-      GAME.scene.remove(c.group);
-      // c.plate.geometry is the shared junctionGeo — never dispose that.
-      c.seam.geometry.dispose(); c.seam.material.dispose();
-      c.flash.material.dispose();
-      allConnectorGroups.delete(c);
+  const views = new Map();                     // "ids, bottom to top" -> the ship built for them
+  function drawCombined(list, dt) {
+    const want = new Set(), linked = new Set();
+    for (const f of list) {
+      const key = f.members.map((m) => m.id).join();
+      want.add(key);
+      let v = views.get(key);
+      if (!v) {
+        v = buildCombined(f.members);
+        // Growing from two ships to three keeps the joins that were already
+        // made; only the new one has to close.
+        const had = [...views.keys()].filter((k) => !want.has(k)).map((k) => k.split(","));
+        v.joints.forEach((J, j) => { const a = String(f.members[j].id), b = String(f.members[j + 1].id); J.old = had.some((ids) => Math.abs(ids.indexOf(a) - ids.indexOf(b)) === 1 && ids.includes(a) && ids.includes(b)); });
+        views.set(key, v);
+      }
+      pose(v, f, dt);
+      f.members.forEach((m, i) => { linked.add(m); m.wingFold = [i < f.members.length - 1 ? 1 : 0, i > 0 ? 1 : 0]; });
     }
-    formation.connectors = [];
+    for (const [key, v] of views) if (!want.has(key)) { scrapCombined(v); views.delete(key); }
+    // Wings fold in as ships join and spring back out as they part.
+    for (const p of GAME.Players.list()) {
+      if (!p.obj || !p.obj.wingPivots) continue;
+      const to = linked.has(p) ? p.wingFold : [0, 0], now = p.foldNow || (p.foldNow = [0, 0]);
+      if (now[0] === to[0] && now[1] === to[1]) continue;
+      for (const i of [0, 1]) { now[i] += (to[i] - now[i]) * Math.min(1, dt * 9); if (Math.abs(to[i] - now[i]) < 0.01) now[i] = to[i]; }
+      GAME.foldWings(p.obj, now[0], now[1]);
+    }
+  }
+  function pose(v, f, dt) {
+    v.t = Math.min(BUILD_TIME + 0.6, v.t + dt);
+    const t = v.t / BUILD_TIME, M = f.members, lead = f.pilot.obj.mesh, spin = (o) => { o.rotation.copy(lead.rotation); };
+    const seen = M.every((m) => m.obj.mesh.visible);
+    v.root.visible = seen;
+    v.joints.forEach((J, j) => {
+      const a = M[j].obj.mesh.position, b = M[j + 1].obj.mesh.position, k = J.old ? 1.2 : t;
+      J.o.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, 0); spin(J.o);
+      // Reach (hooks), lock (flash), close (armour), then grow the rest.
+      const reach = over(k, 0, 0.36), close = step(k, 0.34, 0.6), grow = over(k, 0.5, 0.95);
+      for (const h of J.hooks) h.position.y = (h.userData.up ? 1 : -1) * (1 - reach) * H * 0.85;
+      J.keel.scale.set(1, Math.max(0.02, step(k, 0.1, 0.4)), 1);
+      J.up.position.y = (1 - close) * H * 0.75; J.down.position.y = -(1 - close) * H * 0.75;
+      J.up.position.z = J.down.position.z = 0.07 - 0.2 * (1 - close);
+      J.seam.visible = close > 0.98;
+      J.prow.position.set(0.24 - 0.5 * (1 - grow), 0, -0.03); J.prow.scale.set(Math.max(0.02, grow * J.reach), Math.max(0.02, grow), 1);
+      J.engine.position.set(-0.66 + 0.4 * (1 - grow), 0, 0); J.engine.scale.setScalar(Math.max(0.02, grow));
+      const thrust = 0.55 + 0.25 * Math.min(1, f.pilot.velocity ? f.pilot.velocity.length() / 6 : 0.4), flick = 0.88 + 0.12 * Math.sin(performance.now() * 0.05 + j * 2);
+      J.flame.group.visible = grow > 0.7; J.flame.group.scale.set(thrust * flick * 1.2, 1, 1);
+      const hit = Math.max(0, 1 - Math.abs(k - 0.42) / 0.16);
+      J.flash.material.opacity = J.old ? 0 : hit; J.flash.scale.setScalar(0.6 + hit * 2.6);
+      J.tip.material.opacity = grow > 0.9 ? 0.4 + 0.2 * Math.sin(performance.now() * 0.006 + j) : 0; J.tip.scale.setScalar(0.34);
+    });
+    for (const W of v.wings) {
+      const m = M[W.top ? M.length - 1 : 0].obj.mesh.position, open = over(t, 0.42, 0.95);
+      W.o.position.set(m.x, m.y, 0); spin(W.o);
+      W.hinge.scale.set(0.7 + 0.3 * open, Math.max(0.02, open * W.span), 1);
+      W.hinge.rotation.x = (W.top ? 1 : -1) * (0.22 + 1.1 * (1 - Math.min(1, open)));
+    }
+    if (!v.clunk && t > 0.36) { v.clunk = true; if (!GAME.Net.isGuest()) GAME.Audio.dock(); }
+    // Finished: a ring runs out from the middle.
+    const e = THREE.MathUtils.clamp((t - 0.92) / 0.5, 0, 1), a = M[0].obj.mesh.position, b = M[M.length - 1].obj.mesh.position;
+    v.ring.visible = e > 0 && e < 1; v.ring.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, 0.1);
+    v.ring.scale.setScalar(0.4 + e * (1.2 + 0.4 * M.length)); v.ring.material.opacity = 0.8 * (1 - e);
+    v.white.color.setScalar(0.8 + 0.2 * Math.sin(performance.now() * 0.005));
+  }
+  function dropCombined() {
+    for (const v of views.values()) scrapCombined(v);
+    views.clear();
+    for (const p of GAME.Players.list()) if (p.obj && p.obj.wingPivots) { p.foldNow = [0, 0]; GAME.foldWings(p.obj, 0, 0); }
   }
 
   function recomputeOffsets(formation) {
@@ -6577,7 +6678,6 @@ GAME.CONFIG = {
   }
 
   function splitFormationAt(formation, idx) {
-    clearConnectors(formation);
     const removed = formation.members[idx];
     const below = formation.members.slice(0, idx);
     const above = formation.members.slice(idx + 1);
@@ -6688,7 +6788,6 @@ GAME.CONFIG = {
     for (const f of new Set(players.map((p) => p.formation))) {
       const clean = f.members.filter((m, i) => m.formation === f && f.members.indexOf(m) === i);
       if (clean.length === f.members.length && clean.includes(f.pilot)) continue;
-      clearConnectors(f);
       f.members = clean;
       if (clean.length <= 1) { for (const m of clean) { m.formation = soloFormation(m); m.stackOffset = 0; } continue; }
       if (!clean.includes(f.pilot)) f.pilot = clean[0];
@@ -6731,21 +6830,6 @@ GAME.CONFIG = {
     // every player has had a chance to move this frame. Rebuilt here, after
     // any connects/disconnects above, so nothing acts on stale formations.
     const formations = new Set(players.map((p) => p.formation));
-    const stillValid = new Set();
-    for (const f of formations) {
-      if (f.members.length <= 1) continue;
-      syncConnectors(f, dt);
-      for (const c of f.connectors) stillValid.add(c);
-    }
-    for (const c of allConnectorGroups) {
-      if (!stillValid.has(c)) {
-        GAME.scene.remove(c.group);
-        c.seam.geometry.dispose(); c.seam.material.dispose();
-        c.flash.material.dispose();
-        allConnectorGroups.delete(c);
-      }
-    }
-
     for (const f of formations) {
       if (f.members.length <= 1) continue;
       const pilot = f.pilot;
@@ -6771,41 +6855,36 @@ GAME.CONFIG = {
         m.velocity.copy(pilot.velocity);
       }
     }
+    // Drawn last, once every ship is where it will be seen.
+    drawCombined([...formations].filter((f) => f.members.length > 1), dt);
   }
 
   function resetAll() {
     hideAllPrompts();
-    const formations = new Set(GAME.Players.list().map((p) => p.formation));
-    for (const f of formations) clearConnectors(f);
-    for (const c of allConnectorGroups) {
-      GAME.scene.remove(c.group);
-      c.seam.geometry.dispose(); c.seam.material.dispose();
-      c.flash.material.dispose();
-    }
-    allConnectorGroups.clear();
+    dropCombined();
   }
 
-  // Docking plates between linked ships.
-  const links = [];
+  // Who is joined to whom goes over the wire, and nothing else: the guest puts
+  // the same combined ship together around its own copies of the ships.
   function net() {
-    const q = (v) => Math.round(v * 100) / 100, out = [];
-    for (const c of allConnectorGroups) if (c.group.parent) out.push([q(c.group.position.x), q(c.group.position.y),
-      q(c.group.scale.x), c.seam.material.color.getHex(), q(c.flash.material.opacity), q(c.flash.scale.x)]);
+    const out = [], seen = new Set();
+    for (const p of GAME.Players.list()) if (p.formation && p.formation.members.length > 1 && !seen.has(p.formation)) {
+      seen.add(p.formation); out.push([p.formation.pilot.id, ...p.formation.members.map((m) => m.id)]);
+    }
     return out;
   }
   function mirror(list) {
-    while (links.length > list.length) GAME.scene.remove(links.pop().group);
-    list.forEach((d, i) => {
-      if (!links[i]) { links[i] = buildConnector(d[3]); GAME.scene.add(links[i].group); }
-      const c = links[i];
-      c.group.position.set(d[0], d[1], 0); c.group.scale.setScalar(d[2]);
-      c.seam.material.color.setHex(d[3]); c.flash.material.opacity = d[4]; c.flash.scale.setScalar(d[5]);
-    });
+    const by = new Map(GAME.Players.list().map((p) => [p.id, p])), fs = [];
+    for (const row of list) {
+      const members = row.slice(1).map((id) => by.get(id)).filter(Boolean);
+      if (members.length > 1) fs.push({ members, pilot: by.get(row[0]) || members[0] });
+    }
+    drawCombined(fs, GAME.frameDt());
   }
   GAME.Formations = {
     net, mirror, mirrorCue,
     update, resetAll, handleDeath, isFreeAimGunner, getSpeedMultiplier, getPowerMultiplier, disengage,
-    debugConnectorCount: () => allConnectorGroups.size, // used by automated tests
+    debugConnectorCount: () => [...views.values()].reduce((n, v) => n + v.joints.length, 0), // used by automated tests
   };
 })();
 
@@ -16056,7 +16135,7 @@ GAME.CONFIG = {
 // that will make a long-distance game feel good rather than merely work.
 // ===========================================================================
 (function () {
-  const PROTOCOL = 4;                       // bump on any change to the messages
+  const PROTOCOL = 5;                       // bump on any change to the messages
   const PREFIX = "superships-v1-";
   const CODE_CHARS = "ACDEFGHJKMNPQRTUVWXY349";   // no look-alikes
   const SNAPSHOT_HZ = 30;
