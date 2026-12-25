@@ -537,10 +537,20 @@
   .ptile.cur { outline: 2px solid var(--pc); outline-offset: 1px; background: color-mix(in srgb, var(--pc) 22%, rgba(0,0,0,0.3)); }
   .fp-desc { min-height: 2.6em; margin: 8px 4px; font-size: 12px; line-height: 1.3; color: var(--text-dim); }
   .fp-ready {
-    margin-top: auto; padding: 10px; font: inherit; font-size: 14px; font-weight: 900; letter-spacing: 0.16em;
-    color: var(--text-primary); background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.18); cursor: pointer;
+    margin-top: auto; padding: 9px 10px; font: inherit; font-size: 16px; font-weight: 900; letter-spacing: 0.08em;
+    position: sticky; bottom: calc(-10px - env(safe-area-inset-bottom, 0px)); z-index: 2; box-shadow: 0 -10px 16px rgba(6,9,15,0.95), 0 14px 0 #060a10;
+    color: #dffff2; background: #14493a; border: 2px solid var(--alien, #3dffb0); cursor: pointer;
   }
-  .fp-ready.sel { border-color: var(--pc); background: color-mix(in srgb, var(--pc) 18%, transparent); }
+  .fp-ready small { display: block; margin-top: 2px; font-size: 12px; font-weight: 600; letter-spacing: 0; color: #b5e8d5; }
+  .fp-ready.sel { background: #1f7a5e; outline: 3px solid var(--pc); outline-offset: -5px; }
+  .fp-ready.nudge { animation: done-nudge 1.1s ease-in-out infinite; }
+  @keyframes done-nudge { 50% { background: #25906f; box-shadow: 0 -10px 16px rgba(6,9,15,0.95), 0 14px 0 #060a10, 0 0 22px rgba(61,255,176,0.75); } }
+  .fp-ready.is-ready small { color: #0c3324; }
+  #forge { scroll-padding: 60px 0 96px; }
+  /* There is more down there. */
+  .more-cue { position: fixed; z-index: 70; transform: translateX(-50%); display: flex; align-items: center; gap: 7px; padding: 3px 14px; min-height: 24px; font: inherit; font-size: 12px; font-weight: 800; color: #06131a; background: #7fe0ff; border: 0; border-radius: 999px; cursor: pointer; white-space: nowrap; box-shadow: 0 2px 12px rgba(0,0,0,0.7); }
+  .more-cue[hidden] { display: none; } .more-cue i { font-style: normal; animation: more-bob 0.9s ease-in-out infinite; }
+  @keyframes more-bob { 50% { transform: translateY(3px); } }
   .fp-ready.is-ready { color: #06110c; background: var(--alien, #3dffb0); border-color: var(--alien, #3dffb0); }
   #forge.dense .forge-head p { display: none; }
   #forge.dense .forge-head h1 { font-size: 22px; }
@@ -550,9 +560,9 @@
   #forge.dense .fi, #forge.dense .fi img { width: 20px; height: 20px; }
   #forge.dense .fi svg { width: 16px; height: 16px; }
   #forge.dense .fp-desc { min-height: 2.4em; margin: 4px; font-size: 11px; }
-  #forge.dense .fp-ready { padding: 6px; font-size: 12px; }
+  #forge.dense .fp-ready { padding: 5px; font-size: 13px; } #forge.dense .fp-ready small { font-size: 10.5px; }
   .forge-foot { text-align: center; margin: 14px 0 0; font-size: 13px; font-weight: 700; color: #c9ffe9; letter-spacing: 0.06em; }
-  @media (prefers-reduced-motion: reduce) { #forge, .frow.flash, .frow.deny { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { #forge, .frow.flash, .frow.deny, .fp-ready.nudge, .more-cue i { animation: none; } }
   /* --- High scores ------------------------------------------------------ */
   .hs-board {
     width: min(460px, 92vw); padding: 10px 14px 12px;
@@ -745,7 +755,8 @@
   body[data-state="MENU"] #touch-btn-join, body[data-state="MENU"] #gamepad-status { display: none !important; }
   @media (max-height: 560px) and (orientation: landscape) {
     #menu-overlay #menu-prompt { font-size: 11px; }
-    .mlist { width: 300px; gap: 3px; } .mitem { min-height: 32px; } .mitem b { font-size: 15px; } .mitem small { font-size: 11px; } .mitem.first { min-height: 38px; } .mitem.first b { font-size: 17px; }
+    .mlist { width: 300px; gap: 3px; max-height: 40vh; overflow-y: auto; scrollbar-width: none; margin-bottom: 26px; flex: none; } .mitem { flex: none; } #menu-overlay .menu-spacer { flex: 1 !important; }
+     .mitem { min-height: 32px; } .mitem b { font-size: 15px; } .mitem small { font-size: 11px; } .mitem.first { min-height: 38px; } .mitem.first b { font-size: 17px; }
     .squad { width: min(430px, 52vw); gap: 4px; } .sq-row .mitem { padding: 0 6px; } .sq-row .mitem b { font-size: 13px; } .mitem.quiet { min-height: 26px; }
     #menu-overlay #menu-bots { top: auto; left: auto; padding: 0 2px; } #menu-bots .bp-label, body.touch #menu-bots .bp-label { min-width: 46px; font-size: 13px; }
     body.in-squad .game-logo { display: none; } body.in-squad #menu-overlay .menu-spacer { flex: 1; }
@@ -15769,7 +15780,8 @@ GAME.CONFIG = {
     }
     s.cursor = idx;
     const row = ROWS[idx];
-    if (row.ready) { s.ready = !s.ready; GAME.Audio.waveStart(); render(s); checkDone(); return; }
+    if (row.ready && s.hold && performance.now() - s.hold < 600) return;      // still the press that bought the last thing
+    if (row.ready) { s.ready = !s.ready; GAME.Audio.waveStart(); for (const q of forge.sessions.values()) render(q); checkDone(); return; }
     s.ready = p.state === "OUT";
     if (row.pick) {
       if (pickIdx !== undefined) s.pick = pickIdx;
@@ -15783,7 +15795,7 @@ GAME.CONFIG = {
         p.artifacts -= st.cost;
         p.upg[item.id] = 1;
         p.upg.primary = item.id;
-        s.flash = idx;
+        s.flash = idx; spent(s);
         GAME.Audio.pickup();
       } else if (st.label === "UNLOCK") {
         s.deny = idx;
@@ -15804,7 +15816,7 @@ GAME.CONFIG = {
       p.upg[item.id] = levelOf(p, item) + 1;
       if (item.kind === "primary") p.upg.primary = item.id;
       if (item.id === "fshield") p.fshieldUp = true;
-      s.flash = idx;
+      s.flash = idx; spent(s);
       GAME.Audio.pickup();
     } else {
       s.deny = idx;
@@ -15821,12 +15833,21 @@ GAME.CONFIG = {
     p.upg.primary = h.prevPrimary;
     if (p.upg.primary !== "energy" && !p.upg[p.upg.primary]) p.upg.primary = "energy";
     s.pick = Math.max(0, PRIMS.findIndex((it) => it.id === p.upg.primary));
-    s.ready = p.state === "OUT";
+    s.ready = p.state === "OUT"; s.hold = 0;
+    const back = ROWS.findIndex((r) => r.item && r.item.id === h.id); s.cursor = back >= 0 ? back : 0;
     GAME.Audio.shieldDown();
     GAME.Players.refreshChip(p);
     render(s);
   }
 
+  // Anything left this pilot could still pay for?
+  function canBuy(s) {
+    const p = s.player;
+    return PRIMS.some((it) => { const q = pickStatus(p, it); return q.label === "UNLOCK" && q.can; })
+      || ROWS.some((row) => { if (row.ready || row.pick) return false; const q = statusOf(p, rowItem(s, row)); return q.can && q.cost > 0; });
+  }
+  // Spent the lot: the cursor goes to DONE by itself, so the next press carries on.
+  function spent(s) { if (!canBuy(s) && !GAME.isBot(s.player.source)) { s.cursor = ROWS.length - 1; s.hold = performance.now(); } }
   function render(s) {
     const p = s.player, el = s.el;
     let html = '<header><span class="fp-id">P' + p.id + (GAME.isBot(p.source) ? ' <small>BOT</small>' : "") + (p.state === "OUT" ? ' <small>OUT OF LIVES</small>' : "") + '</span><span class="fp-art">' + ART + "<b>" + p.artifacts + "</b></span></header><div class=\"fp-rows\">";
@@ -15872,7 +15893,7 @@ GAME.CONFIG = {
     });
     html += "</div>";
     const sel = ROWS[s.cursor];
-    let desc = "Done upgrading? Pick READY.";
+    let desc = "Finished? Press it, and the game carries on once everyone has.";
     if (sel && sel.pick) {
       const item = PRIMS[s.pick], st = pickStatus(p, item);
       desc = st.label === "EQUIPPED" ? item.name + " — equipped. " + item.desc[0]
@@ -15887,8 +15908,14 @@ GAME.CONFIG = {
         : (l === 0 ? "" : "Next: ") + it.desc[l];
     }
     html += '<p class="fp-desc">' + desc + "</p>";
-    html += '<button type="button" class="fp-ready' + (s.cursor === ROWS.length - 1 ? " sel" : "") + (s.ready ? " is-ready" : "") + '" data-i="' + (ROWS.length - 1) + '">' +
-      (s.ready ? "READY ✓" : "READY") + "</button>";
+    // Buying isn't leaving: say how to finish, in terms of what they're holding.
+    const here = s.cursor === ROWS.length - 1, mine = GAME.Net.isGuest() ? p.id === GAME.Net.myShipId() : !GAME.isBot(p.source) && !GAME.Input.isRemote(p.source);
+    const held = GAME.Net.isGuest() ? GAME.Input.deviceInHand() : p.source, key = held === "keyboard" ? "Enter" : "A", tap = held === "touch";
+    const others = forge ? [...forge.sessions.values()].filter((q) => !q.ready && q !== s).map((q) => "P" + q.player.id) : [];
+    const how = !mine ? (s.ready ? "" : "Still choosing") : s.ready ? (others.length ? "Waiting for " + others.join(", ") : "Here we go") : tap ? "Tap here when you're finished" : here ? "Press " + key + " to continue" : "When you're finished: go down to here, then press " + key;
+    const nudge = mine && !s.ready && (s.history.length > 0 || !canBuy(s));
+    html += '<button type="button" class="fp-ready' + (here ? " sel" : "") + (s.ready ? " is-ready" : "") + (nudge ? " nudge" : "") + '" data-i="' + (ROWS.length - 1) + '">' +
+      (s.ready ? "READY ✓" : "DONE UPGRADING") + (how ? "<small>" + how + "</small>" : "") + "</button>";
     el.innerHTML = html;
     s.flash = s.deny = -1;
   }
@@ -15927,7 +15954,7 @@ GAME.CONFIG = {
     if (!forge) return;
     const sess = [...forge.sessions.values()];
     const waiting = sess.filter((s) => !s.ready).map((s) => "P" + s.player.id);
-    forge.footer.textContent = waiting.length ? "Waiting for " + waiting.join(", ") : "Launching…";
+    forge.footer.textContent = waiting.length ? "The game continues when " + waiting.join(", ") + (waiting.length > 1 ? " press" : " presses") + " DONE" : "Launching…";
     if (GAME.Net.isGuest()) return;          // the host says when everyone is done
     if (!waiting.length) {
       const done = forge.onDone;
@@ -17291,10 +17318,10 @@ GAME.CONFIG = {
       const owner = cur.source === src;
       if (step && (!owner || cur.nav !== step)) {
         cur.source = src; cur.nav = step; cur.navT = 0.4;
-        cur.el = stepTo(list, cur.el, dx, dy);
+        cur.el = stepTo(list, cur.el, dx, dy); if (cur.el) cur.el.scrollIntoView({ block: "nearest" });
       } else if (step && owner) {
         cur.navT -= dt;
-        if (cur.navT <= 0) { cur.navT = 0.14; cur.el = stepTo(list, cur.el, dx, dy); }
+        if (cur.navT <= 0) { cur.navT = 0.14; cur.el = stepTo(list, cur.el, dx, dy); if (cur.el) cur.el.scrollIntoView({ block: "nearest" }); }
       } else if (owner && !step) cur.nav = 0;
       // The prompt is the "press A to join" line: leave that press alone so
       // joining still works exactly as before.
@@ -17432,7 +17459,7 @@ GAME.CONFIG = {
     ships.forEach((s, i) => {
       s.joined = false; s.slot = -1; s.tag.style.opacity = 0; s.launchV = 0; s.from = null;
       s.start = 0.15 * i + Math.random() * 0.2;
-      s.g.position.set(s.far.x * 1.6, s.far.y + 6, -320 - Math.random() * 60);
+      s.g.position.set(s.far.x * 1.6, s.far.y + 6 + farLift(), -320 - Math.random() * 60);
       s.base = s.g.position.clone(); park(s);
       s.g.visible = true;
     });
@@ -17456,6 +17483,8 @@ GAME.CONFIG = {
       if (s.joined && !was) GAME.Effects && GAME.Audio.pickup && GAME.Audio.pickup();
     });
   }
+  // A phone held sideways: the list takes the bottom, so the fleet flies higher.
+  const farLift = () => (window.innerHeight < 560 && camera.aspect > 1 ? 2.6 : 0);
   function nearSpot(s) {
     const n = Math.max(1, lobby.length);
     const spread = Math.min(2.4, 17 / n);
@@ -17550,7 +17579,7 @@ GAME.CONFIG = {
       } else if (t > s.start) {
         const target = s.joined && !launching ? nearSpot(s) : s.far;
         const bob = Math.sin(t * 1.6 + s.phase) * (s.joined ? 0.12 : 0.35);
-        tmp.copy(target); tmp.y += bob;
+        tmp.copy(target); tmp.y += bob + (s.joined ? 0 : farLift());
         const k = 1 - Math.exp(-dt * (s.joined ? 3.2 : 1.1));
         s.base.lerp(tmp, k); m.position.copy(s.base);
         if (s.joined && !launching) {
@@ -18451,7 +18480,7 @@ GAME.CONFIG = {
   function* leveling() {
     moveGary(0.78, 0.5); const p = me(), before = JSON.stringify(p.upg), had = p.artifacts;
     yield* scene([["bixby", "Last subject: getting stronger. Elites and bosses drop alien artifacts, and you spend those at the Artifact Forge."], ["bixby", "Gary, you wouldn't happen to have any artifacts on you?"], ["gary", "No."], ["bixby", "Gary."], ["gary", "They were my GRANDMOTHER'S."]]);
-    goal("Open the *Forge* and buy an upgrade, then pick READY");
+    goal("Open the *Forge* and buy an upgrade, then press DONE UPGRADING");
     GAME.Shop.award(pos({ obj: gary.obj }), 3);
     yield* until(() => me().artifacts >= had + 3 || JSON.stringify(me().upg) !== before, 6);
     yield* rest(0.3);
@@ -20421,6 +20450,23 @@ GAME.CONFIG = {
     const say = guest ? "Waiting for the host to launch. Fly around!" : GAME.isTouch && !pad ? "" : pad ? "A or Enter. More pilots: press A" : "Enter"; if (menuPromptEl.textContent !== say) menuPromptEl.textContent = say;
   }
   function stowPanel() { if (panelEl.parentNode === slotEl) document.getElementById("btn-quit").before(panelEl); }
+
+  // --- "There's more below" -------------------------------------------------
+  // Any screen that scrolls gets a bobbing arrow while part of it is out of
+  // sight. Tapping it goes down.
+  const cues = [["menu-main", "below"], ["forge", 78], ["pause-overlay", 12], ["controls-overlay", 12], ["tut-list", 12]].map(([id, where]) => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "more-cue"; b.hidden = true; b.tabIndex = -1; b.innerHTML = "<i>▼</i>More<i>▼</i>"; document.body.appendChild(b);
+    const find = () => { const el = document.getElementById(id); if (!el || !el.getClientRects().length) return null; if (el.scrollHeight - el.clientHeight > 12 || id !== "controls-overlay") return el; return el.querySelector(".ctl-card") || el; };
+    b.addEventListener("click", (e) => { e.stopPropagation(); b.blur(); const el = find(); if (el) el.scrollBy({ top: el.clientHeight * 0.65, behavior: "smooth" }); });
+    return { b, find, where };
+  });
+  setInterval(() => {
+    for (const c of cues) {
+      const el = c.find(), more = !!el && !document.body.classList.contains("intro") && /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight - el.clientHeight - el.scrollTop > 14;
+      if (c.b.hidden === more) c.b.hidden = !more;
+      if (more) { const r = el.getBoundingClientRect(); c.b.style.left = r.left + r.width / 2 + "px"; if (c.where === "below") { c.b.style.top = r.bottom + 2 + "px"; c.b.style.bottom = "auto"; } else { c.b.style.top = "auto"; c.b.style.bottom = window.innerHeight - r.bottom + c.where + "px"; } }
+    }
+  }, 120);
 
   // --- Online panel ---------------------------------------------------------
   const netStatusEl = document.getElementById("net-status");
