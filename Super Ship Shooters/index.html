@@ -4870,11 +4870,13 @@ GAME.CONFIG = {
     // Gameplay: "Neon Circuitry" (stage 1) and "Neon Circuitry Level 2" (stage 2), then alternating.
     "musicLevel": "audio/level.mp3",
     "musicLevel2": "audio/level2.mp3",
-    // Boss fights: "Boss Battle Theme" (stage 1) and "Boss Music 2" (stage 2), then alternating.
+    "musicLevel3": "audio/level3.mp3",
+    // "Boss Battle Theme" is the Battering Ram's and "Boss Music 2" is Graviton's.
     "musicBoss1": "audio/boss1.mp3",
     "musicBoss2": "audio/boss2.mp3",
     // Per-boss track: "Bee Boss Music" plays for the Wasp, whatever stage it turns up on.
     "musicWasp": "audio/wasp.mp3",
+    "musicMother": "audio/mother.mp3",
   };
   const buffers = new Map(), loading = new Map(), failed = new Set();
   function variants(name) {
@@ -4922,6 +4924,7 @@ GAME.CONFIG = {
       if (!buf || h.stopped) return;
       const src = info.ctx.createBufferSource(); src.buffer = buf;
       src.loop = !!(opts && opts.loop);
+      if (src.loop && SOUND_LOOPS[key]) { src.loopStart = SOUND_LOOPS[key][0]; src.loopEnd = SOUND_LOOPS[key][1]; }
       const g = info.ctx.createGain(); g.gain.value = vol === undefined ? 0.8 : vol;
       src.connect(g); g.connect((opts && opts.dest) || info.master);
       src.start(); h.src = src; h.gain = g;
@@ -4929,10 +4932,19 @@ GAME.CONFIG = {
     return h;
   }
   // Loudness matching so every song sits at the same level (1 = as recorded).
-  const SOUND_GAINS = { musicTitle: 0.55, musicLevel: 0.86, musicLevel2: 0.82, musicBoss1: 1.0, musicBoss2: 0.82, musicWasp: 0.86 };
+  const SOUND_GAINS = { musicTitle: 0.55, musicLevel: 0.86, musicLevel2: 0.82, musicLevel3: 0.84, musicLevel4: 0.84, musicBoss1: 1.0, musicBoss2: 0.82, musicWasp: 0.86,
+    musicLeviathan: 0.95, musicMother: 0.95, musicCruiser: 0.95, musicElite: 0.9 };
+  // Songs with an intro: play it once, then go round between these two points (seconds).
+  const SOUND_LOOPS = { musicMother: [16.7749, 107.9192] };
   // preload(list) warms up those slots; preload() warms up everything.
   function preload(list) { return Promise.all((list || Object.keys(SOUND_FILES)).filter((k) => SOUND_FILES[k]).map(load)); }
-  GAME.Sounds = { has, play, gainOf: (k) => SOUND_GAINS[k] || 1, preload };
+  // A decoded song is about 60 MB of memory, so only the ones coming up are kept.
+  // (One that's still playing carries on: the player holds its own copy.)
+  function keepMusic(slots) {
+    for (const k of [...buffers.keys()]) if (/^music/.test(k) && slots.indexOf(k) === -1) { buffers.delete(k); loading.delete(k); }
+    return preload(slots);
+  }
+  GAME.Sounds = { has, play, gainOf: (k) => SOUND_GAINS[k] || 1, preload, keepMusic, held: () => [...buffers.keys()].filter((k) => /^music/.test(k)) };
 
   // --- The sound effect set ----------------------------------------------------
   // audio/sfx/sounds.json lists the files for each effect. Swap the files (or
@@ -17044,8 +17056,9 @@ GAME.CONFIG = {
   function startBossWarning(type) {
     GAME.Voice.say("Boss incoming!");
     phase = "BOSS_WARNING";
-    timer = 3.0;
     bossType = BOSSES.includes(type) ? type : bossFor(stage);
+    // Her song builds for 5.6 seconds before the drums hit, and she comes into view about a second after this ends.
+    timer = bossType === "mother" ? 4.6 : 3.0;
     bossBar.classList.remove("elite", "enraged", "show");
     const info = GAME.Enemies.bossTypeInfo(bossType);
     document.getElementById("boss-bar-name").textContent = info.name;
@@ -17191,6 +17204,7 @@ GAME.CONFIG = {
       if (bossFill.style.width !== h[8]) bossFill.style.width = h[8];
     },
     update, resetAll, onBossDefeated,
+    nextBoss: (st) => bossFor(st),
     info: () => ({ stage, wave, phase, timer, bossType, eliteType, players: activePlayers(), difficulty: difficulty() }),
     // Test hook: jump straight to the boss.
     skipToBoss: () => { events = []; wave = CONFIG.wavesPerStage; startBossWarning(); },
@@ -18796,18 +18810,19 @@ GAME.CONFIG = {
   const decks = new Map();              // slot -> { gain, handle, kill }
   let preloaded = false, stageOf = 1;
   function has(slot) { return !!(GAME.Sounds && GAME.Sounds.has(slot)); }
-  const LEVEL_SLOTS = ["musicLevel", "musicLevel2"];
+  const LEVEL_SLOTS = ["musicLevel", "musicLevel2", "musicLevel3"];
+  const BOSS_SLOTS = { ram: "musicBoss1", tractor: "musicBoss2" };   // the rest are "music" + the boss's name
   function isLevelSlot(sl) { return LEVEL_SLOTS.indexOf(sl) !== -1; }
-  // Stage 1 → Level 1, stage 2 (after the first boss goes down) → Level 2, then they alternate.
+  // Stage 1 → Level 1, stage 2 → Level 2, and so on through them all, then round again.
   function levelSlot(stage) {
-    const n = ((stage || 1) - 1) % 2;
-    for (const sl of [LEVEL_SLOTS[n], LEVEL_SLOTS[1 - n]]) if (has(sl)) return sl;
+    const n = (stage || 1) - 1;
+    for (let i = 0; i < LEVEL_SLOTS.length; i++) { const sl = LEVEL_SLOTS[(n + i) % LEVEL_SLOTS.length]; if (has(sl)) return sl; }
     return null;
   }
   function slotFor(name, stage, boss) {
     if (name === "boss") {
       // A boss with its own track (Bee Boss Music for the Wasp) always gets it.
-      if (boss) { const own = "music" + boss.charAt(0).toUpperCase() + boss.slice(1); if (has(own)) return own; }
+      if (boss) { const own = BOSS_SLOTS[boss] || "music" + boss.charAt(0).toUpperCase() + boss.slice(1); if (has(own)) return own; }
       const n = ((stage || 1) - 1) % 2 + 1;   // stage 1 boss → Boss 1, stage 2 → Boss 2, then they alternate
       for (const sl of ["musicBoss" + n, "musicBoss1", "musicBoss"]) if (has(sl)) return sl;
       return levelSlot(stage);
@@ -18835,8 +18850,8 @@ GAME.CONFIG = {
       d.gain.gain.setValueAtTime(d.gain.gain.value, t);
       d.gain.gain.linearRampToValueAtTime(target, t + time);
       clearTimeout(d.kill);
-      // Boss tracks start from the top next fight; the gameplay tracks wait, muted, and pick up where they left off.
-      if (target === 0 && !isLevelSlot(sl)) {
+      // Boss tracks start from the top next fight; this stage's own track waits, muted, and picks up where it left off.
+      if (target === 0 && !(isLevelSlot(sl) && sl === levelSlot(stageOf))) {
         d.kill = setTimeout(() => {
           if (decks.get(sl) !== d) return;
           if (d.handle) d.handle.stop(0.05);
@@ -18888,8 +18903,7 @@ GAME.CONFIG = {
       // the background. If none of them load (opened straight off the disk),
       // re-check so the game's own music takes over.
       preloaded = true;
-      GAME.Sounds.preload(["musicTitle"].concat(LEVEL_SLOTS)).then(() => { if (!levelSlot(stageOf)) mode = "?"; });
-      setTimeout(() => GAME.Sounds.preload(), 15000);
+      GAME.Sounds.preload(["musicTitle", "musicLevel"]).then(() => { if (!levelSlot(stageOf)) mode = "?"; });
       setTimeout(() => GAME.Sounds.preload(GAME.Sfx.files()), 400);
     }
     stageKey = [0, 3, -2, 5, 2][((stage || 1) - 1) % 5];
@@ -18899,7 +18913,15 @@ GAME.CONFIG = {
 
     const songName = m === "boss" ? "boss" : m === "elite" ? "elite" : m === "title" ? "title" : "level";
     const slot = m === "clear" ? null : slotFor(songName, stage, boss);
-    const filesInUse = ["musicLevel", "musicLevel2", "musicTitle", "musicBoss1", "musicBoss2", "musicBoss", "musicElite"].some(has);
+    const filesInUse = LEVEL_SLOTS.concat("musicTitle", "musicBoss1", "musicBoss2", "musicElite").some(has);
+    // Have this stage's songs ready before they're needed, and let go of the others.
+    if (filesInUse) {
+      const fighting = m === "boss" || m === "clear" || m === "forge";
+      const want = m === "title" ? ["title", stage] : fighting ? ["boss", stage, boss, stage + 1] : ["elite", stage, GAME.Director.nextBoss(stage)];
+      const list = [slot, slotFor(want[0], want[1], want[2]), levelSlot(stage), want[3] ? levelSlot(want[3]) : null];
+      if (!fighting && m !== "title") list.push(slotFor("boss", stage, want[2]));
+      GAME.Sounds.keepMusic([...new Set(list.filter(Boolean))]);
+    }
     if (slot || filesInUse) {
       // Your tracks: crossfade (about 2 seconds) to the right one.
       stopSequencer();
