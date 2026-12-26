@@ -2337,8 +2337,8 @@ GAME.CONFIG = {
   pickUpRange: 2.0,                  // a linked ship is slower to manoeuvre, so it reaches further for the next bot
   splitHold: 0.55,                   // seconds to hold the link button to split up while a bot is in reach
   shipStackSpacing: 0.46,            // vertical gap between stacked ship centers — connector struts bridge the gap for a docked look
-  formationSpeedPerExtraShip: 0.12,  // speed penalty per ship beyond the first
-  formationMinSpeedMultiplier: 0.35, // floor, so a big formation is slow but never stuck
+  formationSpeedPerExtraShip: 0.03,  // speed given up per ship beyond the second: being a bigger target is the real cost
+  formationMinSpeedMultiplier: 0.8,  // floor
   formationPowerPerExtraShip: 0.15,  // weapon power bonus per ship beyond the first
   formationPowerMaxMultiplier: 2.0,
 
@@ -7527,7 +7527,7 @@ GAME.CONFIG = {
   }
 
   function getSpeedMultiplier(formation) {
-    const extra = formation.members.length - 1;
+    const extra = Math.max(0, formation.members.length - 2);   // two together fly as fast as the pilot alone
     return Math.max(CONFIG.formationMinSpeedMultiplier, 1 - extra * CONFIG.formationSpeedPerExtraShip) * (GAME.Bonus.firing(formation) ? 0.55 : 1);
   }
 
