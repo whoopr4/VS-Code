@@ -204,7 +204,11 @@
     border-radius: 8px; padding: 9px 11px;
   }
   #fs-corner:hover { filter: brightness(1.3); }
-  body[data-state="PLAYING"] #fs-corner { opacity: 0.25; }
+  /* In a game it is the icon alone at one fixed size: "Exit fullscreen" is
+     longer than "Fullscreen", and growing pushed it over the pause button. */
+  body[data-state="PLAYING"] #fs-corner { opacity: 0.25; box-sizing: border-box; width: 44px; height: 40px; padding: 0; text-align: center; font-size: 17px; line-height: 1; letter-spacing: 0; }
+  body[data-state="PLAYING"] #fs-corner .fs-word { display: none; }
+  body[data-state="PLAYING"] { --fs-gap: 48px; }
   body[data-state="PLAYING"] #fs-corner:hover { opacity: 1; }
   .net-panel { width: min(520px, 92vw); margin-top: 4px; padding: 10px 14px 12px;
     background: rgba(6,10,24,0.72); border: 1px solid var(--panel-border); border-radius: 10px;
@@ -2330,6 +2334,8 @@ GAME.CONFIG = {
 
   // Ship connection / formation mechanic
   connectRange: 1.3,                 // ~1 ship length — how close triggers the prompt
+  pickUpRange: 2.0,                  // a linked ship is slower to manoeuvre, so it reaches further for the next bot
+  splitHold: 0.55,                   // seconds to hold the link button to split up while a bot is in reach
   shipStackSpacing: 0.46,            // vertical gap between stacked ship centers — connector struts bridge the gap for a docked look
   formationSpeedPerExtraShip: 0.12,  // speed penalty per ship beyond the first
   formationMinSpeedMultiplier: 0.35, // floor, so a big formation is slow but never stuck
@@ -5453,7 +5459,7 @@ GAME.CONFIG = {
     getAim: bothVector(getAim), isSpecialPressedEdge: bothBool(isSpecialPressedEdge),
     isSpecialHeld: bothBool(isSpecialHeldRaw),
     setRemote, clearRemote, remotePad, sample: sampleInput, sampleLocal, isRemote: (src) => remoteInput.has(src),
-    isSwapPressedEdge: bothBool(isSwapPressedEdge), isConnectPressedEdge: bothBool(isConnectPressedEdge),
+    isSwapPressedEdge: bothBool(isSwapPressedEdge), isConnectPressedEdge: bothBool(isConnectPressedEdge), isConnectHeld: bothBool(isConnectHeldRaw),
     isPausePressedEdge,
     isGrappleHeld: bothBool(isGrappleHeld), isReelHeld: bothBool(isReelHeld),
     isReelPressedEdge: bothBool(isReelPressedEdge), isGrapplePressedEdge: bothBool(isGrapplePressedEdge),
@@ -6135,7 +6141,7 @@ GAME.CONFIG = {
     updateJets(GAME.frameDt());
     // Tips meant for this player: linking up, and healing on the hook.
     const own = list.find((q) => q.id === GAME.Net.myShipId());
-    GAME.Formations.mirrorCue(!!(own && own.lk));
+    GAME.Formations.mirrorCue(own ? own.lk : 0);
     if (own && own.hl) GAME.showHealHint(own.hl, GAME.Input.deviceInHand());
     const laterById = new Map((listB || []).map((q) => [q.id, q]));
     for (const snap of list) {
@@ -7618,15 +7624,37 @@ GAME.CONFIG = {
     el.style.top = (scr.y - 28) + "px";
   }
   // Guest side: the host says when there is someone close enough to link to.
-  function mirrorCue(on) {
+  function mirrorCue(on) {                               // 1: could link up, 2: could take another bot aboard
     hideAllPrompts();
     const me = on && GAME.Players.list().find((p) => p.id === GAME.Net.myShipId());
-    if (me && me.state === "ALIVE") showPrompt(me, connectLabelFor(GAME.Input.deviceInHand()));
+    if (me && me.state === "ALIVE") showPrompt(me, on === 2 ? addLabelFor(GAME.Input.deviceInHand()) : connectLabelFor(GAME.Input.deviceInHand()));
   }
   function connectLabelFor(source) {
     if (source === "keyboard") return "Connect [E]";
     if (source === "touch") return "Connect [LINK]";
     return "Connect [A]";
+  }
+
+  function addLabelFor(source) { return connectLabelFor(source).replace("Connect", "Add ship") + " · hold to split"; }
+
+  // For someone already flying a linked ship: the nearest bot (or bots, if
+  // they are linked to each other) within reach of any part of it.
+  function findPickUp(pilot, players) {
+    const f = pilot.formation;
+    if (f.pilot !== pilot || GAME.isBot(pilot.source) || f.members.length >= 8) return null;
+    let best = null, bd = CONFIG.pickUpRange;
+    for (const m of players) {
+      if (m.state !== "ALIVE" || m.formation === f || !GAME.isBot(m.source) || m.hook) continue;
+      if (!m.formation.members.every((q) => GAME.isBot(q.source)) || m.formation.members.length + f.members.length > 8) continue;
+      for (const q of f.members) { const d = m.obj.mesh.position.distanceTo(q.obj.mesh.position); if (d < bd) { bd = d; best = m; } }
+    }
+    return best;
+  }
+  function pickUp(pilot, bot) {
+    const f = pilot.formation, group = bot.formation.members.slice(), mid = f.members.reduce((s, m) => s + m.obj.mesh.position.y, 0) / f.members.length;
+    const top = bot.obj.mesh.position.y > mid;
+    if (!top) group.reverse();                           // nearest end first, so they don't cross over
+    for (const m of group) { m.velocity.set(0, 0); connect(m, f, top ? "top" : "bottom"); }
   }
 
   function findConnectTarget(solo, players) {
@@ -7694,10 +7722,28 @@ GAME.CONFIG = {
             connect(p, target.formation, target.attachEnd);
           }
         }
-      } else if (GAME.Input.isConnectPressedEdge(p.source)) {
+        p.linkHold = 0;
+      } else {
         // Anyone in a formation — pilot or passenger — can leave with their
         // own connect button. If the pilot leaves, the next ship takes over.
-        disengage(p);
+        // With a bot in reach of the one flying, a tap takes it aboard and
+        // holding the button is what splits up.
+        const more = findPickUp(p, players), edge = GAME.Input.isConnectPressedEdge(p.source);
+        if (more || p.linkHold) {
+          if (GAME.Input.isRemote(p.source)) p.linkCue = 2;
+          else showPrompt(p, addLabelFor(p.source));
+        }
+        if (edge) { if (more) { p.linkHold = 1e-4; p.linkPick = more; } else disengage(p); }
+        else if (p.linkHold) {
+          if (GAME.Input.isConnectHeld(p.source)) {
+            p.linkHold += dt;
+            if (p.linkHold > CONFIG.splitHold) { p.linkHold = 0; p.linkPick = null; disengage(p); }
+          } else {
+            const b = more || p.linkPick; p.linkHold = 0; p.linkPick = null;
+            // It may have dodged out of reach during the tap: it still counts.
+            if (b && b.state === "ALIVE" && players.includes(b) && b.formation !== p.formation && b.obj.mesh.position.distanceTo(p.obj.mesh.position) < 5) pickUp(p, b);
+          }
+        }
       }
     }
 
@@ -9823,7 +9869,7 @@ GAME.CONFIG = {
   }
 
   const HUNTER = {
-    name: "HUNTER", warning: "Elite inbound — watch for its red sight line", hpMul: 0.46, mini: true,
+    name: "HUNTER", warning: "Elite inbound — watch for its red sight line", hpMul: 0.32, mini: true,
     build: buildHunterMesh, rotate: true,
     circles: [{ x: -0.5, y: 0, r: 0.2 }, { x: 0.05, y: 0, r: 0.3 }, { x: 0.6, y: 0, r: 0.24 }],
     init(b) {
@@ -10140,12 +10186,12 @@ GAME.CONFIG = {
       b.trail = null;
     },
     damageFilter(b, amount, tag) {
-      if (tag === "plate") return amount * 0.35;
+      if (tag === "plate") return amount * 0.5;
       if (tag === "joint") return amount * 1.15;
       if (tag === "mouth") return amount * (b.gape > 0.5 ? 1.8 : 0.6);
       return amount * 0.6;
     },
-    onStun(b) { b.arc.visible = false; },
+    onStun(b) { b.arc.visible = false; if (b.state === "AIM" || b.state === "BITE" || b.state === "RECOIL") { b.obj.skull.position.x = 0; b.state = "WEAVE"; b.timer = b.keep; b.biteT = 2; } },
     // Put the head somewhere new with the body stretched out behind it.
     place(b, x, y, dir) {
       b.obj.mesh.position.set(x, y, 0); b.dir = dir; b.trail = [];
@@ -10192,22 +10238,28 @@ GAME.CONFIG = {
       const target = nearestAlivePlayer(p), pace = (1 + 0.05 * (b.stage - 1)) * (enraged ? 1.2 : 1);
       if (!b.trail) LEVIATHAN.place(b, bounds.maxX + 1.5, 0, Math.PI);
       for (const n of b.obj.nodes) n.gl.material.opacity = 0.45 + 0.25 * Math.sin(b.age * 5 - n.i * 0.6);
-      const openWant = b.state === "BREATH" || b.state === "COIL" ? 1 : b.state === "RUN" ? 0.7 : 0;
+      const openWant = b.state === "BREATH" || b.state === "COIL" || b.state === "AIM" || b.state === "BITE" ? 1 : b.state === "RUN" ? 0.7 : 0;
       b.gape += (openWant - b.gape) * Math.min(1, 6 * dt);
       b.obj.jaws[0].rotation.z = 0.5 * b.gape; b.obj.jaws[1].rotation.z = -0.5 * b.gape;
       b.obj.throat.material.opacity = 0.15 + 0.85 * b.gape; b.obj.throat.scale.setScalar(0.9 + 0.7 * b.gape);
       b.timer -= dt; b.t += dt;
-      const cx = THREE.MathUtils.lerp(bounds.minX, bounds.maxX, 0.72), cy = (bounds.minY + bounds.maxY) / 2, H = (bounds.maxY - bounds.minY) / 2;
+      const cx = THREE.MathUtils.lerp(bounds.minX, bounds.maxX, 0.66), cy = (bounds.minY + bounds.maxY) / 2, H = (bounds.maxY - bounds.minY) / 2;
 
       if (b.state === "ENTER" || b.state === "WEAVE") {
-        // A lazy figure of eight on the right, joints firing as it goes.
-        if (b.state === "ENTER" && p.x < cx + 2.5) { b.state = "WEAVE"; b.timer = enraged ? 4.5 : 6; b.t = 0; b.shotT = 1; }
+        // A figure of eight on the right, joints firing as it goes, broken up
+        // by snapping its jaws at whoever is nearest.
+        if (b.state === "ENTER" && p.x < cx + 2.5) { b.state = "WEAVE"; b.timer = enraged ? 4.2 : 5; b.t = 0; b.shotT = 0.6; b.biteT = 1.6; }
+        b.biteT = (b.biteT === undefined ? 1.6 : b.biteT) - dt;
+        if (b.state === "WEAVE" && b.biteT <= 0 && target && b.timer > 0.5 && p.x > target.obj.mesh.position.x + 1.5) {
+          b.state = "AIM"; b.aimT = enraged ? 0.65 : 0.85; b.keep = b.timer; GAME.Audio.empLaunch();
+          return;
+        }
         const w = b.t * 0.95 * pace, gx = cx + Math.cos(w) * 2.5, gy = cy + Math.sin(w * 2) * (H - 1.1);
         const ax = b.state === "ENTER" ? cx : gx, ay = b.state === "ENTER" ? cy : gy;
-        LEVIATHAN.steer(b, Math.atan2(ay - p.y, ax - p.x), 3.4, 4.6 * pace, dt);
+        LEVIATHAN.steer(b, Math.atan2(ay - p.y, ax - p.x), 3.6, (p.x < cx - 3.5 ? 7.5 : 5.2) * pace, dt);
         b.shotT -= dt;
         if (b.state === "WEAVE" && b.shotT <= 0 && target) {
-          b.shotT = (enraged ? 0.75 : 1.05) / Math.sqrt(b.fireMul);
+          b.shotT = (enraged ? 0.55 : 0.75) / Math.sqrt(b.fireMul);
           b.gun = ((b.gun || 0) + 1) % b.obj.nodes.length;
           const s = b.obj.segs[b.obj.nodes[b.gun].i].g.position, x = p.x + s.x, y = p.y + s.y, q = target.obj.mesh.position;
           if (x < bounds.maxX) for (const sp of enraged ? [-0.16, 0.16] : [0]) {
@@ -10223,6 +10275,29 @@ GAME.CONFIG = {
           else if (next === "BREATH") { b.state = "BREATH"; b.timer = enraged ? 3 : 2.6; b.shotT = 0.7; GAME.Audio.roar(); }
           else { b.state = "COIL"; b.timer = enraged ? 4 : 3.4; b.t = 0; b.shotT = 0.8; b.gun = 0; }
         }
+      } else if (b.state === "AIM") {
+        // Mouth open, lined up on someone: the line shows where it will strike, and stops following just before it does.
+        b.aimT -= dt;
+        const q = target ? target.obj.mesh.position : { x: bounds.minX + 2, y: 0 };
+        if (b.aimT > 0.35) LEVIATHAN.steer(b, Math.atan2(q.y - p.y, q.x - p.x), 5.5, 0.8, dt);
+        else b.obj.skull.position.x = -Math.cos(b.dir) * 0.12;
+        const far = Math.max(3, Math.hypot(q.x - p.x, q.y - p.y) + 0.6), ex = p.x + Math.cos(b.dir) * far, ey = p.y + Math.sin(b.dir) * far;
+        shapeArc(b.arc, [p.x, p.y, (p.x + ex) / 2, (p.y + ey) / 2, ex, ey]);
+        b.arc.visible = true; b.arc.material.opacity = 0.5 + 0.4 * (0.5 + 0.5 * Math.sin(b.age * 26));
+        if (b.aimT <= 0) { b.arc.visible = false; b.obj.skull.position.x = 0; b.state = "BITE"; b.reach = far; GAME.Audio.roar(); }
+      } else if (b.state === "BITE") {
+        const step = 13 * pace * dt; b.reach -= step;
+        LEVIATHAN.steer(b, b.dir, 0, 13 * pace, dt);
+        if (b.reach <= 0 || p.x < bounds.minX + 0.8 || p.y < bounds.minY + 0.3 || p.y > bounds.maxY - 0.3) {
+          // Back to the right along whichever edge is emptier, so the long body doesn't drag over everyone.
+          let sum = 0, n = 0; for (const q of GAME.Players.list()) if (q.state === "ALIVE") { sum += q.obj.mesh.position.y; n++; }
+          b.state = "RECOIL"; b.side = (n ? sum / n : 0) > cy ? -1 : 1; b.aimT = 2.2;
+        }
+      } else if (b.state === "RECOIL") {
+        b.aimT -= dt;
+        const ey = cy + b.side * (H - 0.7), off = Math.abs(ey - p.y);
+        LEVIATHAN.steer(b, Math.atan2(ey - p.y, off > 0.8 ? 1.2 : 4), 7, 9 * pace, dt);
+        if (p.x > cx || b.aimT <= 0) { b.state = "WEAVE"; b.t = 0; b.timer = Math.max(1.5, b.keep); b.biteT = enraged ? 2.4 : 3.4; b.shotT = 0.35; }
       } else if (b.state === "LEAVE") {
         // Off the right-hand side to line up a run. The body goes too.
         LEVIATHAN.steer(b, 0, 4, 9 * pace, dt);
@@ -10247,6 +10322,14 @@ GAME.CONFIG = {
           b.run += 11.5 * pace / Math.max(0.001, tan.len) * dt;
           const q = bez(c.p0, c.p1, c.p2, Math.min(1, b.run));
           LEVIATHAN.move(b, q.x, q.y);
+          // Its joints fire out to both sides on the way through, one after another.
+          b.shotT -= dt;
+          if (b.shotT <= 0 && b.run > 0.12) {
+            b.shotT = (enraged ? 0.2 : 0.3) / Math.sqrt(b.fireMul); b.gun = ((b.gun || 0) + 1) % b.obj.nodes.length;
+            const s = b.obj.segs[b.obj.nodes[b.gun].i].g, x = p.x + s.position.x, y = p.y + s.position.y;
+            if (x < bounds.maxX && x > bounds.minX) for (const sg of [1, -1]) { const a = s.rotation.z + sg * Math.PI / 2; fireEnemyBullet(x, y, Math.cos(a), Math.sin(a), CONFIG.enemyBulletSpeed * 0.7); }
+            GAME.Audio.enemyShot();
+          }
         } else LEVIATHAN.steer(b, Math.PI, 2, 11.5 * pace, dt);
         if (p.x + b.obj.segs[LEV_N - 1].g.position.x < bounds.minX - 1) {
           LEVIATHAN.place(b, bounds.maxX + 1.5, THREE.MathUtils.lerp(bounds.minY + 1.5, bounds.maxY - 1.5, Math.random()), Math.PI);
@@ -10264,7 +10347,7 @@ GAME.CONFIG = {
           fireEnemyBullet(x, y, Math.cos(a), Math.sin(a), CONFIG.enemyBulletSpeed * (1.05 + Math.random() * 0.35));
           if (Math.random() < 0.4) GAME.Audio.enemyShot();
         }
-        if (b.timer <= 0) { b.state = "WEAVE"; b.timer = enraged ? 4 : 5.5; b.t = 0; b.shotT = 0.8; }
+        if (b.timer <= 0) { b.state = "WEAVE"; b.timer = enraged ? 3.6 : 4.4; b.t = 0; b.shotT = 0.5; b.biteT = 0.8; }
       } else if (b.state === "COIL") {
         // Winds itself into a ring and throws rings of fire, each with a gap.
         const w = Math.atan2(p.y - cy, p.x - cx) + 0.75;
@@ -10279,7 +10362,7 @@ GAME.CONFIG = {
           }
           b.gun++; GAME.Audio.enemyShot();
         }
-        if (b.timer <= 0) { b.state = "WEAVE"; b.timer = enraged ? 4 : 5.5; b.t = 0; b.shotT = 0.8; }
+        if (b.timer <= 0) { b.state = "WEAVE"; b.timer = enraged ? 3.6 : 4.4; b.t = 0; b.shotT = 0.5; b.biteT = 0.8; }
       }
     },
   };
@@ -16687,6 +16770,7 @@ GAME.CONFIG = {
       // Spread out from teammates (unless they're the patient).
       for (const o of players) {
         if (o === p || o.state !== "ALIVE") continue;
+        if (o.formation !== p.formation && o.formation.members.length > 1 && !GAME.isBot(o.formation.pilot.source)) continue;  // someone collecting ships: let them come alongside
         const op = o.obj.mesh.position;
         if (Math.abs(op.x - lookX) < 3) c += 1.5 * Math.exp(-((y - op.y) ** 2) / 0.45);
       }
@@ -19329,7 +19413,7 @@ GAME.CONFIG = {
     const m = p.obj.mesh.position;
     return { id: p.id, sr: p.source, x: r3(m.x), y: r3(m.y), hp: p.hp, st: p.state,
              c: p.color, rz: r3(p.obj.mesh.rotation.z), lv: p.lives, as: p.asking ? 1 : 0, bt: GAME.isBot(p.source) ? 1 : 0,
-             lk: p.linkCue ? 1 : 0, hl: p.healCue && performance.now() - p.healCue.at < 250 ? p.healCue.id : 0,
+             lk: p.linkCue === 2 ? 2 : p.linkCue ? 1 : 0, hl: p.healCue && performance.now() - p.healCue.at < 250 ? p.healCue.id : 0,
              ar: p.artifacts || 0, up: p.upg, wp: (p.weapons || []).map((w) => ({ t: w.type, a: w.ammo })),
              sp: GAME.Weapons.shipSpecials(p), an: GAME.Weapons.shipAnim(p) };
   }
