@@ -3846,18 +3846,29 @@ GAME.CONFIG = {
   }
   const glowTexture = makeGlowTexture();
 
+  // The shot itself carries the player's colour, bright and full strength;
+  // the glow is only a halo. (It used to be a nearly white core in a wide
+  // haze, which washed every colour out.) Tone mapping is skipped because it
+  // fades strong colours, and dark ones are lifted so purple still shows.
+  function shotColor(color, white) {
+    const c = new THREE.Color(color), top = Math.max(c.r, c.g, c.b);
+    if (top > 0 && top < 0.78) c.multiplyScalar(0.78 / top);
+    // Purple, blue and red look darker to the eye than yellow or green at the same strength.
+    const lum = 0.3 * c.r + 0.59 * c.g + 0.11 * c.b, lift = white ? Math.max(white, 0.36 - 0.6 * lum) : 0;
+    return c.lerp(new THREE.Color(0xffffff), lift).convertSRGBToLinear();
+  }
+  function shotStyle(color, white, glow) {
+    return {
+      coreMat: new THREE.MeshBasicMaterial({ color: shotColor(color, white), toneMapped: false }),
+      glowMat: new THREE.SpriteMaterial({
+        map: glowTexture, color: shotColor(color, 0), transparent: true, opacity: glow, toneMapped: false,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      }),
+    };
+  }
   const styleCache = new Map();
   function getStyle(color) {
-    if (!styleCache.has(color)) {
-      const core = new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.65);
-      styleCache.set(color, {
-        coreMat: new THREE.MeshBasicMaterial({ color: core }),
-        glowMat: new THREE.SpriteMaterial({
-          map: glowTexture, color, transparent: true,
-          blending: THREE.AdditiveBlending, depthWrite: false,
-        }),
-      });
-    }
+    if (!styleCache.has(color)) styleCache.set(color, shotStyle(color, 0.1, 0.7));
     return styleCache.get(color);
   }
 
@@ -3871,16 +3882,7 @@ GAME.CONFIG = {
   const altCache = new Map();
   function getAltStyle(color, kind) {
     const key = kind + color;
-    if (!altCache.has(key)) {
-      const core = new THREE.Color(color).lerp(new THREE.Color(0xffffff), kind === "pellet" ? 0.35 : 0.5);
-      altCache.set(key, {
-        coreMat: new THREE.MeshBasicMaterial({ color: core }),
-        glowMat: new THREE.SpriteMaterial({
-          map: glowTexture, color, transparent: true, opacity: kind === "pellet" ? 0.3 : 0.75,
-          blending: THREE.AdditiveBlending, depthWrite: false,
-        }),
-      });
-    }
+    if (!altCache.has(key)) altCache.set(key, shotStyle(color, 0.1, kind === "pellet" ? 0.45 : 0.6));
     return altCache.get(key);
   }
 
@@ -12351,12 +12353,17 @@ GAME.CONFIG = {
     hook.tip.material.dispose();
   }
 
+  // Who is reeling this pickup or 1UP in right now, if anyone still is.
+  function ownerOf(ref) { const p = ref.hookedBy; return p && p.hook && p.hook.target && p.hook.target.ref === ref ? p : null; }
+
   // Whatever the tip is touching. Teammates only count when `withPlayers`
   // is set, so a human never latches onto one without asking for it.
-  function findTarget(owner, tipPos, withPlayers) {
+  // `past` is a combined ship the hook is shooting out through: it doesn't
+  // catch on the ships it's joined to until it has stopped.
+  function findTarget(owner, tipPos, withPlayers, past) {
     let best = null, bestDist = CONFIG.grappleLatchRadius;
     if (withPlayers) for (const p of GAME.Players.list()) {
-      if (p === owner || p.state !== "ALIVE") continue;
+      if (p === owner || p.state !== "ALIVE" || (past && p.formation === past)) continue;
       const d = tipPos.distanceTo(p.obj.mesh.position);
       if (d < bestDist) { bestDist = d; best = { kind: "player", ref: p }; }
     }
@@ -12379,11 +12386,12 @@ GAME.CONFIG = {
       if (d < bestDist) { bestDist = d; best = { kind: "hazard", ref: h }; }
     }
     for (const pk of GAME.Weapons.list()) {
+      if ((ownerOf(pk) || owner) !== owner) continue;     // already on somebody's line
       const d = tipPos.distanceTo(pk.root.position);
       if (d < bestDist) { bestDist = d; best = { kind: "pickup", ref: pk }; }
     }
     const up = GAME.Lives.orb();             // a 1UP drifting past
-    if (up && tipPos.distanceTo(up.root.position) < CONFIG.grappleLatchRadius + 0.35) best = { kind: "life", ref: up };
+    if (up && (ownerOf(up) || owner) === owner && tipPos.distanceTo(up.root.position) < CONFIG.grappleLatchRadius + 0.35) best = { kind: "life", ref: up };
     return best;
   }
 
@@ -12446,6 +12454,7 @@ GAME.CONFIG = {
     if (!player.hook) return;
     if (player.hook.target && (player.hook.target.kind === "pickup" || player.hook.target.kind === "life")) {
       player.hook.target.ref.beingRetrieved = false;
+      player.hook.target.ref.hookedBy = null;
     }
     // Coming off a heal, both ships leave with the roll ready: neither could
     // dodge while they were tied together, so neither should be caught out
@@ -12617,10 +12626,10 @@ GAME.CONFIG = {
       // drag the tip over them and it takes hold. What it does NOT do is
       // start healing: that is a second, deliberate press, so a tether by
       // accident costs nothing.
-      const candidate = findTarget(player, tipPos, true);
+      const candidate = findTarget(player, tipPos, true, hook.popping && !botAim ? player.formation : null);
       if (candidate) {
         hook.target = candidate;
-        if (candidate.kind === "pickup" || candidate.kind === "life") { hook.state = "RETRIEVING"; candidate.ref.beingRetrieved = true; }
+        if (candidate.kind === "pickup" || candidate.kind === "life") { hook.state = "RETRIEVING"; candidate.ref.beingRetrieved = true; candidate.ref.hookedBy = player; }
         else if (candidate.kind === "player") hook.state = "LINKED";
         else hook.state = "CARRY";
       }
@@ -12723,7 +12732,7 @@ GAME.CONFIG = {
   }
 
   GAME.Grapple = {
-    lineList, puppetLines,
+    ownerOf, lineList, puppetLines,
     healLinked, healCap, update, resetAll, cancelHookFor: cancelHook };
 })();
 
@@ -13088,8 +13097,11 @@ GAME.CONFIG = {
 
       let collected = false;
       let closest = null, closestDist = CONFIG.pickupCollectRadius;
+      // On somebody's hook it's theirs, whoever it passes on the way in. (A
+      // repair pack they have no use for is still fair game.)
+      const reeler = GAME.Grapple.ownerOf(pk), owner = reeler && !(pk.type === "repair" && reeler.hp >= CONFIG.maxHealth) ? reeler : null;
       for (const p of GAME.Players.list()) {
-        if (p.state !== "ALIVE") continue;
+        if (p.state !== "ALIVE" || (owner && p !== owner)) continue;
         const pp = p.obj.mesh.position;
         const d = Math.hypot(pp.x - pk.root.position.x, pp.y - pk.root.position.y);
         if (d < closestDist) { closestDist = d; closest = p; }
@@ -19083,8 +19095,9 @@ GAME.CONFIG = {
     orb.label.material.rotation = Math.sin(orb.age * 3) * 0.12;
     const pulse = 1 + 0.08 * Math.sin(orb.age * 8);
     orb.label.scale.set(0.9 * pulse, 0.45 * pulse, 1);
+    const owner = GAME.Grapple.ownerOf(orb);             // on a hook it belongs to whoever is reeling it in
     for (const p of GAME.Players.list()) {
-      if (p.state !== "ALIVE") continue;
+      if (p.state !== "ALIVE" || (owner && p !== owner)) continue;
       const pp = p.obj.mesh.position;
       if (Math.hypot(pp.x - orb.group.position.x, pp.y - orb.group.position.y) < 0.75) {
         collect(p);
