@@ -1068,7 +1068,7 @@
           <dt><kbd>Q</kbd></dt><dd>Swap special</dd>
           <dt><kbd>E</kbd></dt><dd>Link / unlink ships</dd>
           <dt><kbd>Ctrl</kbd> <kbd>G</kbd></dt><dd>Grapple (hold) — release to throw</dd>
-          <dt><kbd>R</kbd></dt><dd>Heal teammate — tap once, keeps healing while linked</dd>
+          <dt><kbd>R</kbd></dt><dd>Heal teammate — hook them, tap once, keep holding Grapple</dd>
           <dt><kbd>&uarr;</kbd><kbd>&larr;</kbd><kbd>&darr;</kbd><kbd>&rarr;</kbd></dt><dd>Aim — moves the hook, linked gunner, nuke</dd>
           <dt><kbd>Y</kbd></dt><dd>Find my ship</dd>
           <dt><kbd>Enter</kbd></dt><dd>Join · launch</dd>
@@ -5331,7 +5331,7 @@ GAME.CONFIG = {
   // Grapple: hold to keep the hook out (Ctrl / right bumper); releasing it
   // throws whatever it carries. The heal button (R / right stick click) is
   // the deliberate "link to that teammate and heal them" press: one tap
-  // starts it, and it runs until the link breaks or the juice runs out.
+  // starts it, and it runs until Grapple is let go or the juice runs out.
   function isGrappleHeld(source) {
     const r = R(source); if (r) return !!r.g;
     if (source === "keyboard") return !!keys["ControlLeft"] || !!keys["ControlRight"] || !!keys["KeyG"];
@@ -12298,9 +12298,10 @@ GAME.CONFIG = {
 //   - anything else goes neutral and rides along on the hook, so you can
 //     swing it where you want. Let go of the button and it flies off the way
 //     you were moving it; let go while holding it still and it's set down.
-// Teammates are never grabbed by accident: park the tip on one and press
-// Grab/Heal (R / right bumper) to link up, which then heals them until you
-// press Grab/Heal or Grapple again.
+// It goes straight through the ship you're linked into. On any other
+// teammate it takes hold; press Heal (R / right stick click) and it mends
+// them for as long as you keep holding Grapple. A combined ship is one thing
+// to hook: the healing goes to whoever aboard is hurt most.
 //
 // Ship-connect is disabled entirely while a hook is out, so there's no
 // ambiguity about what that button does.
@@ -12358,12 +12359,12 @@ GAME.CONFIG = {
 
   // Whatever the tip is touching. Teammates only count when `withPlayers`
   // is set, so a human never latches onto one without asking for it.
-  // `past` is a combined ship the hook is shooting out through: it doesn't
-  // catch on the ships it's joined to until it has stopped.
-  function findTarget(owner, tipPos, withPlayers, past) {
+  // The hook never catches on the ship its owner is part of: it goes straight
+  // through, so anyone aboard can reach out in any direction.
+  function findTarget(owner, tipPos, withPlayers) {
     let best = null, bestDist = CONFIG.grappleLatchRadius;
     if (withPlayers) for (const p of GAME.Players.list()) {
-      if (p === owner || p.state !== "ALIVE" || (past && p.formation === past)) continue;
+      if (p === owner || p.state !== "ALIVE" || p.formation === owner.formation) continue;
       const d = tipPos.distanceTo(p.obj.mesh.position);
       if (d < bestDist) { bestDist = d; best = { kind: "player", ref: p }; }
     }
@@ -12472,7 +12473,7 @@ GAME.CONFIG = {
   function healLinked(player) {
     if (player.hook && player.hook.state === "HEALING") return true;
     for (const other of GAME.Players.list()) {
-      if (other.hook && other.hook.state === "HEALING" && other.hook.target && other.hook.target.ref === player) return true;
+      if (other.hook && other.hook.state === "HEALING" && other.hook.target && other.hook.target.ref.formation === player.formation) return true;
     }
     return false;
   }
@@ -12503,6 +12504,31 @@ GAME.CONFIG = {
   // How much of a teammate this ship's hook can mend, and how fast.
   function healCap(player) { return CONFIG.maxHealth * CONFIG.grappleHealShare[Math.min(3, player.upg.grapple || 0)]; }
   function healRate(player) { return CONFIG.grappleHealRate * CONFIG.grappleHealSpeed[Math.min(3, player.upg.grapple || 0)]; }
+  // Everyone still flying the ship on the end of the line. If the one it
+  // caught is shot down, it stays with the rest of them.
+  function crewOf(hook) {
+    if (hook.target.ref.state !== "ALIVE") {
+      const left = (hook.crew || []).find((m) => m.state === "ALIVE" && GAME.Players.list().includes(m));
+      if (!left) return [];
+      hook.target.ref = left;
+    }
+    return hook.crew = hook.target.ref.formation.members.filter((m) => m.state === "ALIVE");
+  }
+  function nearestOf(list, pos) {
+    return list.reduce((a, m) => (m.obj.mesh.position.distanceTo(pos) < a.obj.mesh.position.distanceTo(pos) ? m : a));
+  }
+  // Who gets the healing: the most hurt, and the nearest of any that tie. It
+  // stays with them until they're mended or someone is a whole bar worse off,
+  // or it would flick back and forth between two ships as they drew level.
+  function pickPatient(player, crew, now) {
+    const cap = healCap(player);
+    const hurt = crew.filter((m) => m.hp < cap - 1e-3 && !(m.hp <= 0 && m.healedFromCriticalThisLife));
+    if (!hurt.length) return null;
+    const low = Math.min(...hurt.map((m) => m.hp));
+    if (now && hurt.includes(now) && now.hp - low < 1) return now;
+    return nearestOf(hurt.filter((m) => m.hp - low < 0.05), player.obj.mesh.position);
+  }
+
   // Flown past the end of the line: it lets go, and the button has to be let
   // go too before another hook comes out.
   function snapLine(player, mate) {
@@ -12515,62 +12541,67 @@ GAME.CONFIG = {
 
   function updatePlayerHook(player, dt) {
     const held = GAME.Input.isGrappleHeld(player.source);
-    // Watched every step, or the first look mid-heal takes a button that has
-    // been down all along for a fresh press and drops the line.
-    const grabbed = GAME.Input.isGrapplePressedEdge(player.source);
     if (!held) player.hookSpent = false;
     else if (player.hookSpent && !player.hook) return;
-    // Touch and bots can't press a separate grab button, so for them the hook
-    // latches onto teammates on contact the way it always has.
-    const autoGrab = player.source === "touch" || GAME.isBot(player.source);
     // A bot aims straight at what it wants instead of steering a cursor, so
     // its hook sweeps all the way out along that line and grabs on contact.
     const botAim = GAME.isBot(player.source);
     const shipPos = player.obj.mesh.position;
     const reach = maxReach(player);
 
-    // --- healing a teammate: stays linked until it's dismissed ------------
-    if (player.hook && player.hook.state === "HEALING") {
-      const hook = player.hook;
-      if (hook.armed > 0) hook.armed -= dt;
-      const dismissed = hook.armed <= 0 && (GAME.Input.isReelPressedEdge(player.source)
-        || grabbed
-        || (autoGrab && !held));
-      const patient = hook.target.ref;
-      if (targetStillValid(hook.target) && patient.obj.mesh.position.distanceTo(shipPos) > lineLimit(reach)) { snapLine(player, patient); return; }
-      if (dismissed || !targetStillValid(hook.target)) {
-        cancelHook(player);
+    // Letting go of the button lets go of whatever is on the end of the line.
+    if (!held) {
+      if (player.hook && player.hook.state === "CARRY") releaseCarried(player, player.hook);
+      cancelHook(player);
+      return;
+    }
+
+    // --- on a teammate: linked, then healing after a press of the heal button
+    if (player.hook && (player.hook.state === "LINKED" || player.hook.state === "HEALING")) {
+      const hook = player.hook, crew = crewOf(hook);
+      if (!crew.length || crew.includes(player)) { cancelHook(player); return; }
+      // One line to the whole ship, however many are flying it.
+      const near = nearestOf(crew, shipPos);
+      if (near.obj.mesh.position.distanceTo(shipPos) > lineLimit(reach)) { snapLine(player, near); return; }
+      const end = new THREE.Vector3();
+      for (const m of crew) end.add(m.obj.mesh.position);
+      end.multiplyScalar(1 / crew.length);
+      hook.line.geometry.setFromPoints([shipPos.clone(), end.clone()]);
+      hook.tip.position.copy(end);
+      hook.tip.rotation.z = Math.atan2(end.y - shipPos.y, end.x - shipPos.x);
+      const patient = hook.patient = pickPatient(player, crew, hook.patient);
+      const pressed = GAME.Input.isReelPressedEdge(player.source);
+      if (hook.state === "LINKED") {
+        const who = (patient || near).id;
+        if (GAME.Input.isRemote(player.source)) player.healCue = { id: who, at: performance.now() };
+        else if (!botAim) GAME.showHealHint(who, player.source);
+        if (pressed || botAim) { hook.state = "HEALING"; GAME.Audio.beacon(); }
         return;
       }
       // The tank: healing draws it down, and an empty one drops the link.
       if ((player.healFuel === undefined ? CONFIG.grappleHealFuel : player.healFuel) <= 0) {
         GAME.Effects.floatText(shipPos, "DRY", "#9fd8ff");
-        cancelHook(player);
+        cancelHook(player); player.hookSpent = true;
         return;
       }
-      const pos = patient.obj.mesh.position;
-      hook.line.geometry.setFromPoints([shipPos.clone(), pos.clone()]);
-      hook.tip.position.copy(pos);
-      hook.tip.rotation.z = Math.atan2(pos.y - shipPos.y, pos.x - shipPos.x);
-      const cap = healCap(player), give = Math.min(healRate(player) * dt, cap - patient.hp);
-      if (patient.hp >= cap - 1e-4 && cap < CONFIG.maxHealth && patient.hp < CONFIG.maxHealth && !hook.told) {
-        hook.told = true; GAME.Effects.floatText(pos.clone(), "UPGRADE GRAPPLE TO HEAL MORE", "#9fd8ff");
+      const cap = healCap(player);
+      if (!patient) {
+        if (cap < CONFIG.maxHealth && !hook.told && crew.some((m) => m.hp < CONFIG.maxHealth)) {
+          hook.told = true; GAME.Effects.floatText(end.clone(), "UPGRADE GRAPPLE TO HEAL MORE", "#9fd8ff");
+        }
+        return;
       }
-      if (give > 0) player.healFuel = (player.healFuel === undefined ? CONFIG.grappleHealFuel : player.healFuel) - give;
+      const give = Math.min(healRate(player) * dt, cap - patient.hp);
       if (give > 0 && GAME.Players.healTick(patient, give, player)) {
-        const bar = healBarFor(patient.id);
+        player.healFuel = (player.healFuel === undefined ? CONFIG.grappleHealFuel : player.healFuel) - give;
+        const pos = patient.obj.mesh.position, bar = healBarFor(patient.id), scr = GAME.worldToScreen(pos);
         bar.style.display = "block";
-        const scr = GAME.worldToScreen(pos);
         bar.style.left = scr.x + "px";
         bar.style.top = (scr.y - 36) + "px";
         bar.querySelector(".heal-bar-fill").style.width = (patient.hp / CONFIG.maxHealth * 100) + "%";
+        hook.sparkT = (hook.sparkT || 0) - dt;
+        if (crew.length > 1 && hook.sparkT <= 0) { hook.sparkT = 0.35; GAME.Effects.spark(pos.clone(), 0x5dff9a); }   // which one it's going to
       }
-      return;
-    }
-
-    if (!held) {
-      if (player.hook && player.hook.state === "CARRY") releaseCarried(player, player.hook);
-      cancelHook(player);
       return;
     }
 
@@ -12626,7 +12657,7 @@ GAME.CONFIG = {
       // drag the tip over them and it takes hold. What it does NOT do is
       // start healing: that is a second, deliberate press, so a tether by
       // accident costs nothing.
-      const candidate = findTarget(player, tipPos, true, hook.popping && !botAim ? player.formation : null);
+      const candidate = findTarget(player, tipPos, true);
       if (candidate) {
         hook.target = candidate;
         if (candidate.kind === "pickup" || candidate.kind === "life") { hook.state = "RETRIEVING"; candidate.ref.beingRetrieved = true; candidate.ref.hookedBy = player; }
@@ -12637,26 +12668,6 @@ GAME.CONFIG = {
         hook.line.geometry.setFromPoints([shipPos.clone(), tipPos]);
         hook.tip.position.copy(tipPos);
         hook.tip.rotation.z = Math.atan2(hook.off.y, hook.off.x);
-      }
-      return;
-    }
-
-    if (hook.state === "LINKED") {
-      if (!targetStillValid(hook.target)) { cancelHook(player); return; }
-      const mate = hook.target.ref;
-      const pos = mate.obj.mesh.position;
-      if (pos.distanceTo(shipPos) > lineLimit(reach)) { snapLine(player, mate); return; }
-      hook.line.geometry.setFromPoints([shipPos.clone(), pos.clone()]);
-      hook.tip.position.copy(pos);
-      if (GAME.Input.isRemote(player.source)) player.healCue = { id: mate.id, at: performance.now() };
-      else GAME.showHealHint(mate.id, player.source);
-      if (GAME.Input.isReelPressedEdge(player.source)) {
-        hook.state = "HEALING";
-        // The world steps several times a frame, so the press that starts a
-        // heal can still be "down" when the heal's own dismiss check runs.
-        // Arm it briefly so one press cannot both start and end the link.
-        hook.armed = 0.25;
-        GAME.Audio.beacon();
       }
       return;
     }
@@ -18571,13 +18582,13 @@ GAME.CONFIG = {
     yield* say("pip", "Officer Bixby, I'm ready for my next le—");
     if (pip) { GAME.Effects.explode(pos(pip).clone(), 0xffb060, 1); GAME.Audio.explosion(false); pip.hp = CONFIG.maxHealth; pip.dodgeTimer = 0; GAME.Players.takeDamage(pip, CONFIG.maxHealth); }
     yield* scene([["pip", "AAAH! I'M ON FIRE! AM I ON FIRE?!"], ["gary", "Don't look at ME! My guns are OFF!"], ["bixby", "...That was me. I was cleaning the turret. Pilot! Heal Pip, quickly!"]]);
-    goal(device() === "touch" ? "Steer your *hook* onto Pip with the {grapple}, then tap {heal}" : "Hold {grapple}, steer the *hook* onto Pip with {aim}, then press {heal}");
+    goal(device() === "touch" ? "Steer your *hook* onto Pip with the {grapple}, then tap {heal}. *Don't let go!*" : "Hold {grapple}, steer the *hook* onto Pip with {aim}, then press {heal}. *Don't let go!*");
     let linked = false;
     while (!pip || pip.hp < GAME.Grapple.healCap(me()) - 0.01) {
       if (!pip || !GAME.Players.list().includes(pip) || pip.state !== "ALIVE") { sendPipHome(); callPip(0.42, 0.62); if (pip) { pip.state = "ALIVE"; GAME.Players.takeDamage(pip, CONFIG.maxHealth); } }
       const h = me().hook;
-      if (h && h.state === "HEALING" && !linked) { linked = true; goal("Stay close until Pip is *patched up*"); bark("pip", "Ooh! It tickles!"); }
-      if (linked && !(h && h.state === "HEALING")) { linked = false; goal(device() === "touch" ? "Hook Pip again with the {grapple}, then tap {heal}" : "Hook Pip again with {grapple} and {aim}, then press {heal}"); }
+      if (h && h.state === "HEALING" && !linked) { linked = true; goal("Keep holding {grapple} and stay close until Pip is *patched up*"); bark("pip", "Ooh! It tickles!"); }
+      if (linked && !(h && h.state === "HEALING")) { linked = false; goal(device() === "touch" ? "Hook Pip again with the {grapple}, then tap {heal}. Keep holding!" : "Hook Pip again with {grapple} and {aim}, then press {heal}. Keep holding!"); }
       me().healFuel = Math.max(me().healFuel || 0, 2);
       yield;
     }
