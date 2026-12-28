@@ -597,6 +597,11 @@
   .stat-board .st-rows .k { color: var(--text-dim); letter-spacing: 0.04em; }
   .stat-board .st-rows .v { font-weight: 900; color: #bdf0ff; text-align: right; }
   #gameover-overlay .fo-btns { margin-top: 2px; }
+  /* On a phone this one button stays in reach however long the board is; the
+     floating "tap to continue" sat in the middle of the numbers. */
+  body.touch[data-state="GAMEOVER"] #touch-btn-join { display: none !important; }
+  body.touch #gameover-overlay .fo-btns { position: sticky; bottom: 10px; z-index: 5; }
+  body.touch #go-continue { background: #14507a; border-color: #5fd0ff; padding: 13px 26px; box-shadow: 0 6px 22px rgba(0,0,0,0.7); }
   #go-summary { padding: 12px 14px; }
   .go-summary { font-size: 15px; color: var(--text-primary); text-align: center; }
   .go-summary b { color: #bdf0ff; }
@@ -894,8 +899,8 @@
     width: 236px; height: 200px; z-index: 30; pointer-events: none;
   }
   #touch-right > * { position: absolute; pointer-events: auto; }
-  #aim-zone { right: 0; bottom: 0; width: 112px; height: 112px; touch-action: none; }
-  #aim-zone .stick { left: 56px; top: 56px; }
+  #aim-zone { right: 0; bottom: 0; width: 114px; height: 176px; touch-action: none; }
+  #aim-zone .stick { left: 58px; top: 120px; }
   /* The touch buttons cover a good part of a phone screen, so they rest
      faded and come up to full when a thumb is on them. */
   #mobile-controls .touch-btn, #mobile-controls .stick { opacity: 0.42; }
@@ -910,7 +915,14 @@
   .touch-btn.held { background: rgba(255,255,255,0.3); opacity: 1; }
   #touch-btn-fire { right: 118px; bottom: 4px; width: 72px; height: 72px; font-size: 12px; background: rgba(255,110,80,0.28); border-color: rgba(255,140,110,0.6); }
   #touch-btn-special { right: 120px; bottom: 84px; width: 56px; height: 56px; font-size: 9px; background: rgba(255,60,120,0.22); }
-  #touch-btn-grab { right: 28px; bottom: 116px; width: 56px; height: 56px; font-size: 10px; background: rgba(120,255,170,0.18); }
+  /* Only up while a squadmate is out of lives and this ship has one to spare. */
+  #touch-btn-grab { right: 28px; bottom: 122px; width: 60px; height: 60px; font-size: 10px; background: rgba(120,255,170,0.45); border-color: rgba(120,255,170,0.95); display: none; }
+  body.can-give #touch-btn-grab { display: block; }
+  #mobile-controls .touch-btn#touch-btn-grab { opacity: 1; }
+  #heal-ring { position: fixed; width: 92px; height: 92px; margin: -46px 0 0 -46px; border-radius: 50%; border: 3px solid #6dffa8; box-shadow: 0 0 18px rgba(109,255,168,0.7), inset 0 0 14px rgba(109,255,168,0.45); pointer-events: none; z-index: 29; animation: heal-ring 0.7s ease-in-out infinite alternate; }
+  #heal-ring[hidden] { display: none; }
+  @keyframes heal-ring { from { transform: scale(0.86); opacity: 0.6; } to { transform: scale(1.06); opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { #heal-ring { animation: none; } }
   #touch-btn-connect { right: 192px; bottom: 6px; width: 44px; height: 44px; font-size: 9px; }
   #touch-btn-swap { right: 192px; bottom: 58px; width: 44px; height: 44px; font-size: 9px; }
   #touch-btn-auto { right: 184px; bottom: 114px; width: 44px; height: 44px; font-size: 8px; }
@@ -1171,12 +1183,13 @@
     <div id="aim-zone"><div id="aim-stick" class="stick"><div class="stick-nub"></div><div class="stick-label">GRAPPLE</div></div></div>
     <button id="touch-btn-fire" class="touch-btn">FIRE</button>
     <button id="touch-btn-special" class="touch-btn">SPECIAL</button>
-    <button id="touch-btn-grab" class="touch-btn">HEAL</button>
+    <button id="touch-btn-grab" class="touch-btn">GIVE<br>LIFE</button>
     <button id="touch-btn-connect" class="touch-btn">LINK</button>
     <button id="touch-btn-swap" class="touch-btn">SWAP</button>
     <button id="touch-btn-auto" class="touch-btn on">AUTO<br>FIRE</button>
     <button id="touch-btn-dodge" class="touch-btn">DODGE</button>
   </div>
+  <div id="heal-ring" hidden></div>
   <div id="heal-hint" class="screen-hint" hidden></div>
   <div id="host-paused" class="screen-hint host-paused" hidden>HOST PAUSED<small>your own pause button still works</small></div>
   <div id="guest-live" class="screen-hint guest-live" hidden>THE GAME IS STILL RUNNING<small>only the host can pause it — you are still in the fight</small></div>
@@ -2284,6 +2297,7 @@ GAME.CONFIG = {
   swordDashPerLevel: 0.6,
   swordDashTime: 0.42,            // travel time, s — a dash you can watch, not a teleport
   swordLinkedArcMul: 1.65,        // linked ships sweep in place with a longer blade
+  swordLinkedMaxReach: 6.75,      // ...but never past this, or it would fill the screen
   swordBossDamage: 40,            // a mini-nuke's worth
   swordBumpLengths: 1.0,          // bump back off a wall or the map edge
   swordBossBounceLengths: 4.5,    // bosses throw you further, on a reflected angle
@@ -2299,10 +2313,13 @@ GAME.CONFIG = {
   teleportRangeLinked: 4.2,           // ...and a linked one
   teleportRangePerLevel: 0.1,
   teleportMarkSpeed: 13,              // how fast the stick walks the landing mark
-  teleportImpactLengths: 1.5,         // landing: everything this near dies (three ships across)
+  teleportImpactLengths: 1.1,         // landing: everything this near dies (two ships across)
   teleportImpactPerLevel: 0.12,
-  teleportWarpLengths: 3,             // the ripple runs this much further: disables and shoves
-  teleportWarpLinked: 1,              // linked ships land hard but the ripple stays close
+  teleportWarpLengths: 1.6,           // the ripple runs this much further: disables and shoves
+  teleportImpactLinked: 0.5,          // linked: this far past the top and bottom of the ship...
+  teleportImpactLinkedPerLevel: 0.1,
+  teleportWarpLinked: 0.8,            // ...and the ripple this many ship-lengths beyond that
+  teleportWarpLinkedPerLevel: 0.3,
   teleportStun: 2.5,
   teleportShove: 20,
 
@@ -2341,6 +2358,10 @@ GAME.CONFIG = {
   formationMinSpeedMultiplier: 0.8,  // floor
   formationPowerPerExtraShip: 0.15,  // weapon power bonus per ship beyond the first
   formationPowerMaxMultiplier: 2.0,
+  // Specials fired from a linked ship, for each ship beyond the first:
+  linkedSpecialSize: 0.1,            // laser thickness, nuke / mine / EMP blast
+  linkedSwordSize: 0.05,             // sword reach
+  linkedSpecialDamage: 0.05,         // laser, nuke, mine, sword, shield ram
 
   // Grappling hook
   grappleRange: 4.5,
@@ -5545,18 +5566,42 @@ GAME.CONFIG = {
     onRelease: () => { TS.x = 0; TS.y = 0; },
   });
 
+  // The first push throws the hook out half way in that direction. It then
+  // waits a moment, so a thumb still leaning on the stick from the throw
+  // doesn't drive it on to the end of the line, and after that the stick
+  // walks it: further over is faster, and back in the middle it stays put.
+  const hookStick = {
+    x: 0, y: 0, mag: 0, stage: "idle", at: 0, dx: 0, dy: 0,
+    moved() {
+      if (this.stage === "idle" && this.mag > 0.22) {
+        vibrate(8);
+        this.stage = "throw"; this.at = performance.now(); this.dx = this.x / this.mag; this.dy = this.y / this.mag;
+        TS.grapple = true; TS.aimX = this.dx; TS.aimY = this.dy;
+        requestAnimationFrame(hookTick);
+      } else this.steer();
+    },
+    steer() {
+      if (this.stage === "idle") return;
+      const t = performance.now() - this.at;
+      if (TS.special) this.stage = "walk";           // aiming a sword or a landing, not the hook
+      if (this.stage === "throw" && t > 160) this.stage = "wait";
+      if (this.stage === "wait") {
+        const turned = this.mag < 0.3 || (this.x * this.dx + this.y * this.dy) / this.mag < 0.7;
+        if (t > 620 || (t > 260 && turned)) this.stage = "walk";
+      }
+      if (this.stage === "throw") return;
+      const k = this.stage === "walk" && this.mag > 0.22 ? (0.2 + 0.8 * (this.mag - 0.22) / 0.78) / this.mag : 0;
+      TS.aimX = this.x * k; TS.aimY = this.y * k;
+    },
+  };
+  function hookTick() { if (hookStick.stage === "idle") return; hookStick.steer(); requestAnimationFrame(hookTick); }
+
   makeStick({
     zone: document.getElementById("aim-zone"),
     stick: document.getElementById("aim-stick"),
-    floating: false,
-    onMove: (x, y, mag) => {
-      if (mag > 0.25) {
-        if (!TS.grapple) vibrate(8);
-        TS.grapple = true;
-        TS.aimX = x / mag; TS.aimY = y / mag;
-      }
-    },
-    onRelease: () => { TS.grapple = false; TS.aimX = 0; TS.aimY = 0; },
+    floating: true,             // measured from where the thumb landed, so the first push is the way it means
+    onMove: (x, y, mag) => { hookStick.x = x; hookStick.y = y; hookStick.mag = mag; hookStick.moved(); },
+    onRelease: () => { hookStick.stage = "idle"; TS.grapple = false; TS.aimX = 0; TS.aimY = 0; },
   });
 
   // --- Buttons --------------------------------------------------------------
@@ -5590,6 +5635,16 @@ GAME.CONFIG = {
       })();
     });
   }
+  // Healing: with the hook on a squadmate, tap them (or close to them). Both
+  // thumbs are busy, so a button for it was out of reach.
+  document.addEventListener("pointerdown", (e) => {
+    const c = GAME.healCueAt && GAME.healCueAt();
+    if (!c || e.pointerType === "mouse" || (e.target.closest && e.target.closest("button"))) return;
+    if (Math.hypot(e.clientX - c.x, e.clientY - c.y) > 110) return;
+    vibrate(12); TS.reel = true;
+    const t0 = performance.now(); let frames = 0;
+    (function step() { if (++frames >= 3 && performance.now() - t0 >= 110) TS.reel = false; else requestAnimationFrame(step); })();
+  }, true);
   // SPECIAL can be held (sword, teleport), and dragging the thumb while it is
   // held aims, since the thumb that would use the right stick is busy here.
   (function () {
@@ -6376,7 +6431,7 @@ GAME.CONFIG = {
     if (player.lives > 0 || player.asking) return;
     player.asking = true;
     refreshChip(player);
-    GAME.banner("P" + player.id + " NEEDS A LIFE", "a squadmate can send one with the heal button", "warn");
+    GAME.banner("P" + player.id + " NEEDS A LIFE", "a squadmate can send one: R, right stick click or GIVE LIFE", "warn");
   }
   function canGiveLife(player) {
     if (player.lives < 2 || player.state === "OUT") return false;
@@ -6406,7 +6461,7 @@ GAME.CONFIG = {
   function cheatProtected(player) { return GAME.Cheats && GAME.Cheats.invincible && !GAME.isBot(player.source); }
   function takeDamage(player, amount) {
     if (player.state !== "ALIVE") return; // respawning/out players are invulnerable
-    if (player.shieldTimer > 0) return;   // nothing gets through the bubble
+    if (GAME.Weapons.shieldOver(player)) return;   // nothing gets through the bubble, wherever aboard it was raised
     if (cheatProtected(player)) { if (!isInvulnerable(player)) player.wouldHit = (player.wouldHit || 0) + 1; return; }
     if (isInvulnerable(player)) return;
     if (player.hp <= 0) {
@@ -6432,7 +6487,7 @@ GAME.CONFIG = {
 
   // Ramming an object: straight to 0 bars, or destroyed if already critical.
   function crash(player) {
-    if (player.state !== "ALIVE" || player.shieldTimer > 0) return;
+    if (player.state !== "ALIVE" || GAME.Weapons.shieldOver(player)) return;
     if (cheatProtected(player)) return;
     if (isInvulnerable(player)) return;
     if (player.hp <= 0) {
@@ -7811,13 +7866,29 @@ GAME.CONFIG = {
     for (const f of fs) f.bn = GAME.Bonus.rowFor(f.pilot.id);
     shown = fs;
     const linked = new Set(fs.flatMap((f) => f.members));
-    for (const p of by.values()) p.linkedView = linked.has(p);
+    for (const p of by.values()) { p.linkedView = linked.has(p); p.linkedCrew = null; }
+    for (const f of fs) for (const m of f.members) m.linkedCrew = f.members;
     drawCombined(fs, GAME.frameDt());
   }
   // --- What the bonuses need to know about the shape of a big ship, in world units.
   let shown = [];                                        // guest side: who is joined, as last drawn
   const shape = (n) => { const L = layout(n), W = L[n - 1].y / S, F = Math.max(...L.map((q) => q.x)) / S + 0.62, B = Math.min(...L.map((q) => q.x)) / S - 0.6, half = outline(n, W, F, B); return { W, F, B, half, pts: mirrorY(half) }; };
   const shapes_ = new Map(), shapeOf = (n) => { n = Math.min(8, n); if (!shapes_.has(n)) shapes_.set(n, shape(n)); return shapes_.get(n); };
+  // The shield round a big ship: the smallest egg that holds the whole hull,
+  // measured from the middle of the crew.
+  const bubbles_ = new Map();
+  function bubble(n) {
+    n = Math.min(8, n);
+    if (!bubbles_.has(n)) {
+      const pts = [];
+      for (const q of layout(n)) for (let i = 0; i < 16; i++) { const a = i / 16 * Math.PI * 2; pts.push([q.x + Math.cos(a) * (n > 3 ? 0.5 : 0.62), q.y + Math.sin(a) * (n > 3 ? 0.42 : 0.6)]); }
+      if (n > 3) for (const q of shapeOf(n).pts) pts.push([q[0] * S, q[1] * S]);
+      const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y1 = Math.max(...ys.map(Math.abs));
+      const cx = (x0 + x1) / 2, rx = (x1 - x0) / 2, k = Math.max(...pts.map((q) => Math.hypot((q[0] - cx) / rx, q[1] / y1)));
+      bubbles_.set(n, { cx, rx: rx * k + 0.1, ry: y1 * k + 0.1 });
+    }
+    return bubbles_.get(n);
+  }
   function gunSpec(n) {
     const q = shapeOf(n), x = q.half[0][0];
     if (n >= 8) return { x: (x + 0.72) * S, hh: heightOf(8) / 2 + 0.3, min: 0.17, fun: 1.9 };
@@ -7844,7 +7915,9 @@ GAME.CONFIG = {
     GAME.Formations.debugLink([...rest.slice(0, mid), me, ...rest.slice(mid)]);
   }
   GAME.Formations = {
-    gunSpec, hullHit, aimTurret, linkAll,
+    gunSpec, hullHit, aimTurret, linkAll, bubble,
+    // Everyone aboard the ship this player is part of; a guest reads it from what it was last told.
+    crewOf: (p) => (p.formation && p.formation.members.length > 1 ? p.formation.members : p.linkedCrew || [p]),
     // For the opening film: a big ship on its own, put together by hand.
     seats: layout,
     model: (n, colors) => { const v = buildCapital(colors.map((color, i) => ({ id: i, color }))); GAME.scene.remove(v.root); v.ring.visible = false; v.flash.visible = false; for (const d of v.drones) d.o.visible = false; return v; },
@@ -8156,6 +8229,7 @@ GAME.CONFIG = {
     return null;
   }
   function touchesCircle(e, x, y, r) { return circlesOf(e).some((c) => Math.hypot(c.x - x, c.y - y) < c.r + r); }
+  const touchesEgg = (e, b, grow) => circlesOf(e).some((c) => Math.hypot((c.x - b.x) / (b.rx + c.r + grow), (c.y - b.y) / (b.ry + c.r + grow)) < 1);
   function touchesSegment(e, ax, ay, bx, by) { return circlesOf(e).some((c) => GAME.Collision.segCircle(ax, ay, bx, by, c.x, c.y, c.r)); }
   function touchesRect(e, x0, x1, y0, y1) { return circlesOf(e).some((c) => c.x + c.r >= x0 && c.x - c.r <= x1 && c.y + c.r >= y0 && c.y - c.r <= y1); }
 
@@ -11061,11 +11135,11 @@ GAME.CONFIG = {
     const z = muzzle(); h.visible = true;
     if (e.state === "FLY") {
       h.position.x += Math.cos(e.dir2) * 14 * dt; h.position.y += Math.sin(e.dir2) * 14 * dt; h.rotation.z = e.dir2;
-      for (const p of alivePlayers()) if (Math.hypot(at(p).x - h.position.x, at(p).y - h.position.y) < 0.34 && !GAME.Players.isInvulnerable(p) && !(p.shieldTimer > 0)) { e.state = "DRAG"; e.caught = p; e.timer = 3; e.hp0 = e.health; GAME.Effects.floatText(at(p).clone(), "HOOKED! ROLL OUT!", "#7affd8"); GAME.Audio.dock(); break; }
+      for (const p of alivePlayers()) if (Math.hypot(at(p).x - h.position.x, at(p).y - h.position.y) < 0.34 && !GAME.Players.isInvulnerable(p) && !GAME.Weapons.shieldOver(p)) { e.state = "DRAG"; e.caught = p; e.timer = 3; e.hp0 = e.health; GAME.Effects.floatText(at(p).clone(), "HOOKED! ROLL OUT!", "#7affd8"); GAME.Audio.dock(); break; }
       if (e.state === "FLY" && e.timer <= 0) e.state = "REEL";
     } else if (e.state === "DRAG") {
       const p = e.caught;
-      if (!p || p.state !== "ALIVE" || p.dodgeTimer > 0 || p.shieldTimer > 0 || e.timer <= 0 || e.health <= e.hp0 - 3) { if (p && p.state === "ALIVE") GAME.Effects.floatText(at(p).clone(), "BROKE FREE!", "#7affd8"); letGo(); }
+      if (!p || p.state !== "ALIVE" || p.dodgeTimer > 0 || GAME.Weapons.shieldOver(p) || e.timer <= 0 || e.health <= e.hp0 - 3) { if (p && p.state === "ALIVE") GAME.Effects.floatText(at(p).clone(), "BROKE FREE!", "#7affd8"); letGo(); }
       else {
         const q = at(p), dx = m.position.x - q.x, dy = m.position.y - q.y, l = Math.hypot(dx, dy) || 1;
         const pull = 3.4 * dt; for (const f of (p.formation && p.formation.members) || [p]) { at(f).x += dx / l * pull; at(f).y += dy / l * pull; }
@@ -11333,20 +11407,20 @@ GAME.CONFIG = {
   // an elite or a carrier takes one solid hit and throws you back: to hit it
   // again you have to get clear of it first and come in for another run.
   function bubbleRam(p) {
-    const pp = p.obj.mesh.position, R = GAME.Weapons.bubbleOf(p), power = p.shieldPower || 1;
+    const pp = GAME.Weapons.bubbleAt(p), power = (p.shieldPower || 1) * GAME.Weapons.linkedDamage(p);
     if (!p.rammed) p.rammed = new Set();
     for (const e of enemies) {
       if (e.health <= 0 && !(e.dying > 0)) continue;
       if (e.dying > 0) continue;
       const big = e.sizeCategory === "boss" || e.kind === "carrier";
       if (big && p.rammed.has(e.id)) {
-        if (!touchesCircle(e, pp.x, pp.y, R + 0.45)) p.rammed.delete(e.id);
+        if (!touchesEgg(e, pp, 0.45)) p.rammed.delete(e.id);
         continue;
       }
-      if (!touchesCircle(e, pp.x, pp.y, R)) continue;
+      if (!touchesEgg(e, pp, 0)) continue;
       const near = circlesOf(e).sort((a, b) => Math.hypot(a.x - pp.x, a.y - pp.y) - a.r - Math.hypot(b.x - pp.x, b.y - pp.y) + b.r)[0] || e.obj.mesh.position;
       let nx = pp.x - near.x, ny = pp.y - near.y; const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
-      const at = new THREE.Vector3(pp.x - nx * R, pp.y - ny * R, 0);
+      const at = new THREE.Vector3(pp.x - nx * pp.rx, pp.y - ny * pp.ry, 0);
       if (big) {
         p.rammed.add(e.id);
         const done = hurt(e, CONFIG.nukeDamage * CONFIG.shieldRamShare * power, near.tag);
@@ -11450,7 +11524,8 @@ GAME.CONFIG = {
       if (!GAME.Players.isArmed(p)) continue;
       const protectedRam = p.state !== "ALIVE";   // the armed half of a respawn
       const pp = p.obj.mesh.position;
-      if (!protectedRam && p.shieldTimer > 0) { bubbleRam(p); continue; }
+      const over = protectedRam ? null : GAME.Weapons.shieldOver(p);
+      if (over) { if (over === p) bubbleRam(p); continue; }   // one bubble round the whole ship, so it rams once
       for (const enemy of enemies) {
         if (enemy.health <= 0) continue;
         if (enemy.noRam) continue;   // swarm bugs latch on instead of crashing into you
@@ -11509,19 +11584,19 @@ GAME.CONFIG = {
 
     // Enemy bullets vs players: 1 HP bar each, unless a reflector shield
     // (a panel only in front of the ship) catches it, or the ship is mid-dodge.
+    const eggs = new Map();
+    for (const p of GAME.Players.list()) { const o = p.state === "ALIVE" && GAME.Weapons.shieldOver(p); if (o) eggs.set(p, GAME.Weapons.bubbleAt(o)); }
     for (let i = enemyBullets.length - 1; i >= 0; i--) {
       const bullet = enemyBullets[i];
       const bp = bullet.mesh.position;
       for (const p of GAME.Players.list()) {
         if (p.state !== "ALIVE") continue;
-        const pp = p.obj.mesh.position;
-        let blocked = false;
-        const bubble = p.shieldTimer > 0 ? GAME.Weapons.bubbleOf(p) : 0;
-        if (bubble) blocked = Math.hypot(bp.x - pp.x, bp.y - pp.y) < bubble + 0.05;
-        const reach = blocked ? bubble + 0.05 : CONFIG.playerHitRadius * (p.hitScale || 1) + 0.05;
+        const pp = p.obj.mesh.position, egg = eggs.get(p);
+        const blocked = !!egg && Math.hypot((bp.x - egg.x) / (egg.rx + 0.05), (bp.y - egg.y) / (egg.ry + 0.05)) < 1;
+        const reach = CONFIG.playerHitRadius * (p.hitScale || 1) + 0.05;
         const hitX = pp.x;
         if (nearSeg(bullet, hitX, pp.y) < CONFIG.nearMissRadius) { bullet.near = true; bullet.nearTo = p; }
-        if (Math.hypot(bp.x - hitX, bp.y - pp.y) < reach) {
+        if (blocked || Math.hypot(bp.x - hitX, bp.y - pp.y) < reach) {
           if (!blocked && GAME.Players.isInvulnerable(p)) continue; // rolled through it
           bullet.touched = true;
           GAME.scene.remove(bullet.mesh);
@@ -11606,6 +11681,7 @@ GAME.CONFIG = {
     for (const e of enemies) {
       if (e.health <= 0 || !touchesCircle(e, x, y, radius)) continue;
       if (opts && opts.excludeBoss && e.sizeCategory === "boss") continue;
+      if (opts && opts.onlyBoss && e.sizeCategory !== "boss") continue;
       hurt(e, amount, tag);
     }
   }
@@ -11652,7 +11728,7 @@ GAME.CONFIG = {
   // Mines: instant-kill within triggerRadius, cascading to nearby enemies
   // within chainRadius of each kill. The boss takes heavy damage instead
   // (and doesn't pass the chain on). Returns true if anything was hit.
-  function chainKill(x, y, triggerRadius, chainRadius) {
+  function chainKill(x, y, triggerRadius, chainRadius, bossDamage) {
     const centers = [{ x, y }];
     let hitAny = false;
     let addedMore = true;
@@ -11664,7 +11740,7 @@ GAME.CONFIG = {
         const within = centers.some((c, i) => touchesCircle(e, c.x, c.y, i === 0 ? triggerRadius : chainRadius));
         if (!within) continue;
         hitAny = true;
-        if (e.sizeCategory === "boss") { hurt(e, CONFIG.mineBossDamage); bossesHit.add(e); continue; }
+        if (e.sizeCategory === "boss") { hurt(e, bossDamage || CONFIG.mineBossDamage); bossesHit.add(e); continue; }
         e.health = 0;
         centers.push({ x: e.obj.mesh.position.x, y: e.obj.mesh.position.y });
         addedMore = true;
@@ -13289,12 +13365,18 @@ GAME.CONFIG = {
   // The first few things in the beam's way, nearest first. Worked out from
   // what is on this screen, so a guest gets the same picture unprompted.
   function laserHits(b, x0, y) {
-    const hh = CONFIG.laserHalfHeight * Math.sqrt(b.powerMul || 1), far = GAME.getPlayBounds().maxX + 0.5;
+    const hh = CONFIG.laserHalfHeight * b.size, far = GAME.getPlayBounds().maxX + 0.5;
     return GAME.Enemies.beamContacts(x0, y, hh).concat(GAME.Terrain.beamContacts(x0, y, hh))
       .filter((h) => h.x < far).sort((p, q) => p.x - q.x).slice(0, 3);
   }
 
-  function startBeam(player, powerMul) {
+  // What being linked does to a special: bigger, and hits harder. Kept apart
+  // from the guns' own bonus so each can be tuned alone.
+  const crewSize = (p) => Math.min(8, GAME.Formations.crewOf(p).length);
+  const linkedSize = (p) => 1 + CONFIG.linkedSpecialSize * (crewSize(p) - 1);
+  const linkedDamage = (p) => 1 + CONFIG.linkedSpecialDamage * (crewSize(p) - 1);
+
+  function startBeam(player, powerMul, size) {
     const mk = (color) => new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
       new THREE.MeshBasicMaterial({
@@ -13324,7 +13406,7 @@ GAME.CONFIG = {
       spillLines.push(line);
     }
 
-    beams.push({ id: GAME.eid(), player, time: CONFIG.laserDuration, outer, core, flare, spillLines, impacts: [], drawnAt: 0, sparkTimer: 0, powerMul: powerMul || 1 });
+    beams.push({ id: GAME.eid(), player, time: CONFIG.laserDuration, outer, core, flare, spillLines, impacts: [], drawnAt: 0, sparkTimer: 0, powerMul: powerMul || 1, size: size || 1 });
     GAME.Audio.laserBeam(CONFIG.laserDuration);
   }
 
@@ -13350,10 +13432,10 @@ GAME.CONFIG = {
     const fade = Math.min(1, b.time / 0.25, (CONFIG.laserDuration - b.time) / 0.08 + 0.2);
 
     b.outer.position.set(noseX + len / 2, pos.y, 0);
-    b.outer.scale.set(len, 0.62 * flick, 1);
+    b.outer.scale.set(len, 0.62 * flick * b.size, 1);
     b.outer.material.opacity = 0.85 * fade;
     b.core.position.set(noseX + len / 2, pos.y, 0.01);
-    b.core.scale.set(len, 0.17 * flick, 1);
+    b.core.scale.set(len, 0.17 * flick * b.size, 1);
     b.core.material.opacity = fade;
 
     const t = performance.now(), since = b.drawnAt ? Math.min(0.05, (t - b.drawnAt) / 1000) : 0.016;
@@ -13365,7 +13447,7 @@ GAME.CONFIG = {
     }
 
     b.flare.position.set(noseX, pos.y, 0.02);
-    b.flare.scale.setScalar(0.4 * flick);
+    b.flare.scale.setScalar(0.4 * flick * b.size);
     b.flare.material.opacity = 0.9 * fade;
     for (const line of b.spillLines) {
       const a = (Math.random() - 0.5) * 1.4;
@@ -13397,7 +13479,7 @@ GAME.CONFIG = {
       b.sparkTimer -= dt;
       const sparkNow = b.sparkTimer <= 0;
       if (sparkNow) b.sparkTimer = 0.12;
-      const hh = CONFIG.laserHalfHeight * Math.sqrt(b.powerMul);
+      const hh = CONFIG.laserHalfHeight * b.size;
       GAME.Enemies.damageRect(noseX, endX, pos.y - hh, pos.y + hh, CONFIG.laserDps * b.powerMul * dt, sparkNow);
       GAME.Hazards.damageRect(noseX, endX, pos.y - hh, pos.y + hh);
     }
@@ -13408,7 +13490,7 @@ GAME.CONFIG = {
   let shockwaves = [];
   const shockwaveRingGeo = new THREE.RingGeometry(0.94, 1.0, 48);
 
-  function launchNuke(player, powerMul) {
+  function launchNuke(player, size, damage) {
     const group = new THREE.Group();
     const metal = new THREE.MeshStandardMaterial({ color: 0xc9ced8, metalness: 0.7, roughness: 0.35 });
     const tint = new THREE.MeshBasicMaterial({ color: player.color });
@@ -13441,11 +13523,11 @@ GAME.CONFIG = {
     glow.scale.set(1.4, 1.4, 1);
     group.add(glow);
 
-    group.scale.setScalar(0.5);
+    group.scale.setScalar(0.5 * (size || 1));
     const start = player.obj.mesh.position;
     group.position.set(start.x + 0.35, start.y, 0);
     scene.add(group);
-    nukes.push({ id: GAME.eid(), group, flame, heading: 0, life: CONFIG.nukeLife, owner: player, age: 0, powerMul: powerMul || 1 });
+    nukes.push({ id: GAME.eid(), group, flame, heading: 0, life: CONFIG.nukeLife, owner: player, age: 0, size: size || 1, damage: damage || 1 });
     GAME.Audio.nukeLaunch();
   }
 
@@ -13454,9 +13536,9 @@ GAME.CONFIG = {
     GAME.Effects.explode(pos, 0xffb060, 1.7);
     GAME.Effects.explode(pos, n.owner.color, 1.1);
     GAME.Audio.explosion(true);
-    noteBurst("nuke", pos.x, pos.y, CONFIG.nukeBlastRadius * n.powerMul, n.owner.color);
-    const blastRadius = CONFIG.nukeBlastRadius * n.powerMul;
-    GAME.Enemies.damageCircle(pos.x, pos.y, blastRadius, CONFIG.nukeDamage);
+    noteBurst("nuke", pos.x, pos.y, CONFIG.nukeBlastRadius * n.size, n.owner.color);
+    const blastRadius = CONFIG.nukeBlastRadius * n.size;
+    GAME.Enemies.damageCircle(pos.x, pos.y, blastRadius, CONFIG.nukeDamage * n.damage);
     GAME.Hazards.damageCircle(pos.x, pos.y, blastRadius);
     scene.remove(n.group);
 
@@ -13631,9 +13713,9 @@ GAME.CONFIG = {
   function teleSpec(player) {
     const L = player.upg.teleport || 0, n = teleGroup(player).length, len = CONFIG.shipLength;
     const range = (n > 1 ? CONFIG.teleportRangeLinked : CONFIG.teleportRange) * (1 + CONFIG.teleportRangePerLevel * L);
-    const kill = n > 1 ? GAME.Formations.heightOf(n) / 2 + 0.8 + 0.15 * L
+    const kill = n > 1 ? Math.max(1, GAME.Formations.heightOf(n) / 2 + CONFIG.teleportImpactLinked) + CONFIG.teleportImpactLinkedPerLevel * L
       : CONFIG.teleportImpactLengths * len * (1 + CONFIG.teleportImpactPerLevel * L);
-    return { range, kill, warp: kill + (n > 1 ? CONFIG.teleportWarpLinked + 0.5 * L : CONFIG.teleportWarpLengths) * len };
+    return { range, kill, warp: kill + (n > 1 ? CONFIG.teleportWarpLinked + CONFIG.teleportWarpLinkedPerLevel * L : CONFIG.teleportWarpLengths) * len };
   }
   // Where the middle of the ship (or ships) is.
   function teleFrom(player) {
@@ -13798,6 +13880,17 @@ GAME.CONFIG = {
   function swordBlade(player) {
     return CONFIG.shipLength * (CONFIG.swordBladeLengths + CONFIG.swordBladePerLevel * swordLevel(player));
   }
+  // Linked, the blade is swung from the middle of the whole ship and reaches
+  // a little further for every ship aboard.
+  function swordSweep(player) {
+    const n = crewSize(player); if (n < 2) return swordBlade(player);
+    return Math.min(Math.max(CONFIG.swordLinkedMaxReach, swordBlade(player)), swordBlade(player) * CONFIG.swordLinkedArcMul * (1 + CONFIG.linkedSwordSize * (n - 1)));
+  }
+  function crewMiddle(player) {
+    const g = GAME.Formations.crewOf(player); let x = 0, y = 0;
+    for (const m of g) { x += m.obj.mesh.position.x / g.length; y += m.obj.mesh.position.y / g.length; }
+    return { x, y };
+  }
   function swordReach(player) {
     return CONFIG.shipLength * (CONFIG.swordDashLengths + CONFIG.swordDashPerLevel * swordLevel(player));
   }
@@ -13894,7 +13987,8 @@ GAME.CONFIG = {
     h.group.position.set(pos.x, pos.y, pos.z);
     h.arrow.rotation.z = Math.atan2(h.dir.y, h.dir.x);
     h.group.rotation.z = 0;
-    const long = player.formation && player.formation.members.length > 1 || player.linkedView ? CONFIG.swordLinkedArcMul : 1;   // linked ships carry a longer one
+    const long = swordSweep(player) / swordBlade(player), mid = crewMiddle(player);   // linked ships carry a longer one
+    h.ring.position.x = mid.x - pos.x; h.ring.position.y = mid.y - pos.y;
     h.edge.scale.setScalar(long * (0.94 + 0.06 * Math.sin(performance.now() * 0.012)));   // it hums
     h.ring.scale.setScalar(long);
     h.ring.material.opacity = 0.11 + 0.07 * Math.sin(performance.now() * 0.006);
@@ -13966,11 +14060,10 @@ GAME.CONFIG = {
   }
 
   function swingInPlace(player, powerMul) {
-    const pos = player.obj.mesh.position;
-    const radius = swordBlade(player) * CONFIG.swordLinkedArcMul;
+    const pos = crewMiddle(player);
+    const radius = swordSweep(player);
     swordCut(pos.x, pos.y, radius, powerMul, 0);
-    const boss = GAME.Enemies.getBoss();
-    if (bossContact(pos, boss)) GAME.Enemies.damageCircle(pos.x, pos.y, radius, CONFIG.swordBossDamage * powerMul);
+    GAME.Enemies.damageCircle(pos.x, pos.y, radius, CONFIG.swordBossDamage * powerMul, undefined, { onlyBoss: true });
     spawnSwordArc({ x: pos.x, y: pos.y }, 0, radius);
     player.swordT = Math.max(player.swordT || 0, CONFIG.swordDashTime);
     GAME.Audio.swordSwing();
@@ -14067,7 +14160,7 @@ GAME.CONFIG = {
   const empLatticeGeo = new THREE.IcosahedronGeometry(1, 1);
   const empArcCount = 10;
 
-  function launchEmp(player, powerMul) {
+  function launchEmp(player, size) {
     const mesh = new THREE.Mesh(
       new THREE.SphereGeometry(CONFIG.empRadius, 12, 12),
       new THREE.MeshBasicMaterial({ color: EMP_HOLO, transparent: true, opacity: 0.55, wireframe: true })
@@ -14094,8 +14187,9 @@ GAME.CONFIG = {
     }));
     mesh.add(staticPoints);
 
+    mesh.scale.setScalar(size || 1);
     scene.add(mesh);
-    emps.push({ id: GAME.eid(), mesh, staticPoints, life: CONFIG.empLife, owner: player, age: 0, powerMul: powerMul || 1 });
+    emps.push({ id: GAME.eid(), mesh, staticPoints, life: CONFIG.empLife, owner: player, age: 0, size: size || 1 });
     GAME.Audio.empLaunch();
   }
 
@@ -14180,7 +14274,7 @@ GAME.CONFIG = {
       updateEmpStatic(e);
       const out = e.mesh.position.x > bounds.maxX + 3;
       const armed = e.age > 0.1;
-      const hitSomething = armed && GAME.Enemies.hitTest(e.mesh.position.x, e.mesh.position.y, CONFIG.empRadius);
+      const hitSomething = armed && GAME.Enemies.hitTest(e.mesh.position.x, e.mesh.position.y, CONFIG.empRadius * e.size);
       if (e.life <= 0 || out || hitSomething) {
         detonateEmp(e);
         emps.splice(i, 1);
@@ -14245,11 +14339,12 @@ GAME.CONFIG = {
     return { group, glow };
   }
 
-  function dropMine(player, powerMul) {
+  function dropMine(player, size, damage) {
     const { group, glow } = buildDeployedMine(MINE_HOLO);
     group.position.copy(player.obj.mesh.position);
+    group.scale.setScalar(size || 1);
     scene.add(group);
-    mines.push({ id: GAME.eid(), group, glow, armTimer: CONFIG.mineArmDelay, armed: false, life: 20, powerMul: powerMul || 1 });
+    mines.push({ id: GAME.eid(), group, glow, armTimer: CONFIG.mineArmDelay, armed: false, life: 20, size: size || 1, damage: damage || 1 });
   }
 
   function updateMines(dt) {
@@ -14265,9 +14360,9 @@ GAME.CONFIG = {
         if (m.armTimer <= 0) { m.armed = true; GAME.Audio.mineArm(); }
       } else {
         const p = m.group.position;
-        const triggerR = CONFIG.mineTriggerRadius * m.powerMul;
-        const chainR = CONFIG.mineChainRadius * m.powerMul;
-        if (GAME.Enemies.chainKill(p.x, p.y, triggerR, chainR)) {
+        const triggerR = CONFIG.mineTriggerRadius * m.size;
+        const chainR = CONFIG.mineChainRadius * m.size;
+        if (GAME.Enemies.chainKill(p.x, p.y, triggerR, chainR, CONFIG.mineBossDamage * m.damage)) {
           GAME.Effects.explode(p.clone(), MINE_HOLO, 1.2);
           GAME.Audio.explosion(true);
           noteBurst("mine", p.x, p.y, chainR, MINE_HOLO);
@@ -14313,6 +14408,20 @@ GAME.CONFIG = {
   }
   // How far out a ship's bubble reaches: an upgraded shield is a bigger one.
   function bubbleOf(p) { return CONFIG.shieldRadius * (1 + ((p.shieldPower || 1) - 1) * CONFIG.shieldRadiusPerPower); }
+  // One bubble goes round everyone aboard, so any of them raising it covers
+  // the lot. Whose shield it is, if there is one over this ship:
+  function shieldOver(p) {
+    if (p.shieldTimer > 0 && p.state === "ALIVE" && !p.linkedCrew && !(p.formation && p.formation.members.length > 1)) return p;
+    for (const m of GAME.Formations.crewOf(p)) if (m.shieldTimer > 0 && m.state === "ALIVE") return m;
+    return null;
+  }
+  // Where a bubble sits and how far it reaches each way.
+  function bubbleAt(p) {
+    const n = crewSize(p), m = p.obj.mesh.position;
+    if (n < 2) { const r = bubbleOf(p); return { x: m.x, y: m.y, rx: r, ry: r }; }
+    const c = crewMiddle(p), b = GAME.Formations.bubble(n), k = bubbleOf(p) - CONFIG.shieldRadius;
+    return { x: c.x + b.cx, y: c.y, rx: b.rx + k, ry: b.ry + k };
+  }
   // Host and guest draw it alike, from the time it has left.
   function drawShield(mesh, p) {
     const m = p.obj.mesh, left = p.shieldTimer, u = mesh.material.uniforms, since = (performance.now() - (p.shieldHit || -1e9)) / 1000;
@@ -14321,8 +14430,10 @@ GAME.CONFIG = {
     const warn = left < 1.5 ? 0.55 + 0.45 * (Math.sin(left * 26) > 0 ? 1 : 0) : 1;
     u.t.value = performance.now() / 1000; u.hit.value = Math.max(0, 1 - since / 0.25);
     u.fade.value = 0.95 * Math.min(1, left / 0.15) * pop * warn;
-    mesh.position.set(m.position.x, m.position.y, m.position.z);
-    mesh.scale.setScalar(bubbleOf(p) * (0.4 + 0.6 * grow) * (1 + 0.1 * u.hit.value));
+    const b = bubbleAt(p), g = (0.4 + 0.6 * grow) * (1 + 0.1 * u.hit.value);
+    mesh.visible = shieldOver(p) === p;               // two raised on one ship are drawn as one
+    mesh.position.set(b.x, b.y, m.position.z);
+    mesh.scale.set(b.rx * g, b.ry * g, Math.min(b.rx, b.ry) * g);
     mesh.children[0].material.opacity = 0.22 * u.fade.value + 0.5 * u.hit.value;
   }
 
@@ -14379,7 +14490,7 @@ GAME.CONFIG = {
       if (swordHolds.has(p) && (!holding || !swordUp)) {
         const strike = swordUp && p.state === "ALIVE";
         if (strike) {
-          const mul = GAME.Formations.getPowerMultiplier(p.formation) * (1 + CONFIG.specialPowerPerLevel * (p.upg.sword || 0));
+          const mul = linkedDamage(p) * (1 + CONFIG.specialPowerPerLevel * (p.upg.sword || 0));
           consumeAmmo(p);              // spent first: no effect can swallow the charge
           swordStrike(p, mul);
         } else dropSwordHold(p);
@@ -14416,22 +14527,22 @@ GAME.CONFIG = {
 
       if (p.weapons.length === 0) continue;
       const slot = p.weapons[0];
-      const powerMul = GAME.Formations.getPowerMultiplier(p.formation) * (1 + CONFIG.specialPowerPerLevel * (p.upg[slot.type] || 0));
+      const level = 1 + CONFIG.specialPowerPerLevel * (p.upg[slot.type] || 0), big = linkedSize(p), hard = linkedDamage(p);
       if (slot.type === "laser") {
-        if (!beams.some((b) => b.player === p)) { startBeam(p, powerMul); consumeAmmo(p); }
+        if (!beams.some((b) => b.player === p)) { startBeam(p, level * hard, Math.sqrt(level) * big); consumeAmmo(p); }
       } else if (slot.type === "nuke") {
-        launchNuke(p, powerMul);
+        launchNuke(p, level * big, hard);
         consumeAmmo(p);
       } else if (slot.type === "emp") {
-        launchEmp(p, powerMul);
-        emps[emps.length - 1].blast = CONFIG.empBlastRadius * CONFIG.empBlastPerLevel[Math.min(3, p.upg.emp || 0)] * GAME.Formations.getPowerMultiplier(p.formation);
+        launchEmp(p, big);
+        emps[emps.length - 1].blast = CONFIG.empBlastRadius * CONFIG.empBlastPerLevel[Math.min(3, p.upg.emp || 0)] * big;
         consumeAmmo(p);
       } else if (slot.type === "mine") {
-        dropMine(p, powerMul);
+        dropMine(p, level * big, hard);
         consumeAmmo(p);
       } else if (slot.type === "shield") {
-        if (p.shieldTimer <= 0) {
-          activateShield(p, powerMul);
+        if (!shieldOver(p)) {
+          activateShield(p, level);
           consumeAmmo(p);
         }
       }
@@ -14582,18 +14693,18 @@ GAME.CONFIG = {
   function netSpecials() {
     const out = [];
     const q = (v) => Math.round(v * 100) / 100;
-    for (const b of beams) out.push({ i: b.id, k: SP.beam, o: b.player.id, t: q(b.time) });
+    for (const b of beams) out.push({ i: b.id, k: SP.beam, o: b.player.id, t: q(b.time), s: q(b.size) });
     for (const n of nukes) {
       const m = n.group.position;
-      out.push({ i: n.id, k: SP.nuke, x: q(m.x), y: q(m.y), rz: q(n.group.rotation.z), o: n.owner.id });
+      out.push({ i: n.id, k: SP.nuke, x: q(m.x), y: q(m.y), rz: q(n.group.rotation.z), o: n.owner.id, s: q(n.size) });
     }
     for (const m of mines) {
       const g = m.group.position;
-      out.push({ i: m.id, k: SP.mine, x: q(g.x), y: q(g.y), a: m.armed ? 1 : 0 });
+      out.push({ i: m.id, k: SP.mine, x: q(g.x), y: q(g.y), a: m.armed ? 1 : 0, s: q(m.size) });
     }
     for (const e of emps) {
       const m = e.mesh.position;
-      out.push({ i: e.id, k: SP.emp, x: q(m.x), y: q(m.y), o: e.owner.id });
+      out.push({ i: e.id, k: SP.emp, x: q(m.x), y: q(m.y), o: e.owner.id, s: q(e.size) });
     }
     return out;
   }
@@ -14610,10 +14721,10 @@ GAME.CONFIG = {
     const owner = ownerOf(sn.o);
     if (!owner) return null;
     const take = (arr) => arr.length ? arr.pop() : null;   // the builder just pushed it
-    if (sn.k === SP.beam) { startBeam(owner, 1); return { k: sn.k, o: take(beams) }; }
-    if (sn.k === SP.nuke) { launchNuke(owner, 1); return { k: sn.k, o: take(nukes) }; }
-    if (sn.k === SP.mine) { dropMine(owner, 1); return { k: sn.k, o: take(mines) }; }
-    if (sn.k === SP.emp) { launchEmp(owner, 1); return { k: sn.k, o: take(emps) }; }
+    if (sn.k === SP.beam) { startBeam(owner, 1, sn.s); return { k: sn.k, o: take(beams) }; }
+    if (sn.k === SP.nuke) { launchNuke(owner, sn.s); return { k: sn.k, o: take(nukes) }; }
+    if (sn.k === SP.mine) { dropMine(owner, sn.s); return { k: sn.k, o: take(mines) }; }
+    if (sn.k === SP.emp) { launchEmp(owner, sn.s); return { k: sn.k, o: take(emps) }; }
     return null;
   }
   function dropView(v) {
@@ -14730,7 +14841,7 @@ GAME.CONFIG = {
   }
   GAME.Weapons = {
     impact: { make: makeImpact, lay: layoutImpact, drop: dropImpact }, noteZap: (a, b) => noteBurst2("zap", a, b),
-    bubbleOf, ramWave: (x, y) => swordShock(x, y, 1.3),
+    bubbleOf, bubbleAt, shieldOver, linkedDamage, linkedSize, swordSweep, teleSpec, ramWave: (x, y) => swordShock(x, y, 1.3),
     prewarm, netSpecials, puppetSpecials, clearViews, takeBursts, playBursts, noteFx, noteSound,
     updateViews, shipSpecials, puppetShipSpecials, shipAnim, puppetShipAnim,
     update, resetAll: resetAllWithViews, list: () => pickups, collectPickup, spawnPickup,
@@ -18195,11 +18306,10 @@ GAME.CONFIG = {
   document.body.insertBefore(listEl, document.getElementById("pause-overlay"));
 
   // --- which buttons to name ----------------------------------------------------
-  const grabWord = () => (document.getElementById("touch-btn-grab").textContent || "GRAB").trim();
   const BTN = {
     keyboard: { move: "WASD", fire: "Space", dodge: "Shift", special: "F", swap: "Q", link: "E", grapple: "Ctrl or G", aim: "Arrow keys", heal: "R" },
     pad: { move: "Left stick", fire: "RT", dodge: "LB", special: "LT", swap: "Y", link: "A", grapple: "RB", aim: "Right stick", heal: "Right stick click" },
-    touch: { move: "Left stick", fire: "FIRE", dodge: "DODGE", special: "SPECIAL", swap: "SWAP", link: "LINK", grapple: "Right stick", aim: "Right stick", heal: grabWord },
+    touch: { move: "Left stick", fire: "FIRE", dodge: "DODGE", special: "SPECIAL", swap: "SWAP", link: "LINK", grapple: "Right stick", aim: "Right stick", heal: "them" },
   };
   function device() {
     const p = me(); if (!p) return "keyboard";
@@ -18582,13 +18692,13 @@ GAME.CONFIG = {
     yield* say("pip", "Officer Bixby, I'm ready for my next le—");
     if (pip) { GAME.Effects.explode(pos(pip).clone(), 0xffb060, 1); GAME.Audio.explosion(false); pip.hp = CONFIG.maxHealth; pip.dodgeTimer = 0; GAME.Players.takeDamage(pip, CONFIG.maxHealth); }
     yield* scene([["pip", "AAAH! I'M ON FIRE! AM I ON FIRE?!"], ["gary", "Don't look at ME! My guns are OFF!"], ["bixby", "...That was me. I was cleaning the turret. Pilot! Heal Pip, quickly!"]]);
-    goal(device() === "touch" ? "Steer your *hook* onto Pip with the {grapple}, then tap {heal}. *Don't let go!*" : "Hold {grapple}, steer the *hook* onto Pip with {aim}, then press {heal}. *Don't let go!*");
+    goal(device() === "touch" ? "Steer your *hook* onto Pip with the {grapple}, then tap *Pip* with your other thumb. *Don't let go!*" : "Hold {grapple}, steer the *hook* onto Pip with {aim}, then press {heal}. *Don't let go!*");
     let linked = false;
     while (!pip || pip.hp < GAME.Grapple.healCap(me()) - 0.01) {
       if (!pip || !GAME.Players.list().includes(pip) || pip.state !== "ALIVE") { sendPipHome(); callPip(0.42, 0.62); if (pip) { pip.state = "ALIVE"; GAME.Players.takeDamage(pip, CONFIG.maxHealth); } }
       const h = me().hook;
       if (h && h.state === "HEALING" && !linked) { linked = true; goal("Keep holding {grapple} and stay close until Pip is *patched up*"); bark("pip", "Ooh! It tickles!"); }
-      if (linked && !(h && h.state === "HEALING")) { linked = false; goal(device() === "touch" ? "Hook Pip again with the {grapple}, then tap {heal}. Keep holding!" : "Hook Pip again with {grapple} and {aim}, then press {heal}. Keep holding!"); }
+      if (linked && !(h && h.state === "HEALING")) { linked = false; goal(device() === "touch" ? "Hook Pip again with the {grapple}, then tap *Pip*. Keep holding!" : "Hook Pip again with {grapple} and {aim}, then press {heal}. Keep holding!"); }
       me().healFuel = Math.max(me().healFuel || 0, 2);
       yield;
     }
@@ -20716,6 +20826,14 @@ GAME.CONFIG = {
   let goPressed = false;
   const goContinueEl = document.getElementById("go-continue");
   goContinueEl.addEventListener("click", () => { goPressed = true; });
+  // The title screen comes up under the finger that asked for it, and the end
+  // of that same tap used to land on whatever button was there (Controls).
+  // A tap only counts on the title screen if it started there.
+  let menuUpAt = -1e9, downAt = 0;
+  document.addEventListener("pointerdown", () => { downAt = performance.now(); }, true);
+  document.addEventListener("click", (e) => {
+    if (e.isTrusted && e.detail > 0 && state === "MENU" && performance.now() - menuUpAt < 3000 && downAt < menuUpAt + 120) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
 
   // --- what the net module reaches into ------------------------------------
   let guestSlot = null;
@@ -20890,14 +21008,31 @@ GAME.CONFIG = {
     if (GAME.Net.canRejoin() && GAME.Input.isKeyPressedEdge("KeyR")) goRejoin();
   }
   const netLostEl = document.getElementById("net-lost");
-  let healHintT = 0;
+  const healRingEl = document.getElementById("heal-ring");
+  let healHintT = 0, healTouch = null;
   GAME.showHealHint = (mateId, source) => {
-    healHintEl.textContent = (source === "touch" ? "TAP HEAL" : source === "keyboard" ? "PRESS R" : "CLICK THE RIGHT STICK") + " TO HEAL P" + mateId;
-    healHintT = 0.25;
+    healHintEl.textContent = (source === "touch" ? "TAP P" + mateId : (source === "keyboard" ? "PRESS R" : "CLICK THE RIGHT STICK") + " TO HEAL P" + mateId) + (source === "touch" ? " TO HEAL" : "");
+    healHintT = 0.25; healTouch = source === "touch" ? mateId : null;
   };
+  // Where on the glass the squadmate waiting to be healed is, while one is.
+  GAME.healCueAt = () => {
+    if (!(healHintT > 0) || healTouch === null || state !== "PLAYING" || paused) return null;
+    const p = GAME.Players.list().find((q) => q.id === healTouch);
+    return p ? GAME.worldToScreen(p.obj.mesh.position) : null;
+  };
+  let giveT = 0;
+  function touchHints(dt) {
+    const c = GAME.healCueAt();
+    healRingEl.hidden = !c;
+    if (c) { healRingEl.style.left = c.x + "px"; healRingEl.style.top = c.y + "px"; }
+    if ((giveT -= dt) > 0) return; giveT = 0.2;
+    const ps = GAME.Players.list(), me = GAME.Net.isGuest() ? ps.find((q) => q.id === GAME.Net.myShipId()) : ps.find((q) => q.source === "touch");
+    document.body.classList.toggle("can-give", !!(state === "PLAYING" && me && GAME.Players.canGiveLife(me)));
+  }
   function updateHints(dt) {
     watchRejoin(dt);
     if (healHintT > 0) { healHintT -= dt; healHintEl.hidden = false; } else healHintEl.hidden = true;
+    touchHints(dt);
     // A guest's screen is the host's world, so when the host pauses, it stops
     // dead. Say so, rather than leaving them wondering if it crashed.
     const inRun = state === "PLAYING";
@@ -21370,14 +21505,14 @@ GAME.CONFIG = {
           resetWorld();
           showMenuScores();
           GAME.Menu.cursorReset();
-          state = "MENU";
+          state = "MENU"; menuUpAt = performance.now();
         }
       } else if (anyContinuePress() || goPressed) {
         goPressed = false;
         GAME.Menu.cursorReset();
         resetWorld();
         showMenuScores();
-        state = "MENU";
+        state = "MENU"; menuUpAt = performance.now();
       }
     }
     GAME.setView(null);
