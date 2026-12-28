@@ -12600,7 +12600,7 @@ GAME.CONFIG = {
         bar.style.top = (scr.y - 36) + "px";
         bar.querySelector(".heal-bar-fill").style.width = (patient.hp / CONFIG.maxHealth * 100) + "%";
         hook.sparkT = (hook.sparkT || 0) - dt;
-        if (crew.length > 1 && hook.sparkT <= 0) { hook.sparkT = 0.35; GAME.Effects.spark(pos.clone(), 0x5dff9a); }   // which one it's going to
+        if (hook.sparkT <= 0) { hook.sparkT = 0.35; GAME.Effects.spark(pos.clone(), 0x5dff9a); }   // shows who it's going to
       }
       return;
     }
