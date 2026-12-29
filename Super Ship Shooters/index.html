@@ -11737,7 +11737,8 @@ GAME.CONFIG = {
       addedMore = false;
       for (const e of enemies) {
         if (e.health <= 0 || bossesHit.has(e)) continue;
-        const within = centers.some((c, i) => touchesCircle(e, c.x, c.y, i === 0 ? triggerRadius : chainRadius));
+        // Nothing goes off until something is close, but then all of the ring you see counts.
+        const within = centers.some((c, i) => touchesCircle(e, c.x, c.y, i === 0 && !hitAny ? triggerRadius : chainRadius));
         if (!within) continue;
         hitAny = true;
         if (e.sizeCategory === "boss") { hurt(e, bossDamage || CONFIG.mineBossDamage); bossesHit.add(e); continue; }
@@ -13432,7 +13433,7 @@ GAME.CONFIG = {
     const fade = Math.min(1, b.time / 0.25, (CONFIG.laserDuration - b.time) / 0.08 + 0.2);
 
     b.outer.position.set(noseX + len / 2, pos.y, 0);
-    b.outer.scale.set(len, 0.62 * flick * b.size, 1);
+    b.outer.scale.set(len, 0.8 * flick * b.size, 1);
     b.outer.material.opacity = 0.85 * fade;
     b.core.position.set(noseX + len / 2, pos.y, 0.01);
     b.core.scale.set(len, 0.17 * flick * b.size, 1);
@@ -13533,8 +13534,8 @@ GAME.CONFIG = {
 
   function detonateNuke(n) {
     const pos = n.group.position.clone();
-    GAME.Effects.explode(pos, 0xffb060, 1.7);
-    GAME.Effects.explode(pos, n.owner.color, 1.1);
+    GAME.Effects.explode(pos, 0xffb060, 1.7 * n.size);       // the fireball grows with the blast
+    GAME.Effects.explode(pos, n.owner.color, 1.1 * n.size);
     GAME.Audio.explosion(true);
     noteBurst("nuke", pos.x, pos.y, CONFIG.nukeBlastRadius * n.size, n.owner.color);
     const blastRadius = CONFIG.nukeBlastRadius * n.size;
@@ -13542,8 +13543,9 @@ GAME.CONFIG = {
     GAME.Hazards.damageCircle(pos.x, pos.y, blastRadius);
     scene.remove(n.group);
 
-    addShockwave(pos.x, pos.y, blastRadius);
+    nukeFlash(pos.x, pos.y, blastRadius);
   }
+  function nukeFlash(x, y, r) { addShockwave(x, y, r, 0xffa050, 0.7); addBlast(x, y, r, 0xff5a10, 0.85); }
 
   // Steel on armour: two quick rings and a spray of sparks where the blade
   // was turned away.
@@ -13553,6 +13555,21 @@ GAME.CONFIG = {
     addShockwave(x, y, 0.85 * size, 0xffffff, 0.22);
     const flash = new THREE.Vector3(x, y, 0.2);
     for (let i = 0; i < 3; i++) GAME.Effects.raw.spark(flash, i ? SWORD_HOLO : 0xffffff);
+  }
+  // The ground a blast really covers, lit edge to edge for a moment: the ring
+  // alone had faded out before it got to full size, so everything looked
+  // smaller than it was.
+  const blastTexture = (() => {
+    const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d"), r = g.createRadialGradient(128, 128, 0, 128, 128, 127);
+    for (const [at, a] of [[0, 0.75], [0.35, 0.42], [0.75, 0.3], [0.9, 0.5], [0.965, 1], [1, 0]]) r.addColorStop(at, "rgba(255,255,255," + a + ")");
+    g.fillStyle = r; g.fillRect(0, 0, 256, 256); return new THREE.CanvasTexture(c);
+  })();
+  const blastGeo = new THREE.PlaneGeometry(2, 2);
+  function addBlast(x, y, radius, color, strength, life) {
+    const mesh = new THREE.Mesh(blastGeo, new THREE.MeshBasicMaterial({ map: blastTexture, color, transparent: true, opacity: strength, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));   // or the colour washes out
+    mesh.position.set(x, y, 0.05); mesh.scale.setScalar(0.01); scene.add(mesh);
+    const t = life || 0.55 + 0.05 * radius;                    // a bigger one hangs a little longer
+    shockwaves.push({ id: GAME.eid(), mesh, life: t, maxLife: t, maxRadius: radius, strength });
   }
   function addShockwave(x, y, blastRadius, color, life) {
     const ring = new THREE.Mesh(shockwaveRingGeo, new THREE.MeshBasicMaterial({
@@ -13570,9 +13587,10 @@ GAME.CONFIG = {
       const s = shockwaves[i];
       s.life -= dt;
       const t = 1 - Math.max(0, s.life) / s.maxLife;
-      const r = Math.max(0.01, t * s.maxRadius);
+      // Out to its full size in the first third, then it holds there and fades.
+      const r = Math.max(0.01, (1 - Math.pow(1 - Math.min(1, t / 0.35), 3)) * s.maxRadius);
       s.mesh.scale.set(r, r, 1);
-      s.mesh.material.opacity = (1 - t) * 0.9;
+      s.mesh.material.opacity = Math.min(1, (1 - t) / 0.65) * (s.strength || 0.9);
       if (s.life <= 0) {
         scene.remove(s.mesh);
         s.mesh.material.dispose();
@@ -13793,6 +13811,7 @@ GAME.CONFIG = {
   let ripples = [], warps = [];
   const WARP_TIME = 0.55;
   function spawnWarp_mirrored(x, y, r0, r1) {
+    addBlast(x, y, r0, TELEPORT_HOLO, 0.75);            // everything inside this died
     for (let i = 0; i < 4; i++) {
       const m = new THREE.Mesh(teleportRingGeo, markMat(0)); m.material.color.setHex(i % 2 ? 0xffffff : TELEPORT_HOLO); m.position.set(x, y, 0.06); scene.add(m);
       warps.push({ m, t: -i * 0.07, r0: r0 * 0.6, r1: r1 * (1 - i * 0.05), o: 0.85 - i * 0.17 });
@@ -13963,6 +13982,7 @@ GAME.CONFIG = {
       spawnSwordTrail(d.last, { x, y });
       d.last = { x, y };
       if (d.t >= d.dur) {
+        spawnSwordArc({ x, y }, d.angle, d.radius);          // the far end of the cut, as wide as it was
         GAME.Effects.spark(new THREE.Vector3(x, y, 0), SWORD_HOLO);
         player.swordDash = null;
       }
@@ -14030,12 +14050,14 @@ GAME.CONFIG = {
   }
 
   // The swing itself: a crescent swept through the front of the ship.
-  function spawnSwordArc(at, angle, radius) {
-    noteBurst2("swordarc", at, null, angle, radius);
+  // A linked ship's goes all the way round, because so does the cut.
+  function spawnSwordArc(at, angle, radius, whole) {
+    noteBurst2("swordarc", at, { x: whole ? 1 : 0, y: 0 }, angle, radius);
+    if (whole) addBlast(at.x, at.y, radius, SWORD_HOLO, 0.4, 0.5);
     const arc = new THREE.Mesh(new THREE.RingGeometry(radius * 0.78, radius, 24, 1, 0, Math.PI * 0.5), swordMat(0.8));
     arc.position.set(at.x, at.y, 0.02);
     scene.add(arc);
-    swordSweeps.push({ group: arc, arc, life: 0.32, maxLife: 0.32, spin: angle, swing: true });
+    swordSweeps.push({ group: arc, arc, life: whole ? 0.42 : 0.32, maxLife: whole ? 0.42 : 0.32, spin: angle, swing: true, whole });
   }
 
   function updateSwordSweeps(dt) {
@@ -14045,7 +14067,7 @@ GAME.CONFIG = {
       const k = Math.max(0, s.life / s.maxLife);
       // The swing travels from behind the ship round to the far side; a jet
       // trail just thins and fades where it lies.
-      if (s.swing) s.arc.rotation.z = s.spin + Math.PI * (0.75 + 0.75 * (1 - k));
+      if (s.swing) s.arc.rotation.z = s.spin + Math.PI * (0.75 + (s.whole ? 2 : 0.75) * (1 - k));
       s.group.traverse((o) => {
         if (!o.material) return;
         o.material.opacity = 0.85 * k;
@@ -14064,7 +14086,7 @@ GAME.CONFIG = {
     const radius = swordSweep(player);
     swordCut(pos.x, pos.y, radius, powerMul, 0);
     GAME.Enemies.damageCircle(pos.x, pos.y, radius, CONFIG.swordBossDamage * powerMul, undefined, { onlyBoss: true });
-    spawnSwordArc({ x: pos.x, y: pos.y }, 0, radius);
+    spawnSwordArc({ x: pos.x, y: pos.y }, 0, radius, true);
     player.swordT = Math.max(player.swordT || 0, CONFIG.swordDashTime);
     GAME.Audio.swordSwing();
   }
@@ -14216,6 +14238,7 @@ GAME.CONFIG = {
   function spawnEmpBlast(pos, maxRadius) {
     // Expanding wireframe "lattice" sphere marking the blast, plus a ring
     // of short electric-arc lines flickering around its equator.
+    addBlast(pos.x, pos.y, maxRadius, EMP_HOLO, 0.4, 1);
     const lattice = new THREE.Mesh(empLatticeGeo, new THREE.MeshBasicMaterial({
       color: EMP_HOLO, wireframe: true, transparent: true, opacity: 0.8,
       blending: THREE.AdditiveBlending, depthWrite: false,
@@ -14289,6 +14312,7 @@ GAME.CONFIG = {
   const mineRingGeo = new THREE.RingGeometry(0.9, 1.0, 36);
 
   function spawnMineBlastRing(pos, maxRadius) {
+    addBlast(pos.x, pos.y, maxRadius, MINE_HOLO, 0.7);
     const ring = new THREE.Mesh(mineRingGeo, new THREE.MeshBasicMaterial({
       color: 0xffcf5f, transparent: true, opacity: 0.95, side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending, depthWrite: false,
@@ -14296,7 +14320,7 @@ GAME.CONFIG = {
     ring.position.copy(pos);
     ring.scale.setScalar(0.01);
     scene.add(ring);
-    mineBlasts.push({ ring, life: 0.28, maxLife: 0.28, maxRadius });
+    mineBlasts.push({ ring, life: 0.5, maxLife: 0.5, maxRadius });
   }
 
   function updateMineBlasts(dt) {
@@ -14304,7 +14328,7 @@ GAME.CONFIG = {
       const b = mineBlasts[i];
       b.life -= dt;
       const t = 1 - Math.max(0, b.life) / b.maxLife;
-      const r = Math.max(0.01, t * b.maxRadius);
+      const r = Math.max(0.01, (1 - Math.pow(1 - Math.min(1, t / 0.35), 3)) * b.maxRadius);
       b.ring.scale.setScalar(r);
       b.ring.material.opacity = (1 - t) * 0.95;
       if (b.life <= 0) {
@@ -14363,10 +14387,10 @@ GAME.CONFIG = {
         const triggerR = CONFIG.mineTriggerRadius * m.size;
         const chainR = CONFIG.mineChainRadius * m.size;
         if (GAME.Enemies.chainKill(p.x, p.y, triggerR, chainR, CONFIG.mineBossDamage * m.damage)) {
-          GAME.Effects.explode(p.clone(), MINE_HOLO, 1.2);
+          GAME.Effects.explode(p.clone(), MINE_HOLO, 1.2 * m.size);
           GAME.Audio.explosion(true);
           noteBurst("mine", p.x, p.y, chainR, MINE_HOLO);
-          GAME.Hazards.damageCircle(p.x, p.y, triggerR);
+          GAME.Hazards.damageCircle(p.x, p.y, chainR);
           spawnMineBlastRing(p.clone(), chainR);
           scene.remove(m.group);
           mines.splice(i, 1);
@@ -14660,7 +14684,7 @@ GAME.CONFIG = {
     for (const b of list || []) {
       // The explosion and the noise of each of these arrive on their own, so
       // only the part that belongs to the weapon is drawn here.
-      if (b.k === "nuke") addShockwave(b.x, b.y, b.r);
+      if (b.k === "nuke") nukeFlash(b.x, b.y, b.r);
       else if (b.k === "zap") { GAME.Bonus.zap({ x: b.x, y: b.y }, { x: b.x2, y: b.y2 }); for (const f of GAME.Formations.shown()) if (f.members.length > 6) GAME.Formations.aimTurret(f, { x: b.x2, y: b.y2 }); }
       else if (b.k === "clang") swordShock(b.x, b.y, b.r);
       else if (b.k === "emp") spawnEmpBlast(new THREE.Vector3(b.x, b.y, 0), b.r);
@@ -14686,7 +14710,7 @@ GAME.CONFIG = {
       } else if (b.k === "tptrail") {
         spawnTeleportTrail_mirrored(new THREE.Vector3(b.x, b.y, 0), new THREE.Vector3(b.x2, b.y2, 0));
       } else if (b.k === "swordarc") {
-        spawnSwordArc({ x: b.x, y: b.y }, b.ang, b.r || 0.5);
+        spawnSwordArc({ x: b.x, y: b.y }, b.ang, b.r || 0.5, !!b.x2);
       }
     }
   }
