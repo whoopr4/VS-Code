@@ -335,6 +335,8 @@
   #title-labels { position: fixed; inset: 0; pointer-events: none; }
   .title-tag { position: fixed; transform: translate(-50%, -100%); font-size: 20px; font-weight: 900; letter-spacing: 0.04em;
     text-shadow: 0 0 10px currentColor, 0 1px 2px #000; white-space: nowrap; transition: opacity 0.3s; }
+  .bot-picker.ship-pick { width: 100%; box-sizing: border-box; justify-content: space-between; background: rgba(6,8,22,0.72); border-left: 3px solid var(--pc, #fff); }
+  .ship-pick .bp-label { flex: 1; text-align: center; } .ship-pick b { color: var(--pc, #fff); letter-spacing: 0.1em; } .ship-pick i:not(:empty) { margin-left: 10px; font-size: 11px; opacity: 0.7; } .ship-pick[hidden] { display: none; }
   .title-tag small { display: block; font-size: 10px; letter-spacing: 0.16em; text-align: center; opacity: 0.8; }
   #menu-prompt { margin-bottom: 6px; padding: 8px 20px; font-size: 19px; font-weight: 800; letter-spacing: 0.04em;
     color: #ffffff; background: rgba(4,2,12,0.82); border: 1px solid rgba(95,208,255,0.55); border-radius: 8px;
@@ -782,6 +784,7 @@
      the logo, so it goes by a shorter name there. */
   body.touch .bp-label { font-size: 0; }
   body.touch .bp-label::after { content: "Bots"; font-size: 12px; }
+  body.touch .ship-pick .bp-label { font-size: 14px; } body.touch .ship-pick .bp-label::after { content: none; }
   #test-badge { margin-top: 3px; font-size: 10px; font-weight: 900; letter-spacing: 0.14em; color: #ffd88a; }
   #test-badge[hidden] { display: none; }
   #pause-overlay { overflow-y: auto; justify-content: safe center; padding: calc(20px + env(safe-area-inset-top, 0px)) 16px calc(20px + env(safe-area-inset-bottom, 0px)); }
@@ -1015,6 +1018,11 @@
   </nav>
   <div class="squad" id="menu-squad" hidden>
     <button type="button" class="mitem first" id="btn-launch"><b>Launch</b><small id="menu-prompt"></small></button>
+    <div class="bot-picker ship-pick" id="ship-pick" hidden>
+      <button type="button" class="bp-btn" tabindex="-1" data-pick="-1" aria-label="Previous ship">‹</button>
+      <span class="bp-label"><b id="pick-name">CLASSIC</b> <i id="pick-keys"></i></span>
+      <button type="button" class="bp-btn" tabindex="-1" data-pick="1" aria-label="Next ship">›</button>
+    </div>
     <div class="sq-row">
       <div class="bot-picker" id="menu-bots">
         <button type="button" class="bp-btn" data-bots="-1" aria-label="Fewer bots">−</button>
@@ -2212,7 +2220,7 @@ GAME.CONFIG = {
   // Pass 2: multiplayer join / lives / respawn
   // 8 vivid, clearly different hues: blue, red, green, yellow, purple,
   // orange, pink, teal.
-  playerColors: [0x1e7bff, 0xff1e1e, 0x18e03c, 0xffe000, 0x6418d8, 0xff6a00, 0xff2ec8, 0x9b5a2a],
+  playerColors: [0x1e7bff, 0xff1e1e, 0x18e03c, 0xffe000, 0x6418d8, 0xff4a00, 0xff2ec8, 0x9b5a2a],
   startingLives: 4,
   stageClearLifeFraction: 0.7,        // clear this much of a stage and everyone gains a life
   extraLifeEvery: 3000,               // every N points, the next asteroid you break drops a 1UP
@@ -2798,6 +2806,16 @@ GAME.CONFIG = {
   // Take something out of the world for good, model and all. Leaving the model
   // behind filled up the graphics memory, a little with every enemy shot down.
   GAME.unmake = (o) => { scene.remove(o); o.traverse((m) => { if (m.geometry) m.geometry.dispose(); }); };
+  // Draw a whole scene once where nobody sees it, hidden parts and all, so
+  // that nothing in it has to be made ready later while it is being watched.
+  GAME.warmView = (sc, cam) => {
+    const was = [], keepS = viewScene, keepC = viewCam;
+    sc.traverse((o) => { was.push([o, o.visible, o.frustumCulled]); o.visible = true; o.frustumCulled = false; });
+    viewScene = sc; viewCam = cam;
+    try { renderer.compile(sc, cam); GAME.renderFrame(); } catch (e) { console.warn("warm:", e && e.message); }
+    viewScene = keepS; viewCam = keepC;
+    for (const [o, v, f] of was) { o.visible = v; o.frustumCulled = f; }
+  };
   // Title screen draws its own 3D scene; null goes back to the game view.
   GAME.setView = (sc, cam) => { viewScene = sc || null; viewCam = cam || null; };
   GAME.relayout = () => onResize();
@@ -3599,206 +3617,276 @@ GAME.CONFIG = {
     return { group, outer, core, glow };
   }
 
+  // --- The eight ships. Same length, span and hit area; the wings, nose, tail,
+  // engines and paint are each their own. Points are for the top half, mirrored.
+  const HULLS = {
+    std:   [[0, -0.56], [0.1, -0.54], [0.16, -0.42], [0.2, -0.16], [0.19, 0.1], [0.14, 0.34], [0.07, 0.56], [0, 0.68]],
+    sharp: [[0, -0.56], [0.12, -0.54], [0.17, -0.4], [0.17, -0.1], [0.13, 0.16], [0.085, 0.4], [0.035, 0.6], [0, 0.68]],
+    blunt: [[0, -0.54], [0.17, -0.52], [0.23, -0.4], [0.25, -0.1], [0.25, 0.24], [0.21, 0.42], [0.14, 0.53], [0, 0.57]],
+    needle:[[0, -0.58], [0.12, -0.56], [0.15, -0.42], [0.135, -0.2], [0.12, 0.06], [0.095, 0.3], [0.035, 0.56], [0, 0.68]],
+    slim:  [[0, -0.52], [0.12, -0.5], [0.145, -0.34], [0.14, -0.1], [0.12, 0.16], [0.08, 0.4], [0.03, 0.6], [0, 0.68]],
+  };
+  const DESIGNS = [
+    { name: "CLASSIC",
+      wingKit(K, sg, to) {
+        K.put(K.slab([[0.1, 0.12], [-0.08, 0.33], [-0.3, 0.36], [-0.36, 0.12]], sg, 0.03, true), K.paintMat, 0, 0, 0.035, 0, 0, 0, to);          // wing-root armour
+        for (const x of [-0.12, -0.19, -0.26]) K.put(K.box(0.03, 0.1, 0.014), K.trimMat, x, 0.235 * sg, 0.082, 0, 0, 0.35 * sg, to);
+        K.put(K.box(0.2, 0.07, 0.07), K.gunmetal, -0.32, 0.5 * sg, 0.04, 0, 0, 0, to);
+        K.put(K.slab([[-0.24, 0.6], [-0.36, 0.63], [-0.58, 0.64], [-0.48, 0.6]], sg, 0.11, true), K.secondMat, 0, 0, -0.03, 0, 0, 0, to);          // winglet
+      },
+      kit(K) {
+        K.sleeve(0.46, 0.68, 1.05, K.secondMat); K.sleeve(0.435, 0.462, 1.1, K.gunmetal);
+        K.both((sg) => { K.put(K.box(0.24, 0.07, 0.11), K.gunmetal, 0.06, 0.175 * sg, 0.03, 0, 0, -0.12 * sg); K.put(K.box(0.02, 0.05, 0.08), K.trimMat, 0.185, 0.16 * sg, 0.03); });
+        K.put(K.slab([[-0.05, 0.03], [-0.3, 0.05], [-0.46, 0.02], [-0.46, -0.02], [-0.3, -0.05], [-0.05, -0.03]], 1, 0.03, true), K.gunmetal, 0, 0, 0.2);
+      }, hull: "std", wings: [[[0.16, 0.08], [-0.3, 0.6], [-0.46, 0.63], [-0.41, 0.42], [-0.4, 0.08]]], edge: [[0.16, 0.08], [-0.3, 0.6]],
+      cannon: [-0.22, 0.5], nac: [[-0.24, 0.2, 0.46, 0.07]], main: 0.1, second: 0xf2f6ff,
+      bands: [[[-0.1, 0.38], [-0.2, 0.49], [-0.43, 0.49], [-0.41, 0.38]]], fins: "small" },
+    { name: "RAPTOR",
+      wingKit(K, sg, to) {
+        K.put(K.slab([[-0.1, 0.12], [0.04, 0.4], [-0.1, 0.42], [-0.34, 0.12]], sg, 0.03, true), K.paintMat, 0, 0, 0.03, 0, 0, 0, to);
+        K.put(K.slab([[0.36, 0.585], [0.14, 0.565], [-0.04, 0.6], [-0.04, 0.635], [0.14, 0.635]], sg, 0.045, true), K.gunmetal, 0, 0, -0.01, 0, 0, 0, to);   // talon
+        for (const y of [0.18, 0.24, 0.3]) K.put(K.box(0.11, 0.014, 0.014), K.trimMat, -0.17 + (y - 0.18) * 0.7, y * sg, 0.078, 0, 0, 0, to);
+      },
+      kit(K) {
+        K.sleeve(0.44, 0.68, 1.08, K.secondMat);
+        K.both((sg) => {
+          K.put(K.slab([[0.2, 0.1], [0.06, 0.2], [-0.3, 0.2], [-0.36, 0.1]], sg, 0.09, true), K.paintMat, 0, 0, 0.0);                          // shoulders, with an intake in the front of each
+          K.put(K.box(0.03, 0.09, 0.07), K.darkMetal, 0.135, 0.15 * sg, 0.045, 0, 0, 0.6 * sg);
+          K.put(K.box(0.12, 0.014, 0.014), K.trimMat, 0.36, 0.055 * sg, 0.085, 0, 0.35, -0.3 * sg);
+          K.put(K.slab([[-0.36, 0.22], [-0.5, 0.36], [-0.62, 0.36], [-0.54, 0.2]], sg, 0.025, true), K.secondMat, 0, 0, 0);                  // tailplane
+        });
+        K.put(K.slab([[0.0, 0.02], [-0.42, 0.045], [-0.52, 0], [-0.42, -0.045], [0.0, -0.02]], 1, 0.03, true), K.secondMat, 0, 0, 0.155);
+      }, hull: "sharp", wings: [[[-0.14, 0.08], [0.16, 0.6], [0.04, 0.63], [-0.24, 0.46], [-0.5, 0.08]]], edge: [[-0.14, 0.08], [0.16, 0.6]],
+      cannon: [0.06, 0.46], nac: [[-0.34, 0.13, 0.4, 0.075]], main: 0, second: 0x17191f,
+      bands: [[[0.066, 0.44], [0.16, 0.6], [0.04, 0.63], [-0.24, 0.46]]], canards: [[0.42, 0.06], [0.3, 0.26], [0.2, 0.27], [0.24, 0.06]], fins: "canted" },
+    { name: "BRAWLER", hull: "bull", wings: [[[0.12, 0.18], [0.2, 0.46], [0.08, 0.61], [-0.34, 0.61], [-0.27, 0.44], [-0.46, 0.18]]], edge: [[0.12, 0.18], [0.2, 0.46]], thick: 0.085,
+      cannon: null, nac: [[-0.42, 0.25, 0.3, 0.09]], main: 0.13, second: 0x0f4a22, bands: [[[0.135, 0.53], [0.08, 0.61], [-0.34, 0.61], [-0.31, 0.53]]], fins: null, big: true },
+    { name: "RACER",
+      wingKit(K, sg, to) {
+        K.put(K.slab([[-0.5, 0.6], [-0.36, 0.6], [-0.3, 0.635], [-0.36, 0.655], [-0.62, 0.655]], sg, 0.1, true), K.secondMat, 0, 0, -0.03, 0, 0, 0, to);        // end plates, as on a racing car
+        K.put(K.box(0.18, 0.012, 0.014), K.trimMat, -0.46, 0.665 * sg, 0.02, 0, 0, 0, to);
+        K.put(K.slab([[-0.16, 0.1], [-0.28, 0.27], [-0.42, 0.27], [-0.44, 0.1]], sg, 0.025, true), K.paintMat, 0, 0, 0.03, 0, 0, 0, to);
+      },
+      kit(K) {
+        K.sleeve(0.5, 0.68, 1.12, K.secondMat); K.sleeve(0.455, 0.475, 1.12, K.secondMat);
+        K.put(K.tube(0.185, 0.2, 0.16), K.gunmetal, -0.4, 0, 0); K.put(K.tube(0.19, 0.19, 0.02), K.trimMat, -0.312, 0, 0); K.put(K.tube(0.205, 0.205, 0.03), K.secondMat, -0.4, 0, 0);   // turbine
+        K.both((sg) => {
+          for (const [x, y] of [[-0.12, 0.115], [-0.17, 0.15]]) { K.put(K.tube(0.02, 0.02, 0.3), K.gunmetal, x, y * sg, 0.075); K.put(K.tube(0.026, 0.026, 0.03), K.darkMetal, x - 0.15, y * sg, 0.075); }   // exhaust pipes
+          K.put(K.slab([[0.16, 0.09], [0.06, 0.16], [-0.06, 0.16], [-0.06, 0.09]], sg, 0.07, true), K.paintMat, 0, 0, -0.02); K.put(K.box(0.02, 0.06, 0.05), K.darkMetal, 0.115, 0.13 * sg, 0.015, 0, 0, 0.6 * sg);
+        });
+        K.put(K.box(0.09, 0.36, 0.02), K.secondMat, -0.53, 0, 0.36, 0, 0.18, 0); K.both((sg) => K.put(K.box(0.1, 0.014, 0.06), K.paintMat, -0.53, 0.185 * sg, 0.345));                       // spoiler on the fin
+      }, hull: "needle", wings: [[[-0.1, 0.06], [-0.46, 0.58], [-0.6, 0.62], [-0.52, 0.06]]], edge: [[-0.1, 0.06], [-0.46, 0.58]],
+      cannon: null, nac: [[-0.36, 0.13, 0.34, 0.05]], main: 0.13, second: 0x16161a, bands: [[[-0.3, 0.35], [-0.35, 0.42], [-0.56, 0.42], [-0.555, 0.35]], [[-0.38, 0.465], [-0.43, 0.535], [-0.58, 0.535], [-0.57, 0.465]]], fins: "single", stripe: true },
+    { name: "DELTA",
+      wingKit(K, sg, to) {
+        K.put(K.slab([[0.26, 0.09], [-0.12, 0.33], [-0.34, 0.36], [-0.4, 0.09]], sg, 0.035, true), K.paintMat, 0, 0, 0.03, 0, 0, 0, to);           // a second, smaller delta laid on the first
+        K.put(K.slab([[0.08, 0.13], [-0.13, 0.26], [-0.29, 0.28], [-0.32, 0.13]], sg, 0.02, true), K.accentMat, 0, 0, 0.075, 0, 0, 0, to);
+        K.put(K.box(0.27, 0.014, 0.014), K.trimMat, -0.03, 0.2 * sg, 0.105, 0, 0, -0.55 * sg, to);
+        for (const y of [0.42, 0.5]) K.put(K.box(0.12, 0.018, 0.016), K.trimMat, -0.4, y * sg, 0.045, 0, 0, 0, to);
+        for (const [a, b] of [[0.12, 0.3], [0.33, 0.5]]) K.put(K.slab([[-0.49, a], [-0.5, b], [-0.58, b], [-0.58, a]], sg, 0.03, true), K.secondMat, 0, 0, -0.02, 0, 0, 0, to);   // flaps
+        K.put(K.tube(0.022, 0.03, 0.36), K.gunmetal, -0.42, 0.63 * sg, 0.01, 0, 0, 0, to); K.put(new THREE.SphereGeometry(0.024, 10, 8), K.trimMat, -0.24, 0.63 * sg, 0.01, 0, 0, 0, to);
+      },
+      kit(K) {
+        K.sleeve(0.48, 0.68, 1.06, K.secondMat);
+        K.put(K.tube(0.2, 0.17, 0.12), K.paintMat, -0.44, 0, 0);
+        K.both((sg) => K.put(K.slab([[-0.3, 0.13], [-0.44, 0.24], [-0.58, 0.24], [-0.56, 0.13]], sg, 0.08, true), K.gunmetal, 0, 0, -0.01));
+        K.put(K.slab([[0.0, 0.025], [-0.36, 0.045], [-0.42, 0], [-0.36, -0.045], [0.0, -0.025]], 1, 0.02, true), K.secondMat, 0, 0, 0.155);
+      }, hull: "slim", wings: [[[0.42, 0.05], [-0.42, 0.62], [-0.52, 0.62], [-0.48, 0.05]]], edge: [[0.42, 0.05], [-0.42, 0.62]],
+      cannon: null, nac: [], main: 0.17, second: 0xe9dcff, bands: [[[0.12, 0.254], [-0.42, 0.62], [-0.52, 0.62], [-0.51, 0.53], [-0.36, 0.5], [0.0, 0.254]]], fins: "single", intakes: true },
+    { name: "TWIN-TAIL",
+      wingKit(K, sg, to) {
+        K.put(K.slab([[0.05, 0.36], [-0.02, 0.41], [-0.22, 0.41], [-0.24, 0.36]], sg, 0.03, true), K.paintMat, 0, 0, 0.02, 0, 0, 0, to);
+        for (const y of [0.425, 0.5]) { K.put(K.tube(0.018, 0.018, 0.26), K.secondMat, 0.03, y * sg, -0.035, 0, 0, 0, to); K.put(new THREE.SphereGeometry(0.02, 10, 8), K.trimMat, 0.16, y * sg, -0.035, 0, 0, 0, to); }   // missiles
+        K.put(K.tube(0.028, 0.034, 0.34), K.gunmetal, -0.13, 0.62 * sg, 0.01, 0, 0, 0, to); K.put(K.tube(0.036, 0.036, 0.03), K.trimMat, -0.02, 0.62 * sg, 0.01, 0, 0, 0, to);
+      },
+      kit(K) {
+        K.sleeve(0.47, 0.68, 1.06, K.secondMat); K.sleeve(0.43, 0.445, 1.08, K.gunmetal);
+        K.both((sg) => {
+          K.put(K.slab([[0.14, 0.215], [0.08, 0.37], [-0.12, 0.38], [-0.12, 0.2]], sg, 0.13, true), K.paintMat, 0, 0, -0.03);                      // big square intakes
+          K.put(K.box(0.02, 0.13, 0.09), K.darkMetal, 0.125, 0.29 * sg, 0.035, 0, 0, 0.37 * sg); K.put(K.box(0.17, 0.018, 0.016), K.trimMat, -0.02, 0.29 * sg, 0.115);
+          K.put(K.slab([[0.0, 0.1], [-0.08, 0.2], [-0.4, 0.2], [-0.44, 0.08]], sg, 0.05, true), K.accentMat, 0, 0, 0.0);
+          K.put(K.box(0.2, 0.03, 0.05), K.trimMat, -0.53, 0.33 * sg, 0.37, 0, 0, 0);                                                            // a stripe across each fin
+          for (const x of [-0.18, -0.24, -0.3]) K.put(K.box(0.022, 0.07, 0.014), K.trimMat, x, 0.145 * sg, 0.068);
+        });
+        K.put(K.slab([[0.0, 0.03], [-0.34, 0.055], [-0.46, 0], [-0.34, -0.055], [0.0, -0.03]], 1, 0.03, true), K.secondMat, 0, 0, 0.155);
+      }, hull: "slim", wings: [[[0.12, 0.08], [-0.06, 0.6], [-0.24, 0.63], [-0.3, 0.08]], [[-0.42, 0.3], [-0.5, 0.5], [-0.6, 0.5], [-0.58, 0.3]]], edge: [[0.12, 0.08], [-0.06, 0.6]],
+      cannon: [0.02, 0.5], nac: [[-0.26, 0.29, 0.6, 0.085]], main: 0, second: 0x23304d, bands: [[[0.0, 0.42], [-0.04, 0.53], [-0.27, 0.53], [-0.28, 0.42]]], fins: "tall" },
+    { name: "SPLIT-WING",
+      wingKit(K, sg, to) {
+        K.put(K.box(0.36, 0.085, 0.1), K.paintMat, -0.18, 0.585 * sg, 0.02, 0, 0, 0, to); K.put(K.box(0.26, 0.05, 0.02), K.secondMat, -0.18, 0.585 * sg, 0.078, 0, 0, 0, to);     // gun pod joining the pair
+        K.put(K.tube(0.024, 0.03, 0.2), K.darkMetal, 0.12, 0.605 * sg, 0.02, 0, 0, 0, to); K.put(K.tube(0.042, 0.042, 0.06), K.gunmetal, 0.2, 0.605 * sg, 0.02, 0, 0, 0, to); K.put(K.tube(0.044, 0.044, 0.014), K.trimMat, 0.18, 0.605 * sg, 0.02, 0, 0, 0, to);
+        K.put(K.box(0.17, 0.03, 0.03), K.gunmetal, -0.13, 0.34 * sg, 0.0, 0, 0, 0, to); K.put(K.box(0.05, 0.05, 0.05), K.trimMat, -0.13, 0.34 * sg, 0.0, 0, 0, 0, to);          // strut
+        K.put(K.slab([[0.2, 0.13], [0.14, 0.27], [0.02, 0.27], [0.03, 0.13]], sg, 0.025, true), K.paintMat, 0, 0, 0.03, 0, 0, 0, to); K.put(K.slab([[-0.2, 0.13], [-0.25, 0.27], [-0.42, 0.27], [-0.42, 0.13]], sg, 0.025, true), K.paintMat, 0, 0, 0.03, 0, 0, 0, to);
+      },
+      kit(K) {
+        K.sleeve(0.5, 0.68, 1.06, K.secondMat); K.sleeve(0.45, 0.48, 1.05, K.secondMat); K.sleeve(-0.2, -0.16, 1.05, K.gunmetal);
+        K.both((sg) => { K.put(K.slab([[0.3, 0.11], [0.2, 0.2], [-0.14, 0.23], [-0.14, 0.13]], sg, 0.1, true), K.accentMat, 0, 0, -0.03); K.put(K.box(0.2, 0.014, 0.014), K.trimMat, 0.05, 0.19 * sg, 0.085, 0, 0, -0.07 * sg); });
+        K.put(K.slab([[-0.05, 0.03], [-0.26, 0.055], [-0.46, 0.03], [-0.46, -0.03], [-0.26, -0.055], [-0.05, -0.03]], 1, 0.03, true), K.gunmetal, 0, 0, 0.2);
+        for (const x of [-0.24, -0.3, -0.36]) K.put(K.box(0.022, 0.06, 0.014), K.trimMat, x, 0, 0.247);
+      }, hull: "std", wings: [[[0.24, 0.1], [0.06, 0.6], [-0.06, 0.6], [0.02, 0.1]], [[-0.18, 0.1], [-0.32, 0.6], [-0.44, 0.6], [-0.44, 0.1]]], edge: [[0.24, 0.1], [0.06, 0.6]],
+      cannon: null, nac: [[-0.3, 0.16, 0.42, 0.065]], main: 0.09, second: 0xfff0fa, bands: [[[0.13, 0.4], [0.095, 0.5], [-0.044, 0.5], [-0.028, 0.4]], [[-0.264, 0.4], [-0.292, 0.5], [-0.44, 0.5], [-0.44, 0.4]]], fins: null, tipRail: true },
+    { name: "WORKHORSE", hull: "box", wings: [[[0.0, 0.16], [-0.04, 0.58], [-0.36, 0.58], [-0.4, 0.16]]], edge: [[0.0, 0.16], [-0.04, 0.58]], thick: 0.08,
+      cannon: null, nac: [[-0.5, 0.2, 0.2, 0.1]], main: 0, second: 0xd9b48a, bands: [], fins: null, hauler: true },
+  ];
+  GAME.shipDesigns = DESIGNS;
+  const hazard = (() => { const c = document.createElement("canvas"); c.width = 128; c.height = 32; const g = c.getContext("2d"); g.fillStyle = "#ffc400"; g.fillRect(0, 0, 128, 32); g.fillStyle = "#15130f";
+    for (let x = -32; x < 160; x += 32) { g.beginPath(); g.moveTo(x, 32); g.lineTo(x + 16, 32); g.lineTo(x + 32, 0); g.lineTo(x + 16, 0); g.fill(); } return new THREE.CanvasTexture(c); })();
+  const hazardRing = hazard.clone(); hazardRing.needsUpdate = true; hazardRing.wrapS = hazardRing.wrapT = THREE.RepeatWrapping; hazardRing.repeat.set(3.5, 1);
+  const poly = (pts, sg) => { const s = new THREE.Shape(); pts.forEach(([x, y], i) => (i ? s.lineTo(x, y * sg) : s.moveTo(x, y * sg))); return s; };
+  const shrink = (pts, k) => { const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length, cy = pts.reduce((a, p) => a + p[1], 0) / pts.length; return pts.map(([x, y]) => [cx + (x - cx) * k, cy + (y - cy) * k]); };
+
+  // Everything in a group that never moves on its own, baked into one mesh per
+  // material: a ship is a hundred small parts, and that is too many to draw one
+  // by one with eight of them about. Baked once per design and shared.
+  const baked = new Map();
+  function bake(root, key, keep) {
+    root.updateMatrixWorld(true);
+    const inv = root.matrixWorld.clone().invert(), byMat = new Map(), M = new THREE.Matrix4(), gone = [];
+    const walk = (o) => { if (keep.has(o)) return; if (o.isMesh) { if (!byMat.has(o.material)) byMat.set(o.material, []); byMat.get(o.material).push(o); gone.push(o); } for (const c of o.children) walk(c); };
+    for (const c of root.children) walk(c);
+    let geos = baked.get(key);
+    if (!geos) {
+      geos = [...byMat.values()].map((list) => {
+        const flat = list.map((o) => { const q = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone(); q.applyMatrix4(M.multiplyMatrices(inv, o.matrixWorld)); return q; });
+        const n = flat.reduce((c, q) => c + q.attributes.position.count, 0), geo = new THREE.BufferGeometry();
+        for (const [name, size] of [["position", 3], ["normal", 3], ["uv", 2]]) {
+          const arr = new Float32Array(n * size); let at = 0;
+          for (const q of flat) { arr.set(q.attributes[name].array, at); at += q.attributes[name].array.length; }
+          geo.setAttribute(name, new THREE.BufferAttribute(arr, size));
+        }
+        return geo;
+      });
+      baked.set(key, geos);
+    }
+    for (const o of gone) o.parent.remove(o);
+    for (const c of root.children.slice()) if (!keep.has(c) && !c.children.length && !c.isMesh && !c.isSprite) root.remove(c);
+    let i = 0; for (const mat of byMat.keys()) root.add(new THREE.Mesh(geos[i++], mat));
+  }
+
   function buildShip(color) {
-    const group = new THREE.Group();
-    const col = new THREE.Color(color);
-    const r255 = Math.round(col.r * 255), g255 = Math.round(col.g * 255), b255 = Math.round(col.b * 255);
-
-    // Soft glow behind the ship in the player's colour (helps you find it).
-    const glowSprite = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: makeGlowTexture(r255, g255, b255, 0.16), transparent: true,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    }));
-    glowSprite.scale.set(2.6, 2.0, 1);
-    glowSprite.position.set(-0.1, 0, -0.3);
-    group.add(glowSprite);
-
-    // --- Materials ---
-    // Paint is a deeper shade of the player colour: the bright UI colour
-    // blew out to near-white under the key light, so every ship looked alike.
-    // Paint is lit partly from within (emissive) in the player colour, so the
-    // scene lighting and tone mapping can't wash it out to grey.
-    const paint = col.clone().multiplyScalar(0.22);
-    const paintMat = new THREE.MeshStandardMaterial({
-      color: paint, metalness: 0.0, roughness: 0.6, emissive: color, emissiveIntensity: 0.62, envMapIntensity: 0.1,
-      bumpMap: panelTexture, bumpScale: 0.006,
-    });
-    const wingMat = new THREE.MeshStandardMaterial({
-      color: paint, metalness: 0.0, roughness: 0.6, emissive: color, emissiveIntensity: 0.62,
-      bumpMap: panelTexture, bumpScale: 0.004, envMapIntensity: 0.1,
-    });
-    const gunmetal = new THREE.MeshStandardMaterial({
-      color: 0x2a303c, metalness: 0.8, roughness: 0.4, bumpMap: panelTexture, bumpScale: 0.005, envMapIntensity: 0.8,
-    });
+    const idx = Math.max(0, GAME.CONFIG.playerColors.indexOf(color)), D = DESIGNS[idx];
+    const group = new THREE.Group(), col = new THREE.Color(color);
+    const glowSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: makeGlowTexture(Math.round(col.r * 255), Math.round(col.g * 255), Math.round(col.b * 255), 0.16), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    glowSprite.scale.set(2.6, 2.0, 1); glowSprite.position.set(-0.1, 0, -0.3); group.add(glowSprite);
+    const rim = col.clone().lerp(new THREE.Color(0xffffff), 0.35);
+    const coat = (c, glow, base) => { const k = new THREE.Color(c); const m = new THREE.MeshStandardMaterial({ color: k.clone().multiplyScalar(base || 0.22), metalness: 0, roughness: 0.6, emissive: k, emissiveIntensity: glow, envMapIntensity: 0.1, bumpMap: panelTexture, bumpScale: 0.005 }); GAME.shade3D(m, { form: true, rim, rimStrength: 0.26 }); m.toneMapped = false; return m; };
+    const paintMat = coat(col, 0.66), wingMat = coat(col, 0.6), accentMat = coat(col, 0.34, 0.16), secondMat = coat(D.second, new THREE.Color(D.second).getHSL({}).l > 0.6 ? 0.36 : 0.62, 0.2);
+    const gunmetal = GAME.shade3D(new THREE.MeshStandardMaterial({ color: 0x2a303c, metalness: 0.8, roughness: 0.4, bumpMap: panelTexture, bumpScale: 0.005, envMapIntensity: 0.8 }), { rim: 0x9fc4ff, rimStrength: 0.3 });
     const darkMetal = new THREE.MeshStandardMaterial({ color: 0x14171e, metalness: 0.7, roughness: 0.5 });
-    // The camera mostly sees the dorsal plate and wing panels, so they carry
-    // the player's colour too (a darker anodised shade) — otherwise every
-    // ship reads as the same blue-grey under the scene lighting.
-    const accentMat = new THREE.MeshStandardMaterial({
-      color: col.clone().multiplyScalar(0.18), metalness: 0.0, roughness: 0.55,
-      emissive: col, emissiveIntensity: 0.32, bumpMap: panelTexture, bumpScale: 0.005, envMapIntensity: 0.3,
-    });
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: 0x06202c, metalness: 0.3, roughness: 0.05, emissive: 0x2fbfff, emissiveIntensity: 0.22,
-      envMapIntensity: 1.2,
-    });
-    { const rimCol = col.clone().lerp(new THREE.Color(0xffffff), 0.55);
-      for (const mm of [paintMat, wingMat, accentMat]) GAME.shade3D(mm, { form: true, rim: rimCol, rimStrength: 0.4 });
-      GAME.shade3D(gunmetal, { rim: 0x9fc4ff, rimStrength: 0.3 }); }
-    const trimMat = new THREE.MeshBasicMaterial({ color: col });
-    // Player colour must read true: the filmic tone mapping (great for
-    // lasers and explosions) and the blue-tinted scene lights were washing
-    // every ship toward pale blue-grey. The coloured parts skip tone mapping
-    // and get most of their colour from their own glow.
-    for (const m of [paintMat, wingMat, accentMat, trimMat]) m.toneMapped = false;
-
-    // --- Fuselage (flattened in depth so it reads as a sleek fighter) ---
-    const hull = new THREE.Mesh(makeHullGeometry(), paintMat);
-    hull.rotation.z = -Math.PI / 2;
-    hull.scale.z = 0.72;
-    group.add(hull);
-
-    // --- Dorsal armour plate facing the camera ---
-    const armour = new THREE.Mesh(new THREE.ExtrudeGeometry(makeArmourShape(), {
-      depth: 0.05, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.012, bevelSegments: 2,
-    }), accentMat);
-    armour.position.z = 0.1;
-    group.add(armour);
-
-    // --- Canopy: glossy dome on the camera-facing side, near the nose ---
-    const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.12, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), glassMat);
-    canopy.rotation.x = Math.PI / 2;   // dome points toward the camera (+Z)
-    canopy.scale.set(1.9, 0.75, 0.62);
-    canopy.position.set(0.2, 0, 0.13);
-    group.add(canopy);
-    const canopyFrame = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.012, 6, 24), gunmetal);
-    canopyFrame.scale.set(1.9, 0.62, 1);
-    canopyFrame.position.set(0.2, 0, 0.13);
-    group.add(canopyFrame);
-
-    // --- Wings: painted base, gunmetal inset panel, glowing leading edge ---
-    const wingPivots = [];
-    const wingExtrude = { depth: 0.045, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.01, bevelSegments: 1 };
-    for (const sign of [1, -1]) {
-      const wing = new THREE.Mesh(new THREE.ExtrudeGeometry(makeWingShape(sign, false), wingExtrude), wingMat);
-      wing.position.z = -0.03;
-      const inset = new THREE.Mesh(new THREE.ExtrudeGeometry(makeWingShape(sign, true), { depth: 0.02, bevelEnabled: false }), accentMat);
-      inset.position.z = 0.03;
-      // Leading-edge light strip: from wing root to tip.
-      const a = new THREE.Vector2(0.16, 0.08 * sign), b = new THREE.Vector2(-0.3, 0.6 * sign);
-      const len = a.distanceTo(b);
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(len, 0.018, 0.02), trimMat);
-      strip.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, 0.035);
-      strip.rotation.z = Math.atan2(b.y - a.y, b.x - a.x);
-      // Wingtip cannon.
-      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.02, 0.32, 8), gunmetal);
-      barrel.rotation.z = Math.PI / 2;
-      barrel.position.set(-0.22, 0.5 * sign, 0.02);
-      const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), trimMat);
-      muzzle.position.set(-0.06, 0.5 * sign, 0.02);
-      // Dihedral: each wing angles up from the root, so the two wings catch the
-      // light differently and the ship reads as a solid shape, not a flat plate.
-      const wingPivot = new THREE.Group();
-      wingPivot.position.y = 0.07 * sign;
-      for (const part of [wing, inset, strip, barrel, muzzle]) { part.position.y -= 0.07 * sign; wingPivot.add(part); }
-      wingPivot.userData.sign = sign; wingPivots.push(wingPivot);
-      group.add(wingPivot);
-    }
-
-    // --- Engine nacelles at the wing roots ---
-    const nacelleGeo = new THREE.CylinderGeometry(0.065, 0.075, 0.46, 14);
-    nacelleGeo.rotateZ(Math.PI / 2);
-    const intakeGeo = new THREE.TorusGeometry(0.062, 0.014, 6, 16);
-    intakeGeo.rotateY(Math.PI / 2);
-    const nozzleGeo = new THREE.CylinderGeometry(0.075, 0.06, 0.08, 14, 1, true);
-    nozzleGeo.rotateZ(Math.PI / 2);
-    for (const sign of [1, -1]) {
-      const nac = new THREE.Mesh(nacelleGeo, gunmetal);
-      nac.position.set(-0.24, 0.2 * sign, 0.02);
-      const intake = new THREE.Mesh(intakeGeo, trimMat);
-      intake.position.set(-0.01, 0.2 * sign, 0.02);
-      const nozzle = new THREE.Mesh(nozzleGeo, darkMetal);
-      nozzle.position.set(-0.5, 0.2 * sign, 0.02);
-      group.add(nac, intake, nozzle);
-    }
-
-    // --- Main engine nozzle + small tail fins facing the camera ---
-    const mainNozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.085, 0.12, 16, 1, true), darkMetal);
-    mainNozzle.rotation.z = Math.PI / 2;
-    mainNozzle.position.set(-0.58, 0, 0);
-    group.add(mainNozzle);
-    const finShape = new THREE.Shape();
-    finShape.moveTo(0, 0); finShape.lineTo(-0.2, 0); finShape.lineTo(-0.24, 0.13); finShape.lineTo(-0.12, 0.13); finShape.lineTo(0, 0);
-    const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.015, bevelEnabled: false });
-    finGeo.rotateX(Math.PI / 2); // stand the fin up toward the camera
-    for (const sign of [1, -1]) {
-      const fin = new THREE.Mesh(finGeo, wingMat);
-      fin.position.set(-0.3, 0.07 * sign, 0.1);
-      fin.rotation.x = sign * 0.35; // slight outward cant
-      group.add(fin);
-    }
-
-    // --- Engine flames (main + nacelles); length animated by updateShipVisual ---
-    const outerFlameColor = col.clone().lerp(new THREE.Color(0x7fd0ff), 0.5).getHex();
-    const mainFlame = makeFlame(0.9, 0.1, 0xff9a4d);
-    mainFlame.group.position.set(-0.62, 0, 0);
-    const flameTop = makeFlame(0.6, 0.055, outerFlameColor);
-    flameTop.group.position.set(-0.54, 0.2, 0.02);
-    const flameBottom = makeFlame(0.6, 0.055, outerFlameColor);
-    flameBottom.group.position.set(-0.54, -0.2, 0.02);
-    group.add(mainFlame.group, flameTop.group, flameBottom.group);
-
-    // --- Per-player flair (Enhanced look): same fighter, one signature
-    // detail each so pilots can tell ships apart by shape as well as colour.
-    const flair = new THREE.Group();
-    const add = (geo, mat, x, y, z, rx, ry, rz) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx || 0, ry || 0, rz || 0); flair.add(m); return m; };
-    const idx = Math.max(0, GAME.CONFIG.playerColors.indexOf(color));
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x06202c, metalness: 0.3, roughness: 0.05, emissive: 0x2fbfff, emissiveIntensity: 0.22, envMapIntensity: 1.2 });
+    const trimMat = new THREE.MeshBasicMaterial({ color: col.clone().lerp(new THREE.Color(0xffffff), 0.25) }); trimMat.toneMapped = false;
     const both = (fn) => { fn(1); fn(-1); };
-    if (idx === 0) {            // canards by the nose
-      both((sg) => add(new THREE.BoxGeometry(0.16, 0.14, 0.018), wingMat, 0.36, 0.13 * sg, 0.03, 0, 0, -0.5 * sg));
-    } else if (idx === 1) {     // upright wingtip blades
-      both((sg) => { add(new THREE.BoxGeometry(0.26, 0.02, 0.13), accentMat, -0.4, 0.62 * sg, 0.06, 0, 0, 0.12 * sg); add(new THREE.BoxGeometry(0.2, 0.012, 0.02), trimMat, -0.4, 0.635 * sg, 0.13); });
-    } else if (idx === 2) {     // wingtip pods
-      both((sg) => { const g = new THREE.CylinderGeometry(0.035, 0.035, 0.3, 10); g.rotateZ(Math.PI / 2); add(g, gunmetal, -0.36, 0.63 * sg, 0.01); add(new THREE.SphereGeometry(0.036, 10, 8), trimMat, -0.2, 0.63 * sg, 0.01); });
-    } else if (idx === 3) {     // racing stripe + single tall tail fin
-      add(new THREE.BoxGeometry(0.78, 0.035, 0.012), trimMat, 0.0, 0, 0.165);
-      add(new THREE.BoxGeometry(0.2, 0.016, 0.2), wingMat, -0.42, 0, 0.17, 0, -0.35, 0);
-    } else if (idx === 4) {     // forward strakes
-      both((sg) => add(new THREE.BoxGeometry(0.34, 0.07, 0.016), accentMat, 0.16, 0.2 * sg, 0.02, 0, 0, 0.42 * sg));
-    } else if (idx === 5) {     // twin tail booms with a cross-plane
-      both((sg) => { const g = new THREE.CylinderGeometry(0.018, 0.018, 0.34, 8); g.rotateZ(Math.PI / 2); add(g, gunmetal, -0.62, 0.36 * sg, 0.02); });
-      add(new THREE.BoxGeometry(0.07, 0.8, 0.014), wingMat, -0.78, 0, 0.02);
-    } else if (idx === 6) {     // side sponsons with light strips
-      both((sg) => { add(new THREE.BoxGeometry(0.3, 0.07, 0.07), paintMat, 0.02, 0.15 * sg, 0.03); add(new THREE.BoxGeometry(0.24, 0.012, 0.012), trimMat, 0.02, 0.19 * sg, 0.065); });
-    } else {                    // armoured nose plate + wing fences
-      add(new THREE.BoxGeometry(0.2, 0.2, 0.03), gunmetal, 0.42, 0, 0.09, 0, 0.2, Math.PI / 4);
-      both((sg) => add(new THREE.BoxGeometry(0.24, 0.014, 0.07), gunmetal, -0.14, 0.36 * sg, 0.05));
+    const put = (geo, mat, x, y, z, rx, ry, rz, to) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx || 0, ry || 0, rz || 0); (to || group).add(m); return m; };
+    const box = (x, y, z) => new THREE.BoxGeometry(x, y, z), tube = (r0, r1, l, open) => { const g = new THREE.CylinderGeometry(r0, r1, l, 14, 1, !!open); g.rotateZ(Math.PI / 2); return g; };
+    const slab = (pts, sg, d, bev) => new THREE.ExtrudeGeometry(poly(pts, sg), bev ? { depth: d, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.01, bevelSegments: 1 } : { depth: d, bevelEnabled: false });
+
+    // Fuselage
+    let hull;
+    if (D.hull === "box") {
+      hull = new THREE.Group();
+      // Eight-sided cargo body, tapering into a cab, with steel hoops and a band of tape round it.
+      const drum = (r0, r1, l) => { let g = new THREE.CylinderGeometry(r0, r1, l, 8, 1); g.rotateY(Math.PI / 8); g.rotateZ(-Math.PI / 2); g = g.toNonIndexed(); g.computeVertexNormals(); return g; };
+      put(drum(0.215, 0.215, 0.5), paintMat, -0.27, 0, 0, 0, 0, 0, hull);
+      put(drum(0.15, 0.206, 0.42), secondMat, 0.21, 0, 0, 0, 0, 0, hull); put(drum(0.075, 0.15, 0.13), secondMat, 0.485, 0, 0, 0, 0, 0, hull);
+      put(drum(0.2, 0.17, 0.08), gunmetal, -0.53, 0, 0, 0, 0, 0, hull);
+      for (const x of [-0.055, -0.15, -0.3, -0.46]) put(drum(0.232, 0.232, 0.035), gunmetal, x, 0, 0, 0, 0, 0, hull);
+      const tape = new THREE.MeshStandardMaterial({ map: hazardRing, emissiveMap: hazardRing, emissive: 0xffffff, emissiveIntensity: 0.4, color: 0x777777, roughness: 0.7 }); GAME.shade3D(tape, { form: true, rim, rimStrength: 0.15 }); tape.toneMapped = false; D.tape = tape;
+      put(drum(0.221, 0.221, 0.12), tape, -0.225, 0, 0, 0, 0, 0, hull);
+      put(box(0.05, 0.26, 0.07), gunmetal, 0.545, 0, -0.02, 0, 0, 0, hull);
+      for (const q of [0.085, -0.085]) put(new THREE.SphereGeometry(0.026, 10, 8), new THREE.MeshBasicMaterial({ color: 0xfff2c0 }), 0.575, q, 0.015, 0, 0, 0, hull);
+    } else if (D.hull === "bull") {
+      // Deep-chested and faceted: widest at the shoulders, narrowing to a wedge of a head.
+      hull = new THREE.Group();
+      const seg = (r0, r1, l, x, m) => { let g = new THREE.CylinderGeometry(r0, r1, l, 8, 1); g.rotateY(Math.PI / 8); g.rotateZ(-Math.PI / 2); g = g.toNonIndexed(); g.computeVertexNormals(); put(g, m, x, 0, 0, 0, 0, 0, hull); };
+      seg(0.25, 0.19, 0.4, -0.33, paintMat); seg(0.205, 0.25, 0.22, -0.02, paintMat); seg(0.115, 0.205, 0.34, 0.26, paintMat); seg(0.055, 0.115, 0.13, 0.495, secondMat);
+      seg(0.262, 0.262, 0.03, -0.13, gunmetal);
+    } else {
+      hull = new THREE.Mesh(new THREE.LatheGeometry(HULLS[D.hull].map(([r, y]) => new THREE.Vector2(r, y)), 28), paintMat);
+      hull.rotation.z = -Math.PI / 2; hull.scale.z = 0.95;
     }
-    group.add(flair);
+    group.add(hull);
+    // Spine and canopy
+    // The glass is the same on every ship, size and place, so linking and docking line up whoever it is.
+    const cx = 0.2, cl = 1.9, cw = 0.62, cz = { bull: 0.195, std: 0.158, sharp: 0.115, slim: 0.105, needle: 0.085, box: 0.2 }[D.hull];
+    const canopy = put(new THREE.SphereGeometry(0.12, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), glassMat, cx, 0, cz, Math.PI / 2); canopy.scale.set(cl, 0.75, cw);
+    const canopyFrame = put(new THREE.TorusGeometry(0.12, 0.013, 6, 24), gunmetal, cx, 0, cz); canopyFrame.scale.set(cl, cw, 1);
+    if (D.hull !== "box" && D.hull !== "bull") put(slab([[cx - 0.2, 0.05], [-0.42, 0.075], [-0.5, 0]].concat([[-0.42, -0.075], [cx - 0.2, -0.05]]), 1, 0.05, true), accentMat, 0, 0, D.hull === "std" ? 0.145 : 0.1);
 
+    // A sleeve of paint or steel over part of a round hull, following its shape.
+    const prof = HULLS[D.hull], rAt = (x) => { for (let i = 1; i < prof.length; i++) if (x <= prof[i][1]) { const a = prof[i - 1], b = prof[i]; return a[0] + (b[0] - a[0]) * (x - a[1]) / (b[1] - a[1]); } return 0; };
+    const sleeve = (x0, x1, k, mat) => { const pts = []; for (let i = 0; i <= 8; i++) { const x = x0 + (x1 - x0) * i / 8; pts.push(new THREE.Vector2(rAt(x) * k + (x1 >= 0.67 && i === 8 ? 0 : 0.004), x)); } const g = new THREE.LatheGeometry(pts, 28); const m = put(g, mat, 0, 0, 0, 0, 0, -Math.PI / 2); m.scale.z = 0.95; return m; };
+    const K = { put, both, box, tube, slab, sleeve, rAt, group, paintMat, wingMat, accentMat, secondMat, gunmetal, darkMetal, trimMat };
+    // Wings
+    const wingPivots = [], th = D.thick || 0.045;
+    both((sg) => {
+      const w = new THREE.Group(); w.position.y = 0.07 * sg; const inn = new THREE.Group(); inn.position.y = -0.07 * sg; w.add(inn);
+      for (const pts of D.wings) { put(slab(pts, sg, th, true), wingMat, 0, 0, -th * 0.66, 0, 0, 0, inn); put(slab(shrink(pts, 0.7), sg, 0.012), accentMat, 0, 0, th * 0.34 + 0.012, 0, 0, 0, inn); }
+      for (const pts of D.bands) put(slab(pts, sg, 0.014), secondMat, 0, 0, th * 0.34 + 0.02, 0, 0, 0, inn);
+      const [a, b] = D.edge, len = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      put(box(len, 0.018, 0.02), trimMat, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2 * sg, th * 0.34 + 0.02, 0, 0, Math.atan2((b[1] - a[1]) * sg, b[0] - a[0]), inn);
+      if (D.cannon) { put(tube(0.016, 0.02, 0.32), gunmetal, D.cannon[0], D.cannon[1] * sg, 0.03, 0, 0, 0, inn); put(new THREE.SphereGeometry(0.022, 8, 6), trimMat, D.cannon[0] + 0.16, D.cannon[1] * sg, 0.03, 0, 0, 0, inn); }
+      if (D.big) {      // a cannon on each wing: breech, barrel, muzzle brake
+        put(box(0.26, 0.12, 0.13), gunmetal, -0.06, 0.4 * sg, 0.05, 0, 0, 0, inn); put(box(0.16, 0.075, 0.03), paintMat, -0.07, 0.4 * sg, 0.125, 0, 0, 0, inn);
+        put(tube(0.036, 0.042, 0.36), darkMetal, 0.2, 0.4 * sg, 0.05, 0, 0, 0, inn); put(tube(0.056, 0.056, 0.1), gunmetal, 0.4, 0.4 * sg, 0.05, 0, 0, 0, inn);
+        put(tube(0.0575, 0.0575, 0.018), trimMat, 0.375, 0.4 * sg, 0.05, 0, 0, 0, inn); put(tube(0.047, 0.047, 0.03), trimMat, 0.1, 0.4 * sg, 0.05, 0, 0, 0, inn);
+      }
+      if (D.tipRail) { put(tube(0.03, 0.036, 0.62), gunmetal, -0.14, 0.605 * sg, 0.015, 0, 0, 0, inn); put(new THREE.SphereGeometry(0.034, 10, 8), trimMat, 0.17, 0.605 * sg, 0.015, 0, 0, 0, inn); }
+      if (D.hauler) {   // a round tank slung under each stub wing, and a taped plate on the tip
+        const cap = (x) => { const s = put(new THREE.SphereGeometry(0.105, 16, 12), secondMat, x, 0.36 * sg, 0.03, 0, 0, 0, inn); s.scale.x = 0.75; };
+        put(tube(0.105, 0.105, 0.36), secondMat, -0.16, 0.36 * sg, 0.03, 0, 0, 0, inn); cap(0.02); cap(-0.34);
+        for (const x of [-0.05, -0.27]) put(tube(0.112, 0.112, 0.03), gunmetal, x, 0.36 * sg, 0.03, 0, 0, 0, inn);
+        put(tube(0.1085, 0.1085, 0.1), D.tape, -0.16, 0.36 * sg, 0.03, 0, 0, 0, inn);
+        put(box(0.46, 0.05, 0.17), paintMat, -0.2, 0.585 * sg, 0.02, 0, 0, 0, inn); put(box(0.05, 0.055, 0.19), gunmetal, 0.04, 0.585 * sg, 0.02, 0, 0, 0, inn);
+      }
+      if (D.wingKit) D.wingKit(K, sg, inn, th);
+      w.userData.sign = sg; wingPivots.push(w); group.add(w);
+    });
+    // Engines and flames
+    const flames = [], cool = col.clone().lerp(new THREE.Color(0x7fd0ff), 0.5).getHex();
+    if (D.main) { put(tube(D.main * 1.12, D.main * 0.86, 0.12, true), darkMetal, -0.56, 0, 0); const f = makeFlame(D.main > 0.12 ? 1.1 : 0.85, D.main, 0xff9a4d); f.group.position.set(-0.6, 0, 0); group.add(f.group); flames.push(f); }
+    for (const [x, y, l, r] of D.nac) both((sg) => {
+      put(tube(r * 0.9, r, l), gunmetal, x, y * sg, 0.02); put(tube(r, r * 0.82, 0.08, true), darkMetal, x - l / 2 - 0.03, y * sg, 0.02);
+      const t = new THREE.TorusGeometry(r * 0.88, 0.014, 6, 16); t.rotateY(Math.PI / 2); put(t, trimMat, x + l / 2, y * sg, 0.02);
+      const f = makeFlame(r > 0.07 ? 0.75 : 0.55, r * 0.85, D.main ? cool : 0xff9a4d); f.group.position.set(x - l / 2 - 0.06, y * sg, 0.02); group.add(f.group); flames.push(f);
+    });
+    // Tails
+    const finOf = (l, h, sweep) => { const s = new THREE.Shape(); s.moveTo(0, 0); s.lineTo(-l, 0); s.lineTo(-l - sweep * 0.3, h); s.lineTo(-l * 0.55 - sweep * 0.3, h); s.lineTo(0, 0); const g = new THREE.ExtrudeGeometry(s, { depth: 0.018, bevelEnabled: false }); g.translate(0, 0, -0.009); g.rotateX(Math.PI / 2); return g; };
+    if (D.fins === "small") both((sg) => put(finOf(0.2, 0.14, 0.12), wingMat, -0.3, 0.07 * sg, 0.1, sg * 0.35));
+    if (D.fins === "canted") both((sg) => put(finOf(0.24, 0.24, 0.3), secondMat, -0.3, 0.13 * sg, 0.08, sg * -0.5));
+    if (D.fins === "single") put(finOf(0.3, 0.3, 0.4), secondMat, -0.26, 0, 0.12);
+    if (D.fins === "tall") both((sg) => { put(finOf(0.3, 0.34, 0.45), secondMat, -0.28, 0.29 * sg, 0.08, sg * -0.12); });
+    // Signatures
+    if (D.kit) {
+      D.kit(K);
+      // Fatter engines all round: a cowl over each, and a lit ring at the lip.
+      for (const [x, y, l, r] of D.nac) both((sg) => { put(tube(r * 1.16, r * 1.24, l * 0.42), paintMat, x - l * 0.06, y * sg, 0.02); put(tube(r * 1.27, r * 1.27, 0.022), gunmetal, x - l * 0.27, y * sg, 0.02); put(tube(r * 1.06, r * 1.06, 0.016), trimMat, x - l / 2 - 0.012, y * sg, 0.02); });
+      if (D.main) { put(tube(D.main * 1.26, D.main * 1.3, 0.05), gunmetal, -0.525, 0, 0); put(tube(D.main * 1.17, D.main * 1.17, 0.016), trimMat, -0.572, 0, 0); }
+    }
+    if (D.canards) both((sg) => { put(slab(D.canards, sg, 0.02, true), secondMat, 0, 0, 0.02); });
+    if (D.stripe) { both((sg) => put(box(0.42, 0.022, 0.012), secondMat, -0.0 + 0.36, 0.022 * sg, 0.062, 0, 0.13, 0)); }
+    if (D.intakes) both((sg) => { put(box(0.3, 0.075, 0.09), gunmetal, -0.05, 0.155 * sg, 0.04); put(box(0.02, 0.06, 0.07), trimMat, 0.105, 0.155 * sg, 0.04); });
+    if (D.big) {
+      both((sg) => {
+        // Shoulder armour, lapped back over itself.
+        [[0.1, 0.225, 0.13, secondMat], [-0.08, 0.245, 0.15, paintMat], [-0.26, 0.24, 0.13, secondMat]].forEach(([x, y, z, m]) => put(slab([[0.13, -0.02], [0.08, 0.075], [-0.1, 0.095], [-0.13, 0], [-0.1, -0.075], [0.08, -0.07]], sg, 0.045, true), m, x, y * sg, z, -0.5 * sg, 0, 0));
+        // Horns: a steel ram either side of the nose, lit along the inside.
+        put(slab([[0.67, 0.085], [0.5, 0.2], [0.2, 0.265], [0.12, 0.2], [0.36, 0.165], [0.54, 0.07]], sg, 0.1, true), gunmetal, 0, 0, -0.03);
+        put(box(0.2, 0.014, 0.016), trimMat, 0.46, 0.135 * sg, 0.085, 0, 0, -0.55 * sg);
+        for (const x of [-0.36, -0.42, -0.48]) put(box(0.022, 0.085, 0.02), trimMat, x, 0.085 * sg, 0.192 - (x + 0.36) * -0.2, 0, 0, 0.25 * sg);
+      });
+      put(slab([[-0.02, 0.045], [-0.3, 0.07], [-0.5, 0.045], [-0.5, -0.045], [-0.3, -0.07], [-0.02, -0.045]], 1, 0.05, true), gunmetal, 0, 0, 0.215);
+      put(slab([[0, 0.03], [-0.16, 0.05], [-0.2, 0.0], [-0.16, -0.05], [0, -0.03]], 1, 0.02, true), secondMat, -0.1, 0, 0.27);
+    }
+    if (D.hauler) { put(new THREE.SphereGeometry(0.024, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff7a1a }), -0.375, 0, 0.215); put(tube(0.01, 0.01, 0.12), gunmetal, 0.62, 0.1, -0.02); }
 
-    // 3/4 view: the whole hull is tipped back a little so you see its top and
-    // its near side instead of a flat plan view. Lives in an inner group, so
-    // the banking / dodge rotations on the outer mesh work exactly as before.
+    wingPivots.forEach((w, i) => bake(w, idx + "w" + i, new Set()));
     const tilt = new THREE.Group();
     for (const ch of group.children.slice()) if (ch !== glowSprite) tilt.add(ch);
+    bake(tilt, idx + "b", new Set([canopy, canopyFrame, ...wingPivots, ...flames.map((f) => f.group)]));
     group.add(tilt);
-    // New look only: tilt, wing dihedral, rounder hull and flair. Original: flat, as before.
-    GAME.Gfx.onChange((mode) => {
-      const on = mode !== "classic";
-      flair.visible = on;
-      if (!tilt.userData.flat) tilt.rotation.x = on ? -GAME.CONFIG.shipTilt : 0;
-      for (const wp of wingPivots) wp.rotation.x = on ? wp.userData.sign * 0.3 : 0;
-      hull.scale.z = on ? 0.95 : 0.72;
-    });
-
+    GAME.Gfx.onChange((mode) => { const on = mode !== "classic"; if (!tilt.userData.flat) tilt.rotation.x = on ? -GAME.CONFIG.shipTilt : 0; for (const wp of wingPivots) wp.rotation.x = on ? wp.userData.sign * 0.3 : 0; });
     group.scale.setScalar(GAME.CONFIG.shipVisualScale);
-    return {
-      mesh: group, tilt, wingPivots, canopy: [canopy, canopyFrame],
-      glowSprite,
-      materials: [paintMat, wingMat],
-      flames: [mainFlame, flameTop, flameBottom],
-    };
+    return { mesh: group, tilt, wingPivots, canopy: [canopy, canopyFrame], glowSprite, materials: [paintMat, wingMat], flames };
   }
 
   // Engine flames stretch with throttle (0 idle .. 1 full speed) and flicker.
@@ -5263,21 +5351,66 @@ GAME.CONFIG = {
   // Everything this machine can be driven with, rolled into one. A guest
   // sends this: it has no idea whether the person at the other end is on a
   // keyboard, a phone's thumbsticks or a pad, and it shouldn't need to.
-  let inHand = GAME.isTouch ? "touch" : "keyboard";    // what they last flew with: tips name its buttons
-  function sampleLocal() {
-    const sources = ["keyboard"];
-    if (GAME.isTouch) sources.push("touch");
-    for (const i of connectedGamepadIndices()) sources.push(i);
-    const out = { mx: 0, my: 0, ax: 0, ay: 0, f: 0, sp: 0, g: 0, r: 0, d: 0, c: 0, w: 0, y: 0, j: 0, b: 0, dp: 0, fr: 0 };
-    for (const src of sources) {
-      const one = sampleInput(src);
-      if (Math.hypot(one.mx, one.my) > 0.3 || one.c || one.g || one.r || one.sp || one.d) inHand = src;
-      if (Math.hypot(one.mx, one.my) > Math.hypot(out.mx, out.my)) { out.mx = one.mx; out.my = one.my; }
-      if (Math.hypot(one.ax, one.ay) > Math.hypot(out.ax, out.ay)) { out.ax = one.ax; out.ay = one.ay; }
-      if (one.dp) out.dp = one.dp;
-      for (const k of ["f", "fr", "sp", "g", "r", "d", "c", "w", "y", "j", "b"]) if (one[k]) out[k] = 1;
+  //
+  // More than one person can be playing at a joining machine, each with a ship
+  // of their own. A seat is one of them and the controls they hold. The first
+  // seat takes whatever is used first; after that, pressing join on something
+  // nobody is holding brings up another ship. If the only player here puts
+  // their controls down and picks up others, the new ones take over.
+  const homeDev = () => (GAME.isTouch ? "touch" : "keyboard");
+  const SWAP_AFTER = 6000;
+  let seats = [], seatN = 0, joinWas = new Map(), backWas = new Map(), nudge = 0, nudgeT = 0;
+  function openSeats(sources) {
+    seats = []; seatN = 0; joinWas = new Map(); backWas = new Map();
+    for (const src of sources.length ? sources : [null]) {
+      const devs = new Set(src === null ? (GAME.isTouch ? ["touch"] : []) : [src]);
+      if (src !== null && src === pairOwner && pairPartner !== null) devs.add(pairPartner);
+      seats.push({ n: seatN++, devs, at: src === null ? 0 : performance.now(), dev: src === null ? homeDev() : src, gone: 0 });
     }
-    return out;
+    for (const d of localDevices()) { joinWas.set(d, true); backWas.set(d, true); }   // the press that got us here isn't another player
+  }
+  const localDevices = () => ["keyboard", ...(GAME.isTouch ? ["touch"] : []), ...connectedGamepadIndices()];
+  const dropSeat = (n) => { if (n > 0) seats = seats.filter((q) => q.n !== n); };
+  const pickNudge = (dir) => { nudge = dir; nudgeT = 3; };     // the arrows on the screen, for the first seat
+  function sampleSeats() {
+    if (!seats.length) openSeats([]);
+    const t = performance.now(), blank = () => ({ mx: 0, my: 0, ax: 0, ay: 0, f: 0, sp: 0, g: 0, r: 0, d: 0, c: 0, w: 0, y: 0, j: 0, b: 0, dp: 0, fr: 0, pl: 0, pr: 0 });
+    const out = new Map(seats.map((q) => [q.n, blank()])), devices = localDevices(), menu = document.body.dataset.state === "MENU";
+    for (const d of devices) {
+      const one = sampleInput(d), press = one.j && !joinWas.get(d), back = one.b && !backWas.get(d); joinWas.set(d, !!one.j); backWas.set(d, !!one.b);
+      const busy = Math.hypot(one.mx, one.my) > 0.3 || Math.hypot(one.ax, one.ay) > 0.4 || one.f && d !== "touch" || one.c || one.g || one.r || one.sp || one.d || one.pl || one.pr;
+      const first = seats[0]; let seat = seats.find((q) => q.devs.has(d));
+      if (!seat && (busy || press)) {
+        const pairs = GAME.isTouch && (d === "touch" || (typeof d === "number" && first.devs.has("touch") && ![...first.devs].some((q) => typeof q === "number")));
+        if (!first.devs.size || pairs) { first.devs.add(d); seat = first; }
+        else if (seats.length === 1 && !press && t - first.at > SWAP_AFTER) { first.devs = new Set([d]); seat = first; }
+        else if (press) {
+          if (GAME.Net.partyFull()) GAME.banner && GAME.banner("PARTY IS FULL", "eight pilots is the most", "warn");
+          else { seat = { n: seatN++, devs: new Set([d]), at: t, dev: d, gone: 0 }; seats.push(seat); out.set(seat.n, blank()); GAME.Audio.pickup && GAME.Audio.pickup(); }
+        }
+      }
+      if (!seat) continue;
+      if (busy || press) { seat.at = t; seat.dev = d; }
+      if (menu && back && seat.n > 0) { dropSeat(seat.n); out.delete(seat.n); continue; }
+      const o = out.get(seat.n);
+      if (Math.hypot(one.mx, one.my) > Math.hypot(o.mx, o.my)) { o.mx = one.mx; o.my = one.my; }
+      if (Math.hypot(one.ax, one.ay) > Math.hypot(o.ax, o.ay)) { o.ax = one.ax; o.ay = one.ay; }
+      if (one.dp) o.dp = one.dp;
+      for (const k of ["f", "fr", "sp", "g", "r", "d", "c", "w", "y", "j", "b", "pl", "pr"]) if (one[k]) o[k] = 1;
+    }
+    // A pad that was unplugged, or ran flat: its ship goes after a while.
+    for (const q of seats.slice(1)) {
+      if ([...q.devs].some((d) => devices.includes(d))) q.gone = 0;
+      else if (!q.gone) q.gone = t; else if (t - q.gone > 10000) { dropSeat(q.n); out.delete(q.n); }
+    }
+    if (nudgeT > 0) { nudgeT--; out.get(seats[0].n)[nudge < 0 ? "pl" : "pr"] = 1; }
+    return [...out];
+  }
+  // Going through the ships on the title screen: Q / E, or the shoulder buttons.
+  function isPickHeld(source, dir) {
+    const r = R(source); if (r) return !!(dir < 0 ? r.pl : r.pr);
+    if (source === "keyboard") return !!keys[dir < 0 ? "KeyQ" : "KeyE"];
+    return typeof source === "number" && padButton(source, dir < 0 ? 4 : 5);
   }
 
   function sampleInput(source) {
@@ -5289,7 +5422,8 @@ GAME.CONFIG = {
       d: isDodgeHeldRaw(source) ? 1 : 0, c: isConnectHeldRaw(source) ? 1 : 0,
       w: isSwapHeldRaw(source) ? 1 : 0, y: isFindHeldRaw(source) ? 1 : 0,
       dp: typeof source === "number" ? [12, 13, 14, 15].find((i) => padButton(source, i)) || 0 : 0,
-      j: isJoinHeldRaw(source) ? 1 : 0, b: typeof source === "number" && isBackHeldRaw(source) ? 1 : 0,
+      pl: isPickHeld(source, -1) ? 1 : 0, pr: isPickHeld(source, 1) ? 1 : 0,
+      j: isJoinHeldRaw(source) ? 1 : 0, b: source !== "touch" && isBackHeldRaw(source) ? 1 : 0,
     };
   }
 
@@ -5496,13 +5630,13 @@ GAME.CONFIG = {
     isJoinPressedEdge, isBackPressedEdge, connectedGamepadIndices, isKeyPressedEdge,
     getAim: bothVector(getAim), isSpecialPressedEdge: bothBool(isSpecialPressedEdge),
     isSpecialHeld: bothBool(isSpecialHeldRaw),
-    setRemote, clearRemote, remotePad, sample: sampleInput, sampleLocal, isRemote: (src) => remoteInput.has(src),
+    setRemote, clearRemote, remotePad, sample: sampleInput, sampleSeats, openSeats, closeSeats: () => { seats = []; }, dropSeat, pickNudge, isPickHeld, seats: () => seats, isRemote: (src) => remoteInput.has(src),
     isSwapPressedEdge: bothBool(isSwapPressedEdge), isConnectPressedEdge: bothBool(isConnectPressedEdge), isConnectHeld: bothBool(isConnectHeldRaw),
     isPausePressedEdge,
     isGrappleHeld: bothBool(isGrappleHeld), isReelHeld: bothBool(isReelHeld),
     isReelPressedEdge: bothBool(isReelPressedEdge), isGrapplePressedEdge: bothBool(isGrapplePressedEdge),
     absorbJoin, clearPair, pollActivity, padPreferred, ownerOf,
-    deviceInHand: () => inHand,
+    deviceInHand: () => (seats.length ? seats[0].dev : homeDev()),
     pairedWith: () => (pairOwner === null ? null : [pairOwner, pairPartner]),
   };
 })();
@@ -6213,20 +6347,21 @@ GAME.CONFIG = {
     }
     updateJets(GAME.frameDt());
     // Tips meant for this player: linking up, and healing on the hook.
-    const own = list.find((q) => q.id === GAME.Net.myShipId());
-    GAME.Formations.mirrorCue(own ? own.lk : 0);
-    if (own && own.hl) GAME.showHealHint(own.hl, GAME.Input.deviceInHand());
+    const crew = GAME.Net.myShips();
+    GAME.Formations.mirrorCue(crew.map((q) => ({ id: q.id, dev: q.dev, on: q.ship.lk })));
+    for (const q of crew) if (q.ship.hl) GAME.showHealHint(q.ship.hl, q.dev);
     const laterById = new Map((listB || []).map((q) => [q.id, q]));
     for (const snap of list) {
       let p = players.find((q) => q.id === snap.id);
+      if (p && p.look !== snap.sk) { removePlayer(p); p = null; }      // that number belongs to somebody else now
       if (!p) {
-        p = createPlayer("net-view:" + snap.id, snap.id);
+        p = createPlayer("net-view:" + snap.id, snap.id, snap.sk);
         p.puppet = true;
       }
       p.puppet = true;
       p.botView = !!snap.bt;
       const nxt = laterById.get(snap.id) || snap;
-      if (snap.id === GAME.Net.myShipId()) {
+      if (crew.some((q) => q.id === snap.id)) {
         // Your own ship is drawn from the very newest word we have, rather
         // than the delayed pair: everyone else can be a little behind without
         // it mattering, but your own ship being behind means steering into a
@@ -6266,10 +6401,49 @@ GAME.CONFIG = {
     }
   }
 
-  function createPlayer(source, wantId) {
+  // Which ship is whose. Each design has its own colour, so no two players can
+  // have the same one: a pick holds if it's free, and anyone else gets the next
+  // free ship in order. Picks are by seat; what was flown last is remembered on
+  // this machine, first player's first.
+  GAME.Hangar = (() => {
+    const N = CONFIG.playerColors.length, KEY = "superShipShooters.ships", picks = new Map(), likes = new Map();
+    let saved = [];
+    try { const v = JSON.parse(localStorage.getItem(KEY) || "[]"); if (Array.isArray(v)) saved = v.filter((q) => q >= 0 && q < N).slice(0, N); } catch (e) {}
+    const next = (used, from) => { for (let i = 0; i < N; i++) { const q = ((from || 0) + i) % N; if (!used.has(q)) return q; } return (from || 0) % N; };
+    return {
+      count: N, names: GAME.shipDesigns.map((d) => d.name), saved: () => saved.slice(),
+      remember(n, look) { if (saved[n] === look || n >= N) return; for (let i = saved.length; i < n; i++) saved[i] = i; saved[n] = look; try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {} },
+      like(source, look) { if (look >= 0 && look < N) likes.set(source, look); },
+      // Someone starting to fly: their pick, or the next one free.
+      take(source, used) { const p = picks.get(source); return p !== undefined && !used.has(p) ? p : next(used); },
+      // The title screen's list, in order: everyone gets a ship; bots what's left.
+      settle(entries) {
+        const used = new Set(), here = new Set(entries.map((e) => e.source).filter((q) => q !== undefined));
+        for (const k of [...picks.keys()]) if (!here.has(k)) picks.delete(k);
+        let n = 0;
+        // Those who already have one keep it, before anybody new chooses.
+        for (const e of entries) if (!e.bot && picks.has(e.source) && !used.has(picks.get(e.source))) used.add(e.look = picks.get(e.source));
+        for (const e of entries) if (!e.bot) {
+          const mine = e.remote ? likes.get(e.source) : saved[n]; if (!e.remote) e.nth = n++;
+          if (e.look === undefined) { e.look = mine !== undefined && !used.has(mine) ? mine : next(used); used.add(e.look); picks.set(e.source, e.look); }
+        }
+        for (const e of entries) if (e.bot) used.add(e.look = next(used));
+      },
+      cycle(entries, e, dir) {
+        const used = new Set(entries.filter((q) => !q.bot && q !== e).map((q) => q.look));
+        for (let i = 1; i <= N; i++) { const q = (e.look + dir * i + N * i) % N; if (!used.has(q)) { picks.set(e.source, q); if (e.nth !== undefined) GAME.Hangar.remember(e.nth, q); return q !== e.look; } }
+        return false;
+      },
+    };
+  })();
+
+  function createPlayer(source, wantId, wantLook) {
+    // Eight ships is all there is: a person takes a bot's place.
+    if (!wantId && players.length >= CONFIG.playerColors.length && !GAME.isBot(source)) GAME.Bots.remove();
     let id = wantId || 1;
     while (!wantId && players.some((p) => p.id === id)) id++;
-    const color = CONFIG.playerColors[(id - 1) % CONFIG.playerColors.length];
+    const look = wantLook !== undefined ? wantLook : GAME.Hangar.take(source, new Set(players.map((p) => p.look)));
+    const color = CONFIG.playerColors[look % CONFIG.playerColors.length];
     const obj = GAME.buildShip(color);
     GAME.scene.add(obj.mesh);
 
@@ -6282,7 +6456,7 @@ GAME.CONFIG = {
     GAME.scene.add(ring);
 
     const player = {
-      id, source, color, obj, ring,
+      id, source, color, look, obj, ring,
       velocity: new THREE.Vector2(0, 0),
       lives: CONFIG.startingLives,
       hp: CONFIG.maxHealth,
@@ -6316,7 +6490,9 @@ GAME.CONFIG = {
   }
 
   function join(source) {
-    if (!joinedSources.has(source)) createPlayer(source);
+    if (joinedSources.has(source)) return;
+    if (players.length >= CONFIG.playerColors.length && !players.some((p) => /^bot/.test(p.source))) return;   // eight people is the most
+    createPlayer(source);
   }
 
   // The same pilot, on a different set of controls.
@@ -7734,10 +7910,12 @@ GAME.CONFIG = {
     el.style.top = (scr.y - 28) + "px";
   }
   // Guest side: the host says when there is someone close enough to link to.
-  function mirrorCue(on) {                               // 1: could link up, 2: could take another bot aboard
+  function mirrorCue(crew) {                             // 1: could link up, 2: could take another bot aboard
     hideAllPrompts();
-    const me = on && GAME.Players.list().find((p) => p.id === GAME.Net.myShipId());
-    if (me && me.state === "ALIVE") showPrompt(me, on === 2 ? addLabelFor(GAME.Input.deviceInHand()) : connectLabelFor(GAME.Input.deviceInHand()));
+    for (const q of crew) {
+      const me = q.on && GAME.Players.list().find((p) => p.id === q.id);
+      if (me && me.state === "ALIVE") showPrompt(me, q.on === 2 ? addLabelFor(q.dev) : connectLabelFor(q.dev));
+    }
   }
   function connectLabelFor(source) {
     if (source === "keyboard") return "Connect [E]";
@@ -16092,9 +16270,9 @@ GAME.CONFIG = {
     // answers, and what it does is ask the host — which is also what stops
     // one player spending another's artifacts.
     if (GAME.Net.isGuest()) {
-      if (p.id !== GAME.Net.myShipId()) return;
+      if (!GAME.Net.isMine(p.id)) return;
       s.cursor = idx; render(s);             // the rest comes back from the host
-      GAME.Net.sendBuy(idx, pickIdx);
+      GAME.Net.sendBuy(idx, pickIdx, p.id);
       return;
     }
     s.cursor = idx;
@@ -16228,8 +16406,8 @@ GAME.CONFIG = {
     }
     html += '<p class="fp-desc">' + desc + "</p>";
     // Buying isn't leaving: say how to finish, in terms of what they're holding.
-    const here = s.cursor === ROWS.length - 1, mine = GAME.Net.isGuest() ? p.id === GAME.Net.myShipId() : !GAME.isBot(p.source) && !GAME.Input.isRemote(p.source);
-    const held = GAME.Net.isGuest() ? GAME.Input.deviceInHand() : p.source, key = held === "keyboard" ? "Enter" : "A", tap = held === "touch";
+    const here = s.cursor === ROWS.length - 1, mine = GAME.Net.isGuest() ? GAME.Net.isMine(p.id) : !GAME.isBot(p.source) && !GAME.Input.isRemote(p.source);
+    const held = GAME.Net.isGuest() ? GAME.Net.deviceFor(p.id) : p.source, key = held === "keyboard" ? "Enter" : "A", tap = held === "touch";
     const others = forge ? [...forge.sessions.values()].filter((q) => !q.ready && q !== s).map((q) => "P" + q.player.id) : [];
     const how = !mine ? (s.ready ? "" : "Still choosing") : s.ready ? (others.length ? "Waiting for " + others.join(", ") : "Here we go") : tap ? "Tap here when you're finished" : here ? "Press " + key + " to continue" : "When you're finished: go down to here, then press " + key;
     const nudge = mine && !s.ready && (s.history.length > 0 || !canBuy(s));
@@ -16381,7 +16559,7 @@ GAME.CONFIG = {
         if (mark !== s.netMark) {
           const moved = s.wasAt !== s.cursor; s.wasAt = s.cursor;
           s.netMark = mark; render(s);
-          if (moved && p.id === GAME.Net.myShipId()) { const sel = s.el.querySelector(".sel"); if (sel) sel.scrollIntoView({ block: "nearest" }); }
+          if (moved && GAME.Net.isMine(p.id)) { const sel = s.el.querySelector(".sel"); if (sel) sel.scrollIntoView({ block: "nearest" }); }
         }
       }
       checkDone();                           // keeps "Waiting for…" honest
@@ -16760,7 +16938,7 @@ GAME.CONFIG = {
       // The word: on the pilot's own screen, with their own buttons.
       if (ready && !L.told) { L.told = true; L.show = 5; } if (!ready) L.told = false;
       L.show = Math.max(0, (L.show || 0) - dt); if (ready && L.show <= 0 && (L.again = (L.again || 0) + dt) > 7) { L.again = 0; L.show = 3; }
-      const mine = GAME.Net.isGuest() ? f.pilot.id === GAME.Net.myShipId() : !GAME.isBot(f.pilot.source) && !GAME.Input.isRemote(f.pilot.source), src = GAME.Net.isGuest() ? GAME.Input.deviceInHand() : f.pilot.source;
+      const mine = GAME.Net.isGuest() ? GAME.Net.isMine(f.pilot.id) : !GAME.isBot(f.pilot.source) && !GAME.Input.isRemote(f.pilot.source), src = GAME.Net.isGuest() ? GAME.Net.deviceFor(f.pilot.id) : f.pilot.source;
       const up = ready && L.show > 0 && document.body.dataset.state === "PLAYING"; L.el.style.display = up ? "block" : "none";
       if (up) {
         const text = "MAIN GUN READY" + (mine ? " · " + (LABEL[src] || "LT + RT") : ""); if (L.el.textContent !== text) L.el.textContent = text;
@@ -17571,7 +17749,7 @@ GAME.CONFIG = {
     else if (document.body.dataset.state === "MENU") root = document.body;   // title bits live in a few places
     if (!root) return [];
     const sel = root === document.body
-      ? "#menu-main button, #menu-squad button, #fs-corner"
+      ? "#menu-main button, #menu-squad button:not([data-pick]), #fs-corner"
       : "button";
     return Array.from(root.querySelectorAll(sel)).filter((el) => !el.hidden && visible(el));
   }
@@ -17792,16 +17970,20 @@ GAME.CONFIG = {
     lobby = entries.slice(0, ships.length);
     // Seats shuffle along when somebody joins or leaves: take your place in the air with you.
     const was = new Map(ships.filter((s) => s.joined && s.seat).map((s) => [s.seat, { ox: s.ox, oy: s.oy, vx: s.vx, vy: s.vy, spin: s.spin, spinDir: s.spinDir }]));
+    // Each entry names the ship it flies, so ship i goes to whoever picked it.
+    const slotOf = (i) => lobby.findIndex((e) => e.look === i);
     ships.forEach((s, i) => {
-      const seat = lobby[i] ? lobby[i].seat || "bot" + i : null;
+      const at = slotOf(i), seat = at >= 0 ? lobby[at].seat || "bot" + at : null;
       if (seat === s.seat) return;
       s.seat = seat; park(s); if (was.has(seat)) Object.assign(s, was.get(seat));
     });
     ships.forEach((s, i) => {
-      const e = lobby[i];
+      const at = slotOf(i), e = lobby[at];
       const was = s.joined;
-      s.joined = !!e; s.slot = e ? i : -1;
-      s.label = e ? "P" + (i + 1) + (e.bot ? "<small>BOT</small>" : e.you ? "<small>YOU</small>" : e.remote ? "<small>ONLINE</small>" : "") : "";
+      s.joined = !!e; s.slot = at;
+      // Coming up from the back of the fleet takes a while; a ship just picked is already on its way.
+      if (s.joined && !was && !e.bot && s.base && s.base.z < -30 && t > 2) s.base.z = -30;
+      s.label = e ? "P" + (at + 1) + (e.bot ? "<small>BOT</small>" : e.you ? "<small>YOU</small>" : e.remote ? "<small>ONLINE</small>" : "<small>‹ " + GAME.Hangar.names[i] + " ›</small>") : "";
       if (s.joined && !was) GAME.Effects && GAME.Audio.pickup && GAME.Audio.pickup();
     });
   }
@@ -17825,7 +18007,7 @@ GAME.CONFIG = {
   }
   const room = () => ({ x: 5.4 * Math.min(1.9, camera.aspect), top: 3.6, low: -5.1 });
   function fly(i, inp, dt) {
-    const s = ships[i]; if (!s || !s.joined || launching) return;
+    const s = ships.find((q) => q.slot === i); if (!s || !s.joined || launching) return;
     const near = nearSpot(s), R = room();
     s.vx += (inp.x * 9 - s.vx) * Math.min(1, dt * 6); s.vy += (inp.y * 7 - s.vy) * Math.min(1, dt * 6);
     s.ox += s.vx * dt; s.oy += s.vy * dt;
@@ -17840,10 +18022,10 @@ GAME.CONFIG = {
     }
   }
   const q2 = (v) => Math.round(v * 100) / 100;
-  function net() { return ships.filter((s) => s.joined).map((s) => [s.seat, q2(s.ox), q2(s.oy), q2(s.vx), q2(s.vy), q2(s.spin), s.spinDir, s.shots]); }
+  function net() { return ships.filter((s) => s.joined).sort((p, q) => p.slot - q.slot).map((s) => [s.seat, q2(s.ox), q2(s.oy), q2(s.vx), q2(s.vy), q2(s.spin), s.spinDir, s.shots, s.i]); }
   function mirror(rows, dt) {
     rows.forEach((r, i) => {
-      const s = ships[i]; if (!s || !s.joined) return;
+      const s = ships.find((q) => q.slot === i); if (!s || !s.joined) return;
       const k = Math.min(1, dt * 18);
       s.ox += (r[1] - s.ox) * k; s.oy += (r[2] - s.oy) * k; s.vx = r[3]; s.vy = r[4];
       if (r[5] > 0 && s.spin <= 0 && r[5] > 0.5) { s.spin = r[5]; s.spinDir = r[6]; }
@@ -17946,7 +18128,11 @@ GAME.CONFIG = {
     for (const s of ships) s.tag.style.opacity = 0;
     flashEl.style.transition = "opacity 0.6s ease"; flashEl.style.opacity = 0; // flash fades into the level
   }
-  GAME.Title = { scene, camera, show, hide, update, setLobby, launch, fly, net, mirror, ships: () => ships, isLaunching: () => launching > 0 };
+  function warm() {
+    const m = new THREE.Mesh(boltGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })); m.material.toneMapped = false; scene.add(m);
+    GAME.warmView(scene, camera); scene.remove(m);
+  }
+  GAME.Title = { warm, scene, camera, show, hide, update, setLobby, launch, fly, net, mirror, ships: () => ships, isLaunching: () => launching > 0 };
 })();
 
 
@@ -18289,7 +18475,7 @@ GAME.CONFIG = {
 
   function update(dt) {
     wall += dt; const size = GAME.renderer.getSize(new THREE.Vector2()), C = S.camera;
-    dt = Math.min(dt, 0.05); scene(dt); const d = dt * slow; t += d;
+    dt = hold-- > 0 ? 0 : Math.min(dt, 0.05); scene(dt); const d = dt * slow; t += d;
     // Space goes by: the wind when the camera is keeping up, its own speed when it isn't.
     const e = C.position, p = S.stars.geometry.attributes.position, own = S.cut || d < 0.0001 ? V(0, 0, 0) : S.eyeNow.clone().sub(S.eye).multiplyScalar(1 / Math.max(d, 0.001));
     const fx = speed + (speed < 1 ? own.x : 0), fy = speed < 1 ? own.y : 0, fz = speed < 1 ? own.z : 0, fl = Math.hypot(fx, fy, fz) || 1, len = clamp(fl * 0.016, 0.25, 26) / fl;
@@ -18326,8 +18512,22 @@ GAME.CONFIG = {
   for (const ev of ["keydown", "pointerdown"]) window.addEventListener(ev, press, true);
   for (const ev of ["click", "keyup", "touchstart", "pointerup"]) window.addEventListener(ev, (e) => { if (on && ev !== "touchstart") GAME.Audio.ctxInfo(); if (on && onFs(e)) return; if (on || performance.now() - endedAt < 600) { e.stopImmediatePropagation(); if (e.cancelable && ev !== "touchstart") e.preventDefault(); } }, true);
   let endedAt = -1e9, presses = 0;
+  // Everything the film will ever show, drawn once out of sight before it
+  // starts. Each new thing used to be made ready the first time the camera
+  // saw it, which held the picture still: at the start, and again as the
+  // ships joined up.
+  function warm() {
+    if (S) return;
+    build();
+    const loud = GAME.Audio; GAME.Audio = null;
+    try { boom(V(0, 0, 0), 1); shoot(V(0, 0, 0), V(1, 0, 0), 0xffffff); puff(V(0, 0, 0), 0xffffff, 1, 1); } catch (e) {}
+    GAME.Audio = loud; shake = 0;
+    S.camera.position.set(-12, 5, 14); S.camera.lookAt(0, 0, 0); GAME.warmView(S.scene, S.camera);
+    for (const b of S.bolts) S.scene.remove(b.g); for (const b of S.bursts) S.scene.remove(b.pts, b.core, b.fire, b.ring); for (const q of S.puffs) S.scene.remove(q.s); S.bolts = []; S.bursts = []; S.puffs = []; S.blast.intensity = 0;
+  }
+  let hold = 0;
   function play() {
-    if (!S) build();
+    warm(); hold = 3;                                     // let the first pictures land before the clock runs
     on = true; t = wall = 0; presses = 0; padWas = true; done = new Set(); shake = 0; shot = -1; for (const c of [...S.crew, ...S.foes, S.boss]) { c.alive = true; c.lean = undefined; } for (const c of S.crew) GAME.foldWings(c.obj, 0, 0); for (const L of S.trails) L.at = null;
     el.hidden = false; el.className = ""; void el.offsetWidth; el.className = "on"; white.style.opacity = 0; document.body.classList.add("intro");
   }
@@ -18340,7 +18540,7 @@ GAME.CONFIG = {
   }
   // Automated checks drive the menu directly, so the film stays out of their way.
   const want = params.get("intro") === "1" || (params.get("intro") !== "0" && !navigator.webdriver && params.get("net") !== "local");
-  GAME.Intro = { play, stop, update, running: () => on, wanted: () => want, view: () => [S.scene, S.camera], at: (v) => { if (v !== undefined) t = v; return t; }, cast: () => S };
+  GAME.Intro = { play, warm, stop, update, running: () => on, wanted: () => want, view: () => [S.scene, S.camera], at: (v) => { if (v !== undefined) t = v; return t; }, cast: () => S };
 })();
 
 
@@ -19381,7 +19581,7 @@ GAME.CONFIG = {
 // that will make a long-distance game feel good rather than merely work.
 // ===========================================================================
 (function () {
-  const PROTOCOL = 7;                       // bump on any change to the messages
+  const PROTOCOL = 8;                       // bump on any change to the messages
   const PREFIX = "superships-v1-";
   const CODE_CHARS = "ACDEFGHJKMNPQRTUVWXY349";   // no look-alikes
   const SNAPSHOT_HZ = 30;
@@ -19636,7 +19836,7 @@ GAME.CONFIG = {
   function shipState(p) {
     const m = p.obj.mesh.position;
     return { id: p.id, sr: p.source, x: r3(m.x), y: r3(m.y), hp: p.hp, st: p.state,
-             c: p.color, rz: r3(p.obj.mesh.rotation.z), lv: p.lives, as: p.asking ? 1 : 0, bt: GAME.isBot(p.source) ? 1 : 0,
+             c: p.color, sk: p.look, rz: r3(p.obj.mesh.rotation.z), lv: p.lives, as: p.asking ? 1 : 0, bt: GAME.isBot(p.source) ? 1 : 0,
              lk: p.linkCue === 2 ? 2 : p.linkCue ? 1 : 0, hl: p.healCue && performance.now() - p.healCue.at < 250 ? p.healCue.id : 0,
              ar: p.artifacts || 0, up: p.upg, wp: (p.weapons || []).map((w) => ({ t: w.type, a: w.ammo })),
              sp: GAME.Weapons.shipSpecials(p), an: GAME.Weapons.shipAnim(p) };
@@ -19706,6 +19906,28 @@ GAME.CONFIG = {
   }
 
   // --- host ---------------------------------------------------------------
+  // One connection can bring several pilots. The first is the peer's own slot;
+  // the rest hang off it, by the number their machine gave them.
+  const slotsOf = (q) => [q.slot, ...(q.more ? q.more.values() : [])];
+  const allSlots = () => [...peers.values()].flatMap(slotsOf);
+  const seatWho = (q, n) => (q.who ? q.who + (n ? "#" + n : "") : null);
+  const joinedText = () => { const n = allSlots().length; return n ? n + " joined" : "waiting for a friend"; };
+  function takeSeats(peer, from, list) {
+    const here = new Set();
+    for (const [n, inp] of list) {
+      let slot = n ? peer.more.get(n) : peer.slot;
+      if (!slot) {
+        if (GAME.Net.humans() >= 8) { sendOne(from, { t: "full", n }); continue; }
+        slot = peer.slot + "#" + n;
+        if (peer.likes && peer.likes[n] !== undefined) GAME.Hangar.like(slot, peer.likes[n]);
+        peer.more.set(n, slot); GAME.Net.addSeat(slot);
+        if (GAME.isPlaying()) restore(GAME.Players.list().find((q) => q.source === slot), seatWho(peer, n));
+        status = joinedText();
+      }
+      here.add(n); GAME.Input.setRemote(slot, inp);
+    }
+    for (const [n, slot] of [...peer.more]) if (!here.has(n)) { peer.more.delete(n); GAME.Net.pilotGone(slot, "left"); status = joinedText(); }
+  }
   function onGuestMessage(body, from) {
     if (!body) return;
     if (body.t === "hello") {
@@ -19724,21 +19946,23 @@ GAME.CONFIG = {
       // Someone we already have a ship for, back on a new line: a phone that
       // went to sleep, a crash, a dropped wifi. Same seat, same ship, exactly
       // as they left it.
-      let slot = null;
+      let slot = null, more = new Map();
       for (const [old, q] of peers) if (body.who && q.who === body.who) {
-        slot = q.slot;
+        slot = q.slot; more = q.more || more;
         peers.delete(old);
-        if (now() - q.lastSeen > 3) GAME.Net.welcomeBack(slot);
+        if (now() - q.lastSeen > 3) for (const sl of slotsOf(q)) GAME.Net.welcomeBack(sl);
       }
-      if (!slot && body.who) { const mineAgain = reclaim(body.who, "who"); if (mineAgain) slot = mineAgain.slot; }
+      if (!slot && body.who) { const mineAgain = reclaim(body.who, "who"); if (mineAgain) { slot = mineAgain.slot; more = mineAgain.more; } }
       if (!slot) {
+        if (GAME.Net.humans() >= 8) { sendOne(from, { t: "bye", why: "That party is full: eight pilots is the most." }); return; }
+        if (body.lk && body.lk[0] !== undefined) GAME.Hangar.like("net:" + from, body.lk[0]);
         slot = GAME.Net.addRemotePlayer(from);
         if (GAME.isPlaying()) restore(GAME.Players.list().find((q) => q.source === slot), body.who);
       }
       const mine = GAME.Players.list().find((q) => q.source === slot);
-      peers.set(from, { slot, who: body.who, lastSeen: now() });
+      peers.set(from, { slot, more, who: body.who, likes: body.lk, lastSeen: now() });
       sendOne(from, { t: "welcome", slot, shipId: mine ? mine.id : 0, protocol: PROTOCOL, at: now() });
-      status = peers.size + " joined";
+      status = joinedText();
       return;
     }
     if (body.t === "leave") { removePeer(from, "left"); return; }
@@ -19750,7 +19974,8 @@ GAME.CONFIG = {
     }
     if (body.t === "buy") {
       const peer = peers.get(from);
-      if (peer) GAME.Shop.remoteBuy(shipIdOf(peer.slot), body.i, body.p);
+      const sl = peer && (slotsOf(peer).find((q) => shipIdOf(q) === body.s) || (body.s ? null : peer.slot));   // only ever their own
+      if (sl) GAME.Shop.remoteBuy(shipIdOf(sl), body.i, body.p);
       return;
     }
     if (body.t === "input") {
@@ -19759,13 +19984,13 @@ GAME.CONFIG = {
         // The line never died, it was only quiet: straight back in.
         const back = reclaim(from, "from");
         if (!back) return;
-        peer = { slot: back.slot, who: back.who, lastSeen: now() };
+        peer = { slot: back.slot, more: back.more, who: back.who, likes: back.likes, lastSeen: now() };
         peers.set(from, peer);
-        status = peers.size + " joined";
+        status = joinedText();
       }
       peer.lastSeen = now();
-      if (peer.away) { peer.away = false; GAME.Net.remoteAway(peer.slot, false); }
-      GAME.Input.setRemote(peer.slot, body.in);
+      if (peer.away) { peer.away = false; for (const sl of slotsOf(peer)) GAME.Net.remoteAway(sl, false); }
+      takeSeats(peer, from, body.in || []);
     }
   }
 
@@ -19788,6 +20013,7 @@ GAME.CONFIG = {
       GAME.Net.becomeGuest(body.slot);
       return;
     }
+    if (body.t === "full") { GAME.Input.dropSeat(body.n); GAME.banner("PARTY IS FULL", "eight pilots is the most", "warn"); return; }
     if (body.t === "launch") { GAME.Net.hostLaunching(); return; }
     if (body.t === "bye") { lastError = body.why || "The host closed the game."; stop(); return; }
     if (body.t === "state") {
@@ -19908,7 +20134,7 @@ GAME.CONFIG = {
         snapAcc = Math.min(snapAcc - 1 / SNAPSHOT_HZ, 1 / SNAPSHOT_HZ);
         if (!link || peers.size === 0) return;      // nobody to tell
         if (GAME.isPlaying()) link.send(snapshot());
-        else link.send({ t: "state", over: GAME.isGameOver() ? 1 : 0, party: 1 + peers.size,
+        else link.send({ t: "state", over: GAME.isGameOver() ? 1 : 0, party: 1 + allSlots().length,
                          board: GAME.runBoard ? GAME.runBoard() : null,
                          lb: GAME.isGameOver() ? null : GAME.Title.net() });
       }
@@ -19919,13 +20145,13 @@ GAME.CONFIG = {
         const quietFor = now() - peer.lastSeen;
         if (quietFor > 600) { peer.lastSeen = now(); continue; }
         if (quietFor > (GAME.isPlaying() ? GRACE_RUN : GRACE_MENU)) { dropOut(id); continue; }
-        if (now() - peer.lastSeen > 1.5 && !peer.away) { peer.away = true; GAME.Net.remoteAway(peer.slot, true); }
+        if (now() - peer.lastSeen > 1.5 && !peer.away) { peer.away = true; for (const sl of slotsOf(peer)) GAME.Net.remoteAway(sl, true); }
       }
     } else if (mode === "joined") {
       inputAcc += dt;
       if (inputAcc >= 1 / INPUT_HZ) {
         inputAcc = 0;
-        if (link) link.send({ t: "input", in: GAME.Input.sampleLocal() });
+        if (link) link.send({ t: "input", in: GAME.Input.sampleSeats() });
       }
       advanceRenderClock(dt);
       quiet = true;
@@ -19985,7 +20211,7 @@ GAME.CONFIG = {
       l.onMessage(onHostMessage);
       const hello = () => {
         if (late || mine !== dial || !relinking || link !== l) return;
-        try { l.send({ t: "hello", protocol: PROTOCOL, who }); } catch (e) {}
+        try { l.send({ t: "hello", protocol: PROTOCOL, who, lk: GAME.Hangar.saved() }); } catch (e) {}
         setTimeout(hello, 700);
       };
       const done = setInterval(() => { if (!relinking || late || mine !== dial) { clearInterval(done); if (!relinking) clearTimeout(timer); } }, 200);
@@ -20045,17 +20271,17 @@ GAME.CONFIG = {
     if (!q) return;
     if (!GAME.isPlaying() || !q.who || !GAME.Players.list().some((v) => v.source === q.slot)) { removePeer(from, "disconnected"); return; }
     peers.delete(from);
-    absent.set(q.who, { slot: q.slot, from });
-    GAME.Net.botTakes(q.slot);
-    status = peers.size ? peers.size + " joined" : "waiting for a friend";
+    absent.set(q.who, { slot: q.slot, more: q.more || new Map(), likes: q.likes, from });
+    for (const sl of slotsOf(q)) GAME.Net.botTakes(sl);
+    status = joinedText();
   }
   // Their ship, if a bot is minding it for them.
   function reclaim(key, by) {
     for (const [w, a] of absent) if (by === "who" ? w === key : a.from === key) {
       absent.delete(w);
       if (!GAME.Players.list().some((v) => v.source === a.slot)) return null;
-      GAME.Net.botHandsBack(a.slot);
-      return { slot: a.slot, who: w };
+      for (const sl of slotsOf(a)) GAME.Net.botHandsBack(sl);
+      return { slot: a.slot, more: a.more || new Map(), likes: a.likes, who: w };
     }
     return null;
   }
@@ -20064,11 +20290,13 @@ GAME.CONFIG = {
     const q = peers.get(from);
     if (!q) return;
     peers.delete(from);
-    const p = GAME.Players.list().find((v) => v.source === q.slot);
-    if (p && q.who) kept.set(q.who, { upg: { ...p.upg }, artifacts: p.artifacts, lives: p.lives, hp: Math.max(1, p.hp),
-      weapons: p.weapons.map((w) => ({ ...w })) });
-    GAME.Net.pilotGone(q.slot, why);
-    status = peers.size ? peers.size + " joined" : "waiting for a friend";
+    for (const [n, sl] of [[0, q.slot], ...(q.more || [])]) {
+      const p = GAME.Players.list().find((v) => v.source === sl), w8 = seatWho(q, n);
+      if (p && w8) kept.set(w8, { upg: { ...p.upg }, artifacts: p.artifacts, lives: p.lives, hp: Math.max(1, p.hp),
+        weapons: p.weapons.map((w) => ({ ...w })) });
+      GAME.Net.pilotGone(sl, why);
+    }
+    status = joinedText();
   }
   function restore(p, who) {
     const k = kept.get(who);
@@ -20097,7 +20325,7 @@ GAME.CONFIG = {
     // Closing the door on a party takes their ships with it: nobody can fly
     // them any more, and hosting again would only add to them.
     if (mode === "hosting") {
-      const seats = [...peers.values(), ...absent.values()].map((q) => q.slot);
+      const seats = [...peers.values(), ...absent.values()].flatMap(slotsOf);
       if (link) { try { link.send({ t: "bye", why: "The host closed the game." }); } catch (e) {} }
       mode = "off"; peers = new Map(); absent.clear();
       for (const slot of seats) { GAME.autopilot.delete(slot); GAME.Net.pilotGone(slot, "left"); }
@@ -20179,7 +20407,7 @@ GAME.CONFIG = {
         lastError = "the host never answered — are they still hosting that code?";
         status = "failed"; stop(); return;      // back to the buttons, ready to retry
       }
-      try { link.send({ t: "hello", protocol: PROTOCOL, who }); } catch (e) {}
+      try { link.send({ t: "hello", protocol: PROTOCOL, who, lk: GAME.Hangar.saved() }); } catch (e) {}
       status = "waiting for the host (" + tries + ")";
       helloTimer = setTimeout(ping, 600);
     };
@@ -20199,11 +20427,11 @@ GAME.CONFIG = {
     peerCount: () => peers.size,
     // Pilots in the party who are not sitting at this machine: the people
     // connected to us as host, or the host themselves if we joined.
-    remoteSeats: () => (mode === "hosting" ? [...peers.values()].map((q) => q.slot) : []),
+    remoteSeats: () => (mode === "hosting" ? allSlots() : []),
     sendLaunch() { kept = new Map(); absent.clear(); if (mode === "hosting" && link && peers.size) link.send({ t: "launch" }); },
     noteFx: (k, x, y, a, b) => GAME.Weapons.noteFx(k, x, y, a, b),
     playingBack: () => replaying,
-    partySize: () => (mode === "hosting" ? peers.size : mode === "joined" ? Math.max(1, hostParty) : 0),
+    partySize: () => (mode === "hosting" ? allSlots().length : mode === "joined" ? Math.max(1, hostParty) : 0),
     puppetShots: puppetPlayerShots,
     bufferSize: () => buffer.length,
     lastSnapshot: () => (buffer.length ? buffer[buffer.length - 1] : null),
@@ -20234,7 +20462,26 @@ GAME.CONFIG = {
       }
       return myShip;
     },
-    sendBuy(i, p) { if (link) link.send({ t: "buy", i, p }); },
+    sendBuy(i, p, s) { if (link) link.send({ t: "buy", i, p, s }); },
+    // Everyone at this machine, when it has joined somebody else's game: the
+    // seat the host knows them by, what they are holding, and their ship.
+    seatName: (n) => (n ? mySlot + "#" + n : mySlot),
+    myShips() {
+      const newest = buffer[buffer.length - 1], out = [];
+      if (mode !== "joined" || !mySlot) return out;
+      for (const q of GAME.Input.seats()) {
+        const name = GAME.Net.seatName(q.n), ship = newest && newest.ships && newest.ships.find((v) => v.sr === name);
+        if (ship) out.push({ id: ship.id, n: q.n, dev: q.dev, ship });
+      }
+      return out;
+    },
+    isMine: (id) => GAME.Net.myShips().some((q) => q.id === id),
+    deviceFor: (id) => (GAME.Net.myShips().find((q) => q.id === id) || { dev: GAME.Input.deviceInHand() }).dev,
+    partyFull() {
+      if (mode !== "joined") return false;
+      const b = GAME.Net.lobby(), newest = buffer[buffer.length - 1];
+      return (b ? b.filter((r) => !/^bot/.test(r[0])).length : newest && newest.ships ? newest.ships.filter((q) => !q.bt).length : 0) >= 8;
+    },
     isHost: () => mode === "hosting",
     protocol: PROTOCOL,
   });
@@ -20395,6 +20642,7 @@ GAME.CONFIG = {
     for (const u of undo) { try { u(); } catch (e) {} }
     for (const mod of [GAME.Enemies, GAME.Hazards, GAME.Terrain]) { try { mod.resetAll(); } catch (e) {} }
     try { GAME.Effects.clear(); } catch (e) {}
+    safe(() => { GAME.Title.warm(); }); if (GAME.Intro.wanted()) safe(() => { GAME.Intro.warm(); });
     GAME.prewarmMs = Math.round(performance.now() - t0);
   }
   prewarmAll();
@@ -20617,6 +20865,20 @@ GAME.CONFIG = {
   let state = "MENU", introSeen = false, menuFresh = false;
   let lastLoopState = "";
   let lobbyHumans = [];
+  // The ship picker's arrows, for a mouse or a finger. They turn the first
+  // player's; everyone else has their own buttons.
+  const pickEl = document.getElementById("ship-pick"), pickName = document.getElementById("pick-name"), pickWas = new Map();
+  let pickPush = 0;
+  pickEl.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pick]"); if (!b) return;
+    b.blur();                                              // Enter still launches afterwards
+    if (GAME.Net.isGuest()) GAME.Input.pickNudge(+b.dataset.pick); else pickPush = +b.dataset.pick;
+  });
+  function showPick(look) {
+    pickEl.hidden = look === undefined; if (look === undefined) return;
+    const t = GAME.Hangar.names[look]; if (pickName.textContent !== t) { pickName.textContent = t; pickEl.style.setProperty("--pc", "#" + GAME.CONFIG.playerColors[look].toString(16).padStart(6, "0")); }
+    const pad = GAME.Input.connectedGamepadIndices().length > 0, k = GAME.isTouch && !pad ? "" : pad ? "LB / RB or Q / E" : "Q / E", el = document.getElementById("pick-keys"); if (el.textContent !== k) el.textContent = k;
+  }
   const menuPromptEl = document.getElementById("menu-prompt");
   let paused = false;
   const clock = new THREE.Clock();
@@ -20778,7 +21040,7 @@ GAME.CONFIG = {
     if (btnLaunch.firstChild.textContent !== word) btnLaunch.firstChild.textContent = word; if (btnBack.firstChild.textContent !== back) btnBack.firstChild.textContent = back;
     const pad = GAME.Input.connectedGamepadIndices().length > 0, key = GAME.isTouch && !pad ? "" : pad ? "A or Enter" : "Enter";
     const k = mainEl.querySelector(".mi-key"); if (k.textContent !== key) k.textContent = key;
-    const say = guest ? "Waiting for the host to launch. Fly around!" : GAME.isTouch && !pad ? "" : pad ? "A or Enter. More pilots: press A" : "Enter"; if (menuPromptEl.textContent !== say) menuPromptEl.textContent = say;
+    const say = guest ? (GAME.isTouch ? "Waiting for the host to launch. Fly around!" : "Waiting for the host. More pilots here: press A or Enter") : GAME.isTouch && !pad ? "" : pad ? "A or Enter. More pilots: press A" : "Enter"; if (menuPromptEl.textContent !== say) menuPromptEl.textContent = say;
   }
   function stowPanel() { if (panelEl.parentNode === slotEl) document.getElementById("btn-quit").before(panelEl); }
 
@@ -20941,6 +21203,12 @@ GAME.CONFIG = {
       GAME.Players.join(src);
       return src;
     },
+    // Another pilot at a machine that is already in.
+    addSeat(src) { GAME.Input.setRemote(src, {}); GAME.Players.join(src); },
+    humans() {
+      if (state === "PLAYING") return GAME.Players.list().filter((p) => !GAME.isBot(p.source) || GAME.autopilot.has(p.source)).length;
+      return Math.max(1, lobbyHumans.length) + GAME.Net.remoteSeats().length;
+    },
     remoteAway(src, away) {
       const p = GAME.Players.list().find((q) => q.source === src);
       if (p) p.netAway = !!away;
@@ -20994,6 +21262,8 @@ GAME.CONFIG = {
     // host owns the roster, and one of the ships on it is ours.
     becomeGuest(slot) {
       guestSlot = slot;
+      // Whoever had already pressed in here comes along, each to their own ship.
+      if (!GAME.Input.seats().length) GAME.Input.openSeats(lobbyHumans);
       resetWorld();
       GAME.Title.hide();
       runPlayers = 1; runBots = 0;
@@ -21001,7 +21271,7 @@ GAME.CONFIG = {
       state = "PLAYING";
       paused = false;
     },
-    leftGame() { guestSlot = null; },
+    leftGame() { guestSlot = null; GAME.Input.closeSeats(); },
     // The run ends for everyone at once: a guest follows the host onto the
     // score board and back to the menu, still connected, so the party stays
     // together between runs.
@@ -21488,17 +21758,31 @@ GAME.CONFIG = {
       // Lobby: each player presses join to bring their ship up; pressing
       // again (anyone already in) launches the game.
       const bots = Math.max(0, Math.min(GAME.Bots.wanted(), 8 - Math.max(1, lobbyHumans.length) - GAME.Net.partySize()));
-      const board = GAME.Net.lobby();
+      const board = GAME.Net.lobby(), mineHere = new Map(GAME.Net.isGuest() ? GAME.Input.seats().map((q) => [GAME.Net.seatName(q.n), q.n]) : []);
       const entries = board ? [] : lobbyHumans.map((src) => ({ source: src, bot: false, seat: "here:" + src }));
       // Everyone connected is already in the party, whichever machine they
       // are on, so their ship belongs on the title screen too.
       const away = GAME.Net.partySize();
       const seats = GAME.Net.remoteSeats();
-      if (board) for (const r of board) entries.push({ seat: r[0], bot: /^bot/.test(r[0]), remote: true, you: r[0] === GAME.Net.mySeat() });
+      if (board) for (const r of board) entries.push({ seat: r[0], bot: /^bot/.test(r[0]), remote: true, look: r[8], you: mineHere.has(r[0]), n: mineHere.get(r[0]) });
       else {
         for (let i = 0; i < away; i++) entries.push({ source: seats[i], seat: seats[i] || "net" + i, bot: false, remote: true });
         for (let i = 0; i < bots; i++) entries.push({ bot: true }); // chosen bots come up too
       }
+      if (board) { for (const e of entries) if (e.you) GAME.Hangar.remember(e.n, e.look); }
+      else {
+        GAME.Hangar.settle(entries);
+        let turned = false;
+        if (!viewingControls && !GAME.Title.isLaunching()) for (const e of entries) if (!e.bot && e.source !== undefined) for (const dir of [-1, 1]) {
+          const id = e.source + "|" + dir, held = GAME.Input.isPickHeld(e.source, dir), was = pickWas.get(id); pickWas.set(id, held);
+          const push = pickPush && e === entries.find((q) => !q.remote && !q.bot) && pickPush === dir;
+          if ((held && was === false) || push) turned = GAME.Hangar.cycle(entries, e, dir) || turned;
+        }
+        pickPush = 0;
+        if (turned) { for (const e of entries) delete e.look; GAME.Hangar.settle(entries); GAME.Audio.pickup && GAME.Audio.pickup(); }
+      }
+      const picked = entries.find((e) => (board ? e.you && e.n === 0 : !e.bot && !e.remote));
+      showPick(picked && picked.look);
       GAME.Title.setLobby(entries);
       if (board) GAME.Title.mirror(board, dt);
       else if (!viewingControls && !GAME.Net.isGuest()) entries.forEach((e, i) => {
