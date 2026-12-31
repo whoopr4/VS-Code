@@ -19657,6 +19657,10 @@ GAME.CONFIG = {
     ? new Error("the matchmaker (PeerJS, the free service that connects players) is not answering this device") : e);
   // The host registers itself under the room code so the guest can find it.
   const unpack = (d) => (typeof d === "string" ? JSON.parse(d) : d);
+  // Browsers old enough not to have this are sent plain text, as before.
+  const canSqueeze = typeof CompressionStream === "function" && typeof DecompressionStream === "function" && typeof Response === "function";
+  const squeeze = (text) => new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+  const unsqueeze = (d) => new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream("gzip"))).text().then(JSON.parse);
   // More ways for two devices to find each other: PeerJS asks a single server
   // what this device looks like from outside, and if that one is slow or
   // blocked the line fails with nothing wrong at either end.
@@ -19680,24 +19684,41 @@ GAME.CONFIG = {
         kind: "peer",
         send(body) {
           const text = JSON.stringify(body);
+          // Squeezed once, sent to everyone who can unsqueeze it. With four
+          // homes in one match the host was sending 12 megabits a second, more
+          // than plenty of home lines can.
+          if (body.t === "snap" && canSqueeze && [...conns].some((c) => c.open && c.squeezes)) {
+            const made = squeeze(text);
+            out = out.then(() => made).then((z) => give(body, text, z), () => give(body, text, null));
+          } else if (busyOut()) out = out.then(() => give(body, text, null)); else give(body, text, null);
+          mark();
+        },
+        listed: () => peer.open,                 // can new people find this room right now?
+        // One guest only: a welcome names a seat, and broadcasting it would
+        // hand every guest the same one.
+        sendTo(to, body) {
+          const go = () => { for (const c of conns) if (c.open && c.peer === to) c.send(JSON.stringify(body)); };
+          if (busyOut()) { out = out.then(go); mark(); } else go();
+        },
+        onMessage(fn) { handler = fn; },
+        close() { try { peer.destroy(); } catch (e) {} },
+      }));
+      // Squeezing takes a moment, and nothing may overtake what is being
+      // squeezed: a late picture of the last run would pull everyone back in.
+      let out = Promise.resolve(), pending = 0;
+      const busyOut = () => pending > 0, mark = () => { pending++; const done = () => { pending--; }; out.then(done, done); };
+      function give(body, text, z) {
           for (const c of conns) {
             if (!c.open) continue;
             // Nobody is reading at the other end: a world described a minute ago
             // is no use to them when they wake.
             if (body.t === "snap" && c.dataChannel && c.dataChannel.bufferedAmount > 200000) continue;
-            c.send(text);
+            c.send(z && c.squeezes ? z : text);
           }
-        },
-        listed: () => peer.open,                 // can new people find this room right now?
-        // One guest only: a welcome names a seat, and broadcasting it would
-        // hand every guest the same one.
-        sendTo(to, body) { for (const c of conns) if (c.open && c.peer === to) c.send(JSON.stringify(body)); },
-        onMessage(fn) { handler = fn; },
-        close() { try { peer.destroy(); } catch (e) {} },
-      }));
+      }
       peer.on("connection", (c) => {
         conns.add(c);
-        c.on("data", (d) => handler && handler(unpack(d), c.peer));
+        c.on("data", (d) => { const m = unpack(d); if (m && m.t === "hello") c.squeezes = !!m.z; if (handler) handler(m, c.peer); });
         c.on("close", () => conns.delete(c));
       });
       // The matchmaker is only needed to let people in, but it hangs up on
@@ -19751,7 +19772,12 @@ GAME.CONFIG = {
             close() { try { peer.destroy(); } catch (e) {} },
           });
         });
-        c.on("data", (d) => handler && handler(unpack(d), "host"));
+        // Opened in the order they came, squeezed or not.
+        let inn = Promise.resolve();
+        c.on("data", (d) => {
+          const m = typeof d === "string" ? d : d instanceof ArrayBuffer || ArrayBuffer.isView(d) ? unsqueeze(d) : d;
+          inn = inn.then(() => m).then((b) => { if (handler) handler(unpack(b), "host"); }).catch((e) => console.warn("net message:", e && e.message));
+        });
         c.on("error", fail);
       });
       peer.on("error", (e) => fail(e && e.type === "peer-unavailable"
@@ -20211,7 +20237,7 @@ GAME.CONFIG = {
       l.onMessage(onHostMessage);
       const hello = () => {
         if (late || mine !== dial || !relinking || link !== l) return;
-        try { l.send({ t: "hello", protocol: PROTOCOL, who, lk: GAME.Hangar.saved() }); } catch (e) {}
+        try { l.send({ t: "hello", protocol: PROTOCOL, who, z: canSqueeze ? 1 : 0, lk: GAME.Hangar.saved() }); } catch (e) {}
         setTimeout(hello, 700);
       };
       const done = setInterval(() => { if (!relinking || late || mine !== dial) { clearInterval(done); if (!relinking) clearTimeout(timer); } }, 200);
@@ -20407,7 +20433,7 @@ GAME.CONFIG = {
         lastError = "the host never answered — are they still hosting that code?";
         status = "failed"; stop(); return;      // back to the buttons, ready to retry
       }
-      try { link.send({ t: "hello", protocol: PROTOCOL, who, lk: GAME.Hangar.saved() }); } catch (e) {}
+      try { link.send({ t: "hello", protocol: PROTOCOL, who, z: canSqueeze ? 1 : 0, lk: GAME.Hangar.saved() }); } catch (e) {}
       status = "waiting for the host (" + tries + ")";
       helloTimer = setTimeout(ping, 600);
     };
