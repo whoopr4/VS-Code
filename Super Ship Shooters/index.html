@@ -361,6 +361,25 @@
     0%, 100% { transform: scale(1); text-shadow: 0 0 12px rgba(95,208,255,0.8), 0 0 32px rgba(95,208,255,0.4); }
     50% { transform: scale(1.035); text-shadow: 0 0 20px rgba(143,232,255,1), 0 0 52px rgba(95,208,255,0.7); }
   }
+  /* The title is letters of rock: they come in from the right one after
+     another, on fire, and knock the ones already there as they land. */
+  .game-logo:not(.rock):not(.plain) { opacity: 0; }      /* being carved: a moment, while the page loads */
+  .game-logo.rock { color: #fff; font-size: min(8.6vw, 12.5vh, 118px); line-height: 1; letter-spacing: 0; text-shadow: none; perspective: 900px; animation: rock-knock 1.35s linear both; }
+  body.portrait .game-logo.rock { font-size: min(10.6vw, 12vh); }
+  .rock-line { white-space: nowrap; }
+  body.portrait.in-squad .game-logo.rock { font-size: 5.1vw; } body.portrait.in-squad .rock-line { display: inline-block; }   /* the ships come up close here */
+  .rock-word { display: inline-flex; margin: 0 0.17em; }
+  .rock-word i { position: relative; display: block; height: 1.12em; animation: rock-in 0.46s calc(var(--i) * 0.05s) cubic-bezier(0.3, 0, 0.7, 1) both; }
+  .rock-word img { position: absolute; top: -0.2em; max-width: none; animation: rock-sway 2.2s calc(1.2s + var(--i) * 0.06s) ease-in-out infinite alternate; }
+  @keyframes rock-in {
+    0% { opacity: 0; transform: translate3d(75vw, -34vh, 420px) rotate(var(--r)) scale(2.1); filter: drop-shadow(0.5em -0.22em 0.16em #ff7a1e) brightness(1.5); }
+    18% { opacity: 1; }
+    72% { transform: translate3d(0, 0, 0) rotate(0) scale(1); filter: drop-shadow(0.22em -0.1em 0.12em #ff5a10) brightness(1.35); }
+    84% { transform: translate3d(-0.06em, 0.07em, 0) scale(1.1, 0.9); }
+    100% { transform: none; filter: drop-shadow(0 0 0 transparent) brightness(1); }
+  }
+  @keyframes rock-sway { from { transform: rotateY(-9deg); } to { transform: rotateY(9deg); } }
+  @keyframes rock-knock { 0%, 26% { transform: none; } 32%, 48%, 64%, 80%, 94% { transform: translate(-0.05em, 0.03em); } 40%, 56%, 72%, 87% { transform: translate(0.03em, -0.03em); } 100% { transform: none; } }
   .prompt-text {
     font-size: 16px;
     color: var(--text-dim);
@@ -849,6 +868,7 @@
     #menu-overlay { padding: 2vh 14px 1.5vh; gap: 4px; }
     #menu-overlay .menu-spacer { min-height: 14vh; flex: 0 1 auto; }
     #menu-overlay .game-logo { font-size: clamp(20px, 3.4vw, 32px); line-height: 1.05; }
+    #menu-overlay .game-logo.rock { font-size: min(5.4vw, 11.5vh); line-height: 1; }
     #menu-prompt { font-size: 12px; padding: 4px 12px; margin-bottom: 2px; }
     #pad-hint { font-size: 11px; margin-top: 2px; }
     .menu-extras { margin-top: 4px; }
@@ -1130,6 +1150,10 @@
       <button type="button" data-jump="piece:gate">Blast Doors</button>
       <button type="button" data-jump="piece:lasers">Laser Grid</button>
       <button type="button" data-jump="piece:scrap">Scrapyard</button>
+    </div>
+    <div class="tp-sec">Jump to · level events</div>
+    <div class="tp-grid">
+      <button type="button" data-jump="event:meteors">Meteor Shower</button>
     </div>
     <div class="tp-sec">Jump to · elites</div>
     <div class="tp-grid">
@@ -2279,6 +2303,18 @@ GAME.CONFIG = {
   hazardSpeed: 3.0,
   hazardRotSpeedMax: 1.5,
   hazardHitRadius: 0.4,
+  // Meteor shower: a level event with no enemies, only fast burning rocks.
+  meteorChance: 0.65,                 // odds a stage has one (stage 1 always does)
+  meteorTime: 25,                     // seconds of falling rock
+  meteorSpeed: 10.5,                  // the first few (normal rocks do 3)...
+  meteorSpeedPeak: 15,                // ...and at its worst
+  meteorSpeedPerStage: 0.04,
+  meteorRateStart: 0.9,               // rocks a second at first...
+  meteorRatePeak: 11,                // ...and at its worst
+  meteorRatePerStage: 0.08,
+  meteorRatePerPlayer: 0.07,          // more ships shoot more of them down
+  meteorBigShare: 0.27,                // big ones cost two bars and take several shots
+  meteorLane: 1.05,                   // half the height of the gap that wanders through it all
   smallRockScale: 0.5,                // rocks below this size (and all fragments) do 1 damage
   hazardMinScale: 0.35,
   hazardMaxScale: 0.75,
@@ -4778,6 +4814,11 @@ GAME.CONFIG = {
     sweep("sine", 300, 700, 0.2, 0.04);
   }
 
+  function meteor(big) {
+    noise(big ? 0.75 : 0.45, big ? 0.09 : 0.04, big ? 1500 : 2600);
+    sweep("sine", big ? 210 : 420, big ? 48 : 120, big ? 0.7 : 0.4, big ? 0.06 : 0.025);
+  }
+
   function beacon() {
     [880, 1320, 1760].forEach((f, i) => setTimeout(() => sweep("sine", f, f * 1.01, 0.12, 0.05), i * 70));
   }
@@ -4970,7 +5011,7 @@ GAME.CONFIG = {
     quiet: () => !ctx || ctx.state !== "running",
     transform, hullBreak, gunCharge, gunReady, gunFire, pdZap,
     roar, lancer, dock, deathGag, extraLife, ctxInfo, ready, eliteWarning,
-    swordSwing, minigunHeat, minigunVent, waveStart, bossWarning, stageClear, dodge, beacon, shotgun, minigunShot, minigunMotor, playerShot, enemyShot, impact, explosion, pickup, laserBeam, nukeLaunch, teleport, empLaunch, empZap, mineArm, shieldUp, shieldDown };
+    swordSwing, minigunHeat, minigunVent, waveStart, bossWarning, stageClear, dodge, meteor, beacon, shotgun, minigunShot, minigunMotor, playerShot, enemyShot, impact, explosion, pickup, laserBeam, nukeLaunch, teleport, empLaunch, empZap, mineArm, shieldUp, shieldDown };
 })();
 
 
@@ -12316,6 +12357,47 @@ GAME.CONFIG = {
     return new THREE.CanvasTexture(c);
   })();
 
+  // A meteor is the same rock, red hot, with fire streaming off it. The tail
+  // hangs on the rock itself, turned back each frame to point where it came from.
+  const meteorMat = asteroidMat.clone();
+  meteorMat.color.set(0x4c2a20); meteorMat.emissive.set(0xff2e06); meteorMat.emissiveIntensity = 0.2;
+  meteorMat.userData.detail = "rock";
+  const tailTex = (function () {
+    const c = document.createElement("canvas"); c.width = 256; c.height = 64;
+    const g = c.getContext("2d"), d = g.createImageData(256, 64);
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 256; x++) {
+      // u: 0 at the tip of the tail, 1 at the rock. It narrows and reddens as it trails off.
+      const u = x / 255, v = (y - 31.5) / 31.5;
+      const wave = (Math.sin(x * 0.052 + 1) * 0.12 + Math.sin(x * 0.11) * 0.06) * (1 - u);
+      const wide = 0.06 + 0.86 * Math.pow(u, 0.7), a = Math.max(0, 1 - Math.pow(Math.abs(v - wave) / wide, 1.6));
+      // Tongues of flame: streaks that run the length of it and split apart towards the tip.
+      const tongue = 1 - (1 - u) * 0.75 * (0.5 + 0.5 * Math.sin(v * 17 + x * 0.03)), end = Math.min(1, (1 - u) * 12);
+      const heat = a * Math.pow(u, 0.9) * tongue, k = (y * 256 + x) * 4;
+      d.data[k] = 255; d.data[k + 1] = 40 + 200 * Math.pow(heat, 1.3); d.data[k + 2] = 8 + 200 * Math.pow(heat, 4.5);
+      d.data[k + 3] = 255 * Math.min(1, 1.35 * a * Math.pow(u, 0.75) * tongue) * end;
+    }
+    g.putImageData(d, 0, 0); return new THREE.CanvasTexture(c);
+  })();
+  const tailMat = new THREE.MeshBasicMaterial({ map: tailTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+  const heatMat = new THREE.SpriteMaterial({ map: crystalGlowTex, color: 0xff6a1e, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false });
+  const tailTurn = new THREE.Quaternion(), tailAxis = new THREE.Vector3(0, 0, 1);
+  function ignite(h, vx, vy) {
+    h.mesh.material = meteorMat;
+    const geo = new THREE.PlaneGeometry(4.6, 1.15); geo.translate(-1.95, 0, 0);
+    h.tail = new THREE.Mesh(geo, tailMat); h.tail.frustumCulled = false;
+    const heat = new THREE.Sprite(heatMat); heat.scale.setScalar(1.9); h.tail.add(heat);
+    h.mesh.add(h.tail); h.fly = { x: vx, y: vy }; h.flick = Math.random() * 6;
+  }
+  function burn(h) {
+    // Caught by a hook or knocked aside, it is only a rock again until it is thrown.
+    const s = Math.hypot(h.fly.x, h.fly.y);
+    h.tail.visible = s > 5; if (!h.tail.visible) return;
+    tailTurn.setFromAxisAngle(tailAxis, Math.atan2(h.fly.y, h.fly.x));
+    h.tail.quaternion.copy(h.mesh.quaternion).invert().multiply(tailTurn);
+    h.flick += 0.9; const f = Math.sin(h.flick) * 0.5 + Math.sin(h.flick * 2.3) * 0.5;
+    h.tail.scale.set((0.8 + s * 0.025) * (1 + f * 0.09), 1 + f * 0.07, 1);
+  }
+
   function radiusOf(h) { return Math.max(0.12, CONFIG.hazardHitRadius * h.scale); }
 
   // --- Ability crystals ------------------------------------------------------
@@ -12341,7 +12423,7 @@ GAME.CONFIG = {
   function randomType() { return GAME.Weapons.randomType(); }
 
   function addHazard(position, scale, velocity, opts) {
-    if (!(opts && opts.piece)) GAME.Tally.saw();      // pieces came from a rock already counted
+    if (!(opts && (opts.piece || opts.meteor))) GAME.Tally.saw();      // pieces came from a rock already counted
     opts = opts || {};
     const mesh = new THREE.Mesh(makeAsteroidGeometry(), asteroidMat);
     mesh.scale.setScalar(scale);
@@ -12367,6 +12449,7 @@ GAME.CONFIG = {
       ),
       dead: false,
     });
+    if (opts.meteor) { const h = hazards[hazards.length - 1]; h.meteor = true; h.hp = opts.hp || 1; ignite(h, velocity.x, velocity.y); }
   }
 
   // Spawned by the wave director. density scales how many rocks a field has.
@@ -12406,11 +12489,14 @@ GAME.CONFIG = {
     // Only the rock itself counts towards the stage tally — its pieces came
     // from something already counted, and scoring them again would make the
     // clear fraction climb past 100%.
-    if (!h.piece) GAME.Tally.hit();
+    if (!h.piece && !h.meteor) GAME.Tally.hit();
     // Plain rocks: a small chance to hold an ability on their first break.
     if (!h.carry && !h.piece && GAME.Rand.chance(0.05)) h.carry = randomType();
     // Rocks split one time only: the chunks just pop when shot.
-    if (!h.piece && h.scale >= MIN_SPLIT_SCALE) {
+    if (h.meteor) {
+      GAME.Effects.explode(pos, 0xff8a3a, 0.5 + h.scale * 0.7);
+      GAME.Audio.explosion(false);
+    } else if (!h.piece && h.scale >= MIN_SPLIT_SCALE) {
       for (let i = 0; i < PIECES_PER_BREAK; i++) {
         const angle = Math.random() * Math.PI * 2;
         const drift = 0.8 + Math.random() * 1.0;
@@ -12448,6 +12534,7 @@ GAME.CONFIG = {
       h.mesh.rotation.y += h.spin.y * dt;
       h.mesh.rotation.z += h.spin.z * dt;
       if (h.glow) { h.pulse += dt * 2.2; h.glow.material.opacity = 0.14 + 0.16 * (0.5 + 0.5 * Math.sin(h.pulse)); }
+      if (h.tail) { h.fly.x = h.velocity.x; h.fly.y = h.velocity.y; burn(h); }
     }
 
     // Player bullets vs asteroids (swept; copies because breaking adds
@@ -12462,6 +12549,7 @@ GAME.CONFIG = {
         if (hit.segCircle(b.prev.x, b.prev.y, bp.x, bp.y, hp.x, hp.y, radius)) {
           GAME.removeBullet(b);
           bullets.splice(bullets.indexOf(b), 1);
+          if (h.hp > 1) { h.hp -= 1; GAME.Effects.spark(bp.clone(), 0xffa050); break; }   // big meteors take a few
           breakHazard(h);
           break;
         }
@@ -12485,7 +12573,8 @@ GAME.CONFIG = {
           GAME.Effects.explode(hp.clone(), 0xffb37f, 0.9 + h.scale);
           GAME.Audio.explosion(false);
           // Small rocks and broken-off chunks only cost one health bar; big ones still wreck you.
-          if (h.piece || h.scale < CONFIG.smallRockScale) GAME.Players.takeDamage(p, 1);
+          if (h.meteor) GAME.Players.takeDamage(p, h.scale < CONFIG.smallRockScale ? 1 : 2);
+          else if (h.piece || h.scale < CONFIG.smallRockScale) GAME.Players.takeDamage(p, 1);
           else GAME.Players.crash(p);
           if (p.state !== "ALIVE") break;
         }
@@ -12578,6 +12667,14 @@ GAME.CONFIG = {
     return hazards[hazards.length - 1];
   }
 
+  // One meteor, already on fire, on its way to cross (aimX, aimY).
+  function spawnMeteor(aimX, aimY, vx, vy, opts) {
+    const b = GAME.getPlayBounds(), x = b.maxX + 2.5 + opts.scale;
+    let carry = null;
+    if (opts.scale > 0.6 && dropBudget >= 1) { dropBudget -= 1; carry = randomType(); }
+    addHazard(new THREE.Vector3(x, aimY + (x - aimX) * vy / vx, 0), opts.scale, new THREE.Vector2(vx, vy), { carry, meteor: true, hp: opts.hp });
+  }
+
   // Guest side: the host's asteroid field.
   function puppetRocks(list, listB, k) {
     const want = new Map(list.map((q) => [q.i, q]));
@@ -12596,14 +12693,16 @@ GAME.CONFIG = {
         h.id = snap.i;
         h.velocity.set(0, 0);
         h.spin = { x: 0, y: 0 };
+        if (snap.m) ignite(h, snap.m[0], snap.m[1]);
       }
       const nxt = later.get(snap.i) || snap;
       h.mesh.position.set(snap.x + (nxt.x - snap.x) * k, snap.y + (nxt.y - snap.y) * k, 0);
       h.mesh.rotation.set(snap.rx, snap.ry, 0);
+      if (h.tail && snap.m) { h.fly.x = snap.m[0]; h.fly.y = snap.m[1]; burn(h); }
     }
   }
 
-  GAME.Hazards = { shoveFrom, updateAll, resetAll, damageRect, damageCircle, hitTest, list, spawnField, spawnRock, puppetRocks, budget: () => dropBudget };
+  GAME.Hazards = { shoveFrom, updateAll, resetAll, damageRect, damageCircle, hitTest, list, spawnField, spawnRock, spawnMeteor, puppetRocks, budget: () => dropBudget };
 })();
 
 
@@ -17097,12 +17196,14 @@ GAME.CONFIG = {
   function danger(threats, x, y, horizon) {
     let d = 0;
     for (const t of threats) {
-      if (Math.abs(t.x - x) > 9 || Math.abs(t.y - y) > 4) continue;
-      for (let s = 0; s <= horizon + 1e-6; s += 0.15) {
+      // Meteors cover a lot of ground between looks: look further, and more often.
+      const v = Math.abs(t.vx), fast = v > 9, gap = fast ? 0.6 / v : 0.15;
+      if (Math.abs(t.x - x) > (fast ? 16 : 9) || Math.abs(t.y - y) > 4) continue;
+      for (let s = 0; s <= horizon + 1e-6; s += gap) {
         const dx = t.x + t.vx * s - x, dy = t.y + t.vy * s - y;
         const rr = t.r + CONFIG.playerHitRadius + 0.12;
         const q = (dx * dx + dy * dy) / (rr * rr);
-        if (q < 4) d += t.w * Math.exp(-q) * (1.25 - s / (horizon + 0.25));
+        if (q < 4) d += t.w * Math.exp(-q) * (fast ? gap / 0.06 : 1) * (1.25 - s / (horizon + 0.25));
       }
     }
     return d;
@@ -17360,7 +17461,7 @@ GAME.CONFIG = {
     banner._t = setTimeout(() => { bannerEl.className = kind || ""; }, 2200);
   }
   function updateStageLabel() {
-    const part = phase === "BOSS" || phase === "BOSS_WARNING" ? "Boss" : phase === "SETPIECE" ? "Hazard" : "Wave " + Math.max(1, wave);
+    const part = phase === "BOSS" || phase === "BOSS_WARNING" ? "Boss" : phase === "SETPIECE" ? "Hazard" : phase === "METEORS" ? "Meteor Shower" : "Wave " + Math.max(1, wave);
     stageLabel.textContent = `Stage ${stage} · ${part}`;
   }
 
@@ -17489,6 +17590,7 @@ GAME.CONFIG = {
   }
 
   function startWave() {
+    if (wave === 0) pickEvent();
     wave += 1;
     const built = buildWave(wave);
     events = built.list;
@@ -17513,6 +17615,68 @@ GAME.CONFIG = {
     if (y === null) y = THREE.MathUtils.lerp(b.minY + 0.8, b.maxY - 0.8, GAME.Rand.next());
     GAME.Hazards.spawnRock(x, y, { fromBudget: true, always: true, scale: 0.6 });
     if (GAME.Rand.next() < 0.5) GAME.Hazards.spawnRock(x + 1.5, THREE.MathUtils.lerp(b.minY + 0.8, b.maxY - 0.8, GAME.Rand.next()), {});
+  }
+
+  // --- Level events ------------------------------------------------------------
+  // Something a stage may have that breaks the usual run of waves: at most one,
+  // and never known in advance. METEOR SHOWER: no enemies. A few burning rocks,
+  // then all at once a great many, very fast. There is always a way through,
+  // but it wanders, so standing still is not it.
+  let eventWave = 0, shower = null;
+  function pickEvent() {
+    // Before the second wave or the third; 0 is a stage without one.
+    eventWave = stage === 1 || GAME.Rand.next() < CONFIG.meteorChance ? (GAME.Rand.next() < 0.5 ? 2 : 3) : 0;
+  }
+  function startMeteors() {
+    events = []; eventWave = 0;
+    phase = "METEORS";
+    const up = GAME.Rand.next() < 0.3 ? 1 : -1;          // mostly falling; now and then rising
+    shower = { t: 0, due: 0, big: 0, slope: up * (0.1 + GAME.Rand.next() * 0.12), turn: GAME.Rand.next() * 6.28, over: 0 };
+    banner("METEOR SHOWER!", "No enemies. Just survive!", "danger");
+    GAME.Voice.say("Meteor shower!");
+    GAME.Audio.eliteWarning();
+    updateStageLabel();
+  }
+  function tallestHalf() {
+    let most = 0; const lo = new Map();
+    for (const p of GAME.Players.list()) {
+      if (p.state !== "ALIVE" || !p.formation) continue;
+      const y = p.obj.mesh.position.y, q = lo.get(p.formation) || [y, y]; lo.set(p.formation, q);
+      q[0] = Math.min(q[0], y); q[1] = Math.max(q[1], y); most = Math.max(most, (q[1] - q[0]) / 2);
+    }
+    return most;
+  }
+  function updateMeteors(dt) {
+    const S = shower, b = GAME.getPlayBounds(), high = b.maxY - b.minY, T = CONFIG.meteorTime;
+    S.t += dt;
+    if (S.t >= T) {
+      if (GAME.Hazards.list().some((h) => h.meteor && !h.dead)) return;
+      if (!S.over) { S.over = S.t; banner("SHOWER SURVIVED", "Enemies ahead", "good"); GAME.Audio.stageClear(); }
+      if (S.t - S.over > 2.4) { shower = null; startWave(); }
+      return;
+    }
+    // A few to start with, then the rest of them within three seconds, in surges.
+    const k = THREE.MathUtils.smoothstep(S.t, 5.5, 8.5), st = Math.min(6, stage - 1);
+    const surge = 0.78 + 0.22 * Math.sin(S.t * 1.3);
+    const rate = THREE.MathUtils.lerp(CONFIG.meteorRateStart, CONFIG.meteorRatePeak * (1 + CONFIG.meteorRatePerStage * st + CONFIG.meteorRatePerPlayer * (activePlayers() - 1)) * surge, k);
+    if (S.t < 1.2) return;
+    S.due += dt * rate;
+    while (S.due >= 1) {
+      S.due -= 1;
+      const speed = THREE.MathUtils.lerp(CONFIG.meteorSpeed, CONFIG.meteorSpeedPeak, k) * (1 + CONFIG.meteorSpeedPerStage * st) * (0.88 + GAME.Rand.next() * 0.24);
+      const vx = -speed, vy = speed * (S.slope + (GAME.Rand.next() - 0.5) * 0.05);
+      const aimX = b.minX + (b.maxX - b.minX) * 0.22, when = S.t + (b.maxX + 3 - aimX) / speed;
+      // The way through, where it will be when this one gets there.
+      const half = Math.min(high * 0.3, CONFIG.meteorLane + tallestHalf()), room = high / 2 - half - 0.2;
+      const lane = (b.minY + b.maxY) / 2 + room * Math.sin(when * 0.55 + S.turn);
+      let y = null;
+      for (let i = 0; i < 12 && y === null; i++) { const c = THREE.MathUtils.lerp(b.minY - 0.2, b.maxY + 0.2, GAME.Rand.next()); if (Math.abs(c - lane) > half) y = c; }
+      if (y === null) continue;
+      const big = GAME.Rand.next() < CONFIG.meteorBigShare;
+      GAME.Hazards.spawnMeteor(aimX, y, vx, vy, big
+        ? { scale: 0.85 + GAME.Rand.next() * 0.5, hp: 3 + Math.floor((activePlayers() - 1) / 2) } : { scale: 0.32 + GAME.Rand.next() * 0.17 });
+      if (big || GAME.Rand.next() < 0.35) GAME.Audio.meteor(big);
+    }
   }
 
   // --- Elite (minor boss) fight, mid-level ------------------------------------
@@ -17617,7 +17781,9 @@ GAME.CONFIG = {
       if (timer <= 0) startSetPiece();
     } else if (phase === "SETPIECE") {
       rockStream(dt, 7);
-      if (GAME.Terrain.isDone()) startWave();
+      if (GAME.Terrain.isDone()) { if (eventWave === wave + 1) startMeteors(); else startWave(); }
+    } else if (phase === "METEORS") {
+      updateMeteors(dt);
     } else if (phase === "BOSS_WARNING") {
       timer -= dt;
       if (timer <= 0) spawnBoss();
@@ -17668,7 +17834,7 @@ GAME.CONFIG = {
   }
 
   function resetAll() {
-    stage = startStage; wave = 0; phase = "IDLE"; timer = 0; events = []; rockTimer = 4; eliteDone = false; met = new Set();
+    stage = startStage; wave = 0; phase = "IDLE"; timer = 0; events = []; rockTimer = 4; eliteDone = false; eventWave = 0; shower = null; met = new Set();
     bossBar.classList.remove("show", "enraged", "elite");
     bannerEl.className = "";
     stageLabel.textContent = "";
@@ -17695,6 +17861,7 @@ GAME.CONFIG = {
     // Test hook: jump straight to the boss.
     skipToBoss: () => { events = []; wave = CONFIG.wavesPerStage; startBossWarning(); },
     startSetPiece: (type) => { events = []; startSetPiece(type); },
+    startMeteors, eventWave: (n) => { if (n !== undefined) eventWave = n; return eventWave; },
     openForge: () => { GAME.Shop.open(() => {}); },   // test hook: opens and resumes, nothing else
     offerForge: () => GAME.Shop.offerForge(),
     startElite: (type) => { events = []; wave = 2; startEliteWarning(type); },
@@ -17840,6 +18007,107 @@ GAME.CONFIG = {
 
 
 // ===========================================================================
+// ROCK TITLE — the game's name on the menu, carved out of the asteroid belt:
+// thick white letters, standing off the screen, with grey rock crusted round
+// the edges. Each letter is drawn once as the page loads, and then only moved.
+// The typeface is Bowlby One (Vernon Adams, SIL Open Font License), cut down
+// to capitals and figures.
+// ===========================================================================
+(function () {
+  const ROCK_FONT = "url(data:font/woff2;base64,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)";
+  const rockArt = new Map();
+  function carve(ch) {
+    const S = 200, pad = 48, deep = 30, rim = 25, c = document.createElement("canvas"), m = c.getContext("2d");
+    const font = `${S}px RockFace`; m.font = font;
+    const wide = Math.ceil(m.measureText(ch).width), W = wide + pad * 2, H = Math.round(S * 0.86) + pad * 2 + deep;
+    c.width = W; c.height = H;
+    const base = pad + S * 0.78, face = (g, col, dx, dy) => { g.font = font; g.fillStyle = col; g.fillText(ch, pad + (dx || 0), base + (dy || 0)); };
+    const read = () => { const a = m.getImageData(0, 0, W, H).data; return (x, y) => x >= 0 && y >= 0 && x < W && y < H && a[(y * W + x) * 4 + 3] > 128; };
+    let seed = ch.charCodeAt(0) * 7919; const R = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    face(m, "#fff"); const letter = read(), edge = [];
+    for (let y = 0; y < H; y += 2) for (let x = 0; x < W; x += 2) if (letter(x, y) && !(letter(x - 2, y) && letter(x + 2, y) && letter(x, y - 2) && letter(x, y + 2))) edge.push([x, y]);
+    m.lineJoin = "round"; m.lineWidth = rim * 2; m.strokeStyle = "#fff"; m.strokeText(ch, pad, base);
+    const block = read();
+    // Walk round the outside of the block, and keep only a corner every so often:
+    // the same few big flat faces the asteroids have.
+    const rings = [], been = new Set(), N = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+    for (let y = 0; y < H; y++) for (let x = 0, inside = false; x < W; x++) {
+      if (!block(x, y)) { inside = false; continue; }
+      if (inside) continue; inside = true;
+      if (been.has(y * W + x) || rings.some((r) => r.box[0] <= x && r.box[1] >= x && r.box[2] <= y && r.box[3] >= y)) continue;
+      const path = []; let px = x, py = y, d = 6;
+      for (let n = 0; n < 6000; n++) {
+        path.push([px, py]); been.add(py * W + px); let k = 0;
+        for (; k < 8; k++) { const q = (d + 6 + k) % 8; if (block(px + N[q][0], py + N[q][1])) { d = q; px += N[q][0]; py += N[q][1]; break; } }
+        if (k === 8 || (px === x && py === y)) break;
+      }
+      const xs = path.map((p) => p[0]), ys = path.map((p) => p[1]);
+      const count = Math.max(6, Math.round(path.length / 37)), pts = [];
+      for (let i = 0; i < count; i++) {
+        const p = path[Math.floor((i + (R() - 0.5) * 0.45 + 1) / count * path.length) % path.length];
+        let near = edge[0], bd = 1e9; for (const e of edge) { const q = (e[0] - p[0]) ** 2 + (e[1] - p[1]) ** 2; if (q < bd) { bd = q; near = e; } }
+        const push = 0.9 + R() * 0.32;
+        pts.push({ x: near[0] + (p[0] - near[0]) * push, y: near[1] + (p[1] - near[1]) * push, ix: near[0], iy: near[1], up: R() });
+      }
+      rings.push({ pts, box: [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)] });
+    }
+    const grey = (v) => { v = Math.max(0, Math.min(255, v)); return `rgb(${v | 0},${v * 0.965 | 0},${v * 0.94 | 0})`; };
+    const fill = (col, ...p) => { m.fillStyle = m.strokeStyle = col; m.lineWidth = 1; m.beginPath(); p.forEach((q, i) => m[i ? "lineTo" : "moveTo"](q[0], q[1])); m.closePath(); m.fill(); m.stroke(); };
+    m.clearRect(0, 0, W, H);
+    const dx = deep * 0.22;
+    for (const { pts } of rings) {
+      // The sides, running back into the screen: one flat face to each edge.
+      pts.forEach((p, i) => { const q = pts[(i + 1) % pts.length], nx = q.y - p.y, l = Math.hypot(nx, q.x - p.x) || 1; fill(grey(50 + 16 * nx / l + 9 * p.up), [p.x, p.y], [q.x, q.y], [q.x + dx, q.y + deep], [p.x + dx, p.y + deep]); });
+      fill(grey(104), ...pts.map((p) => [p.x, p.y]));
+      // The rim: sloped faces from the edge up to the letter, lit from the upper left.
+      pts.forEach((p, i) => {
+        const q = pts[(i + 1) % pts.length], ox = (p.x + q.x - p.ix - q.ix) / 2, oy = (p.y + q.y - p.iy - q.iy) / 2, l = Math.hypot(ox, oy) || 1;
+        const lit = 134 + 58 * (-ox * 0.45 - oy * 0.89) / l;
+        fill(grey(lit + 20 * (p.up - 0.5)), [p.x, p.y], [q.x, q.y], [p.ix, p.iy]);
+        fill(grey(lit + 12 + 20 * (q.up - 0.5)), [q.x, q.y], [q.ix, q.iy], [p.ix, p.iy]);
+      });
+    }
+    // The white face, raised: a shadow under it and a grey foot.
+    m.save(); m.shadowColor = "rgba(0,0,0,0.6)"; m.shadowBlur = 5; m.shadowOffsetY = 3; face(m, "#b9bcc6", 0, 2); m.restore();
+    const gr = m.createLinearGradient(0, base - S * 0.74, 0, base); gr.addColorStop(0, "#ffffff"); gr.addColorStop(0.6, "#ffffff"); gr.addColorStop(1, "#dfe3ee");
+    face(m, gr, 0, -2);
+    return { url: c.toDataURL(), w: W / S, h: H / S, step: (wide + 22) / S, pad: pad / S };
+  }
+  GAME.RockTitle = {
+    ready: false,
+    async make(words) {
+      const face = new FontFace("RockFace", ROCK_FONT); await face.load(); document.fonts.add(face);
+      for (const ch of new Set(words.replace(/\s/g, ""))) { rockArt.set(ch, carve(ch)); await new Promise((r) => setTimeout(r)); }
+      GAME.RockTitle.ready = true;
+    },
+    // Fills `el` with the words, or says it can't (nothing drawn yet, or a letter it doesn't have).
+    set(el, text) {
+      if (!GAME.RockTitle.ready || [...text].some((c) => !/\s/.test(c) && !rockArt.has(c))) return false;
+      el.textContent = ""; el.setAttribute("role", "img"); el.setAttribute("aria-label", text.replace("\n", " ")); el.classList.add("rock"); let i = 0;
+      for (const row of text.split("\n")) {
+       const line = document.createElement("div"); line.className = "rock-line"; el.appendChild(line);
+       for (const word of row.split(" ")) {
+        const w = document.createElement("span"); w.className = "rock-word";
+        for (const ch of word) {
+          const art = rockArt.get(ch), s = document.createElement("i"), im = document.createElement("img");
+          s.style.cssText = `width:${art.step}em;--i:${i};--r:${(i % 2 ? 1 : -1) * (24 + (i * 37) % 40)}deg`;
+          im.src = art.url; im.alt = ""; im.style.cssText = `width:${art.w}em;height:${art.h}em;left:${-art.pad}em`;
+          s.appendChild(im); w.appendChild(s); i++;
+        }
+        line.appendChild(w);
+       }
+      }
+      return true;
+    },
+  };
+  const logo = document.querySelector(".game-logo"), NAME = "SUPER SHIP\nSHOOTERS";
+  // Again from the top: called each time the menu comes up.
+  GAME.RockTitle.fly = () => GAME.RockTitle.set(logo, NAME);
+  GAME.RockTitle.make(NAME).then(GAME.RockTitle.fly).catch((e) => { logo.classList.add("plain"); console.warn("rock title:", e && e.message); });
+})();
+
+
+// ===========================================================================
 // TITLE — the 3D title screen and join lobby. Eight ships (one per player
 // colour) fly in from deep space toward the camera at a slight angle and
 // hold far away below the logo. Each player who presses join brings "their"
@@ -17954,6 +18222,7 @@ GAME.CONFIG = {
   const LAUNCH_TIME = 3.1;
 
   function show() {
+    GAME.RockTitle.fly();
     t = 0; launching = 0; onLaunched = null; lobby = []; starSpeed = 40;
     flashEl.style.opacity = 0; camera.fov = 50;
     ships.forEach((s, i) => {
@@ -19892,6 +20161,7 @@ GAME.CONFIG = {
         i: h.id, x: r2(h.mesh.position.x), y: r2(h.mesh.position.y),
         sc: r2(h.scale), pc: h.piece ? 1 : 0, c: h.carry ? 1 : 0,
         rx: r2(h.mesh.rotation.x), ry: r2(h.mesh.rotation.y),
+        ...(h.meteor ? { m: [r2(h.velocity.x), r2(h.velocity.y)] } : null),
       })),
       orbs: GAME.Shop.orbList().map((o) => ({ x: r2(o.mesh.position.x), y: r2(o.mesh.position.y) })),
       lines: GAME.Grapple.lineList(),
@@ -20641,6 +20911,7 @@ GAME.CONFIG = {
     safe(() => E.fireEnemyBullet(0, 0, -1, 0, 1));
     safe(() => GAME.Hazards.spawnRock(0, 0, { carry: true }));
     safe(() => GAME.Hazards.spawnField(1));
+    safe(() => GAME.Hazards.spawnMeteor(0, 0, -10, -1, { scale: 1 }));
     safe(() => GAME.Weapons.prewarm()); safe(() => GAME.Bonus.prewarm());
     safe(() => { GAME.Effects.explode(new THREE.Vector3(0, 0, 0), 0xffffff, 1); GAME.Effects.spark(new THREE.Vector3(0, 0, 0), 0xffffff); });
     const ships = [];
@@ -21519,6 +21790,7 @@ GAME.CONFIG = {
       if (kind === "fleet") { GAME.Enemies.spawnFleet(type, {}); paused = false; return; }
       clearField();
       if (kind === "piece") GAME.Director.startSetPiece(type);
+      else if (kind === "event") GAME.Director.startMeteors();
       else if (kind === "elite") GAME.Director.startElite(type);
       else if (kind === "boss") GAME.Director.startBoss(type);
       else if (kind === "forge") GAME.Director.openForge();
