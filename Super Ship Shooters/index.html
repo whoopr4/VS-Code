@@ -2251,6 +2251,14 @@ GAME.CONFIG = {
   scoreMedium: 30,
   playerHitRadius: 0.16,
   bankRollPerSpeed: 0.13,             // roll (radians) per unit of vertical speed
+  // Ships of four or more lean as one. Each pair is for four linked and for
+  // eight, with the sizes between in between; radians at full tilt.
+  leanFullSpeed: 5,
+  leanRoll: [0.5, 0.3],               // rolling into a climb or dive
+  leanSwing: [0.44, 0.26],             // nose swinging toward / away as it moves ahead or back
+  leanPitch: [0.15, 0.09],           // nose dipping as it surges ahead, lifting as it backs off
+  leanNose: [0.17, 0.1],              // nose following a climb or dive
+  leanQuick: [7.5, 4.8],              // how fast it gets there
   bankRollMax: 0.9,                   // ~50° at full speed up/down
   bankHitShrink: 0.2,                 // hitbox up to 20% smaller at full bank
   enemyHitRadiusSmall: 0.22,
@@ -2782,7 +2790,14 @@ GAME.CONFIG = {
     const sc = viewScene || scene, cam = viewCam || camera;
     if (composer) { renderPass.scene = sc; renderPass.camera = cam; composer.render(); }
     else renderer.render(sc, cam);
+    // three.js throws a shader away with the last thing that used it, and
+    // building it again freezes the game (a linked ship did this every time
+    // one was made). Once built, they are all kept: there are only so many.
+    for (const p of renderer.info.programs) if (!p.kept) { p.kept = true; p.usedTimes++; }
   };
+  // Take something out of the world for good, model and all. Leaving the model
+  // behind filled up the graphics memory, a little with every enemy shot down.
+  GAME.unmake = (o) => { scene.remove(o); o.traverse((m) => { if (m.geometry) m.geometry.dispose(); }); };
   // Title screen draws its own 3D scene; null goes back to the game view.
   GAME.setView = (sc, cam) => { viewScene = sc || null; viewCam = cam || null; };
   GAME.relayout = () => onResize();
@@ -2930,16 +2945,16 @@ GAME.CONFIG = {
   function shade3D(mat, opts) {
     const o = opts || {};
     const form = o.form ? 1 : 0, rim = new THREE.Color(o.rim === undefined ? 0x9fd0ff : o.rim), rs = o.rimStrength === undefined ? 0.5 : o.rimStrength;
-    const key = "s3d:" + form + ":" + rim.getHexString() + ":" + rs;
+    const key = "s3d:" + form;                            // the colour is a setting, not a shader of its own
     mat.onBeforeCompile = function (shader) {
-      shader.uniforms.uS3d = uS3d;
-      shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nuniform float uS3d;").replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+      shader.uniforms.uS3d = uS3d; shader.uniforms.uRimC = { value: rim }; shader.uniforms.uRimS = { value: rs };
+      shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nuniform float uS3d; uniform vec3 uRimC; uniform float uRimS;").replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
   if (uS3d > 0.0) {
     float s3dNdl = clamp(dot(normal, normalize(vec3(0.3, 0.72, 0.62))), 0.0, 1.0);
     float s3dUnder = clamp(dot(normal, normalize(vec3(-0.2, -0.8, 0.55))), 0.0, 1.0);
     ${form ? "totalEmissiveRadiance *= 0.22 + 1.12 * s3dNdl * s3dNdl + 0.14 * s3dUnder;" : ""}
     float s3dRim = pow(1.0 - clamp(normal.z, 0.0, 1.0), 2.6);
-    totalEmissiveRadiance += vec3(${rim.r.toFixed(3)}, ${rim.g.toFixed(3)}, ${rim.b.toFixed(3)}) * s3dRim * ${rs.toFixed(3)} * (0.35 + 0.65 * s3dNdl);
+    totalEmissiveRadiance += uRimC * s3dRim * uRimS * (0.35 + 0.65 * s3dNdl);
   }`);
     };
     mat.customProgramCacheKey = () => key;
@@ -5866,6 +5881,7 @@ GAME.CONFIG = {
   const ballGeo = { dome: new THREE.SphereGeometry(0.135, 20, 14), ring: new THREE.TorusGeometry(0.15, 0.03, 8, 24), band: new THREE.TorusGeometry(0.137, 0.014, 6, 24), box: new THREE.BoxGeometry(0.16, 0.12, 0.09),
     barrel: new THREE.CylinderGeometry(0.02, 0.026, 0.3, 10).rotateZ(-Math.PI / 2), tip: new THREE.SphereGeometry(0.03, 8, 6), eye: new THREE.BoxGeometry(0.05, 0.1, 0.03) };
   const ballSteel = GAME.shade3D(new THREE.MeshStandardMaterial({ color: 0x9aa6bd, metalness: 0.55, roughness: 0.35, envMapIntensity: 0.8 }), { form: true, rim: 0xffffff, rimStrength: 0.5 });
+  GAME.ballSteel = ballSteel;
   function updateBall(player, active, angle) {
     if (!active && !player.ball) return;
     if (!player.ball) {
@@ -5879,7 +5895,7 @@ GAME.CONFIG = {
     const b = player.ball, now = performance.now(), dt = Math.min(0.05, (now - b.t) / 1000); b.t = now;
     b.k = THREE.MathUtils.clamp(b.k + (active ? dt / 0.35 : -dt / 0.25), 0, 1);
     const q = b.k - 1, pop = b.k <= 0 ? 0 : Math.max(0.01, 1 + 2.4 * q * q * q + 1.4 * q * q);
-    b.g.visible = b.k > 0; b.g.scale.setScalar(pop); b.g.position.z = BALL.z - 0.22 * (1 - b.k);
+    b.g.visible = b.k > 0; b.g.scale.setScalar(pop); b.g.position.set(BALL.x, BALL.y, BALL.z - 0.22 * (1 - b.k)); if (player.leanOff) b.g.position.add(player.leanOff);
     for (const m of player.obj.canopy || []) m.visible = b.k < 0.3;
     let d = (angle - player.obj.mesh.rotation.z - b.head.rotation.z) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2;
     b.head.rotation.z += d * Math.min(1, dt * 22);
@@ -6926,7 +6942,15 @@ GAME.CONFIG = {
     g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
     return new THREE.CanvasTexture(c);
   })();
+  // The same pieces are asked for every time a ship is put together; cutting
+  // them is the slow part, so each is only cut once.
+  const cuts = new Map();
   function cut(pts, depth, bevel) {
+    const key = JSON.stringify([pts, depth, bevel]); let q = cuts.get(key);
+    if (!q) cuts.set(key, q = cutNew(pts, depth, bevel));
+    return q;
+  }
+  function cutNew(pts, depth, bevel) {
     const sh = new THREE.Shape(); pts.forEach(([x, y], i) => (i ? sh.lineTo(x, y) : sh.moveTo(x, y))); sh.closePath();
     const b = bevel === undefined ? 0.018 : bevel;
     const geo = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: b > 0, bevelThickness: b, bevelSize: b * 0.8, bevelSegments: 2 });
@@ -7301,13 +7325,38 @@ GAME.CONFIG = {
     return { capital: true, n, root, body, mods, clamps, flames, turrets, spinners, decks, drones, flash, ring, paints, own, joints: members.slice(1), wings: [], t: 0, clunk: false, reach: half[0][0], tail };
   }
 
+  // A big ship rolls into a climb or a dive, swings its nose as it speeds up or
+  // backs off, and takes a moment to settle: less and slower the bigger it is.
+  // Worked out from how it is moving, so everyone online sees the same.
+  const leanE = new THREE.Euler(), leanQ = new THREE.Quaternion(), leanP = new THREE.Vector3(), leanV = new THREE.Vector3();
+  function leanInto(v, x, y, dt) {
+    if (!v.lean) { v.lean = { x: 0, y: 0, z: 0 }; v.leanV = { x: 0, y: 0, z: 0 }; v.at = { x, y }; v.go = { x: 0, y: 0 }; }
+    if (dt <= 0) return;
+    const big = (v.n - 4) / 4, mix = (a, b) => a + (b - a) * big, k = 1 - Math.exp(-14 * dt), lim = (q) => Math.max(-1, Math.min(1, q));
+    // Joining or losing a ship moves the middle; that isn't flying.
+    const gx = (x - v.at.x) / dt, gy = (y - v.at.y) / dt; v.at.x = x; v.at.y = y;
+    if (Math.hypot(gx, gy) < 25) { v.go.x += (gx - v.go.x) * k; v.go.y += (gy - v.go.y) * k; }
+    const vx = lim(v.go.x / CONFIG.leanFullSpeed), vy = lim(v.go.y / CONFIG.leanFullSpeed);
+    const to = { x: -vy * mix(CONFIG.leanRoll[0], CONFIG.leanRoll[1]), y: -vx * mix(CONFIG.leanSwing[0], CONFIG.leanSwing[1]), z: vy * mix(CONFIG.leanNose[0], CONFIG.leanNose[1]) - vx * mix(CONFIG.leanPitch[0], CONFIG.leanPitch[1]) };
+    const w = mix(CONFIG.leanQuick[0], CONFIG.leanQuick[1]), h = Math.min(dt, 0.034);
+    for (const q of ["x", "y", "z"]) { v.leanV[q] += ((to[q] - v.lean[q]) * w * w - v.leanV[q] * 1.15 * w) * h; v.lean[q] += v.leanV[q] * h; }
+  }
   function poseCapital(v, f, dt) {
     v.t = Math.min(BUILD_TIME * 1.9, v.t + dt);
     const t = v.t / (BUILD_TIME * 1.25), M = f.members, lead = f.pilot.obj.mesh, T = performance.now() / 1000;
     v.root.visible = M.some((m) => m.obj.mesh.visible);
     let x = 0, y = 0; for (const m of M) { x += m.obj.mesh.position.x / v.n; y += m.obj.mesh.position.y / v.n; }
     v.body.position.set(x, y, 0);
-    v.body.rotation.set(-0.12 + lead.rotation.x * 0.5, lead.rotation.y * 0.5, lead.rotation.z * 0.5);
+    leanInto(v, x, y, dt);
+    v.body.rotation.set(-0.12 + v.lean.x, v.lean.y, v.lean.z);
+    // The ships are bolted to the hull, so they lean about its middle, not
+    // each about its own. Only how they are drawn: where they are is unchanged.
+    leanE.set(v.lean.x, v.lean.y, v.lean.z); leanQ.setFromEuler(leanE).invert();
+    for (const m of M) {
+      const p = m.obj.mesh.position; m.obj.mesh.rotation.copy(leanE);
+      leanP.set(p.x - x, p.y - y, 0); leanV.copy(leanP).applyQuaternion(leanQ);
+      m.obj.tilt.position.copy(leanP.sub(leanV).divideScalar(S)); (m.leanOff || (m.leanOff = new THREE.Vector3())).copy(m.obj.tilt.position);
+    }
     for (const m of v.mods) {
       const k = v.was && m.min <= v.was ? 1 : over(t, m.t0, m.t1), q = 1 - Math.min(1, k), h = m.home;
       if (m.from.hull) { const s = v.was ? 0.86 + 0.14 * k : 0.15 + 0.85 * k; m.o.scale.set(s, v.was ? s : 0.4 + 0.6 * k, 1); m.o.visible = k > 0.01 || !!v.was; continue; }
@@ -7434,7 +7483,7 @@ GAME.CONFIG = {
     for (const side of [1, -1]) {
       const crew = (side > 0 ? ids.slice(i + 1) : ids.slice(0, i)).map((k) => by.get(k)).filter((p) => p && p.obj.mesh.visible);
       const g = slice(meshes, inv, y0 - slope * x0, slope, LANE[Math.min(8, ids.length)] / S * 0.3, side); g.scale.setScalar(S); g.position.copy(body.position); g.rotation.copy(body.rotation); GAME.scene.add(g);
-      W.halves.push({ g, side, crew, from: crew.length ? mean(crew) : null, base: g.position.clone(), n: crew.length });
+      W.halves.push({ g, side, crew, from: crew.length ? mean(crew) : null, base: g.position.clone(), lean: { x: body.rotation.x, y: body.rotation.y, z: body.rotation.z }, n: crew.length });
     }
     v.wrecked = true;                                     // the wreck has the paint now
     wrecks.push(W);
@@ -7451,7 +7500,7 @@ GAME.CONFIG = {
         const crew = h.crew.filter((p) => p.obj.mesh.visible), c = crew.length === h.n && h.n ? mean(crew) : null, free = !h.n;
         const dx = c ? c.x - h.from.x : 0, dy = c ? c.y - h.from.y : 0;
         h.g.position.set(h.base.x + dx - (free ? 1.6 * pull : 0.12 * pull), h.base.y + dy + h.side * (free ? 1.1 : 0.3) * (0.25 * Math.min(1, k * 6) + pull), h.base.z - 0.3 * pull);
-        h.g.rotation.z = h.side * (free ? 0.9 : 0.16) * pull; h.g.rotation.x = -0.12 + h.side * 0.5 * pull;
+        h.g.rotation.set(h.lean.x * (1 - k) - 0.12 * k + h.side * 0.5 * pull, h.lean.y * (1 - k), h.lean.z * (1 - k) + h.side * (free ? 0.9 : 0.16) * pull);
       }
       W.fire -= dt;
       if (W.fire <= 0) {                                  // the torn edges burn
@@ -7509,6 +7558,7 @@ GAME.CONFIG = {
     // Wings fold in as ships join and spring back out as they part.
     for (const p of GAME.Players.list()) {
       if (!p.obj || !p.obj.wingPivots) continue;
+      if (!linked.has(p) || wrecks.length) { p.obj.tilt.position.set(0, 0, 0); if (p.leanOff) p.leanOff.set(0, 0, 0); }
       const to = linked.has(p) ? p.wingFold : [0, 0], now = p.foldNow || (p.foldNow = [0, 0]);
       if (now[0] === to[0] && now[1] === to[1]) continue;
       for (const i of [0, 1]) { now[i] += (to[i] - now[i]) * Math.min(1, dt * 9); if (Math.abs(to[i] - now[i]) < 0.01) now[i] = to[i]; }
@@ -7811,10 +7861,6 @@ GAME.CONFIG = {
     for (const f of formations) {
       if (f.members.length <= 1) continue;
       const pilot = f.pilot;
-      if (f.members.length > 3) {                        // something this size leans, it doesn't tumble
-        const r = pilot.obj.mesh.rotation, c = THREE.MathUtils.clamp, k = 0.7 / f.members.length;
-        r.x = c(r.x, -k, k); r.y = c(r.y, -0.06, 0.06); r.z = c(r.z, -0.05, 0.05);
-      }
       for (const m of f.members) {
         if (m === pilot) continue;
         const settle = 1 - Math.exp(-11 * dt);
@@ -7846,6 +7892,17 @@ GAME.CONFIG = {
   function resetAll() {
     hideAllPrompts();
     dropCombined();
+  }
+  // Before the first run: every size of ship, so nothing about them is new
+  // when players start linking up.
+  function prewarm() {
+    const made = [], crew = CONFIG.playerColors.map((color, i) => ({ id: "w" + i, color }));
+    for (const n of GAME.isTouch ? [2, 3, 4, 8] : [2, 3, 4, 5, 6, 7, 8]) {
+      const v = n > 3 ? buildCapital(crew.slice(0, n)) : buildCombined(crew.slice(0, n));
+      v.root.traverse((o) => { o.visible = true; }); made.push(v);
+    }
+    put(made[0].root, shapes().box, GAME.ballSteel);     // the gunners' turrets too
+    return () => { for (const v of made) scrapCombined(v); };
   }
 
   // Who is joined to whom goes over the wire, and nothing else: the guest puts
@@ -7935,7 +7992,7 @@ GAME.CONFIG = {
     }, dock: connect, shown: () => shown, centre: (f) => mean(f.members), aimAt: aimTurret,
     deckSpec: () => { const F = shapeOf(8).F; return { a: (F + 0.95) * S, b: (F + 3.5) * S, y: 0.76 * S }; },
     wingGun: (n) => (n === 3 ? 0.36 : 0.42),
-    net, mirror, mirrorCue,
+    net, mirror, mirrorCue, prewarm,
     // How tall a formation of this many is, and how far its ships reach either
     // side of the one steering.
     heightOf, className: (n) => CLASS[Math.min(8, n)] || "",
@@ -10524,7 +10581,7 @@ GAME.CONFIG = {
   // rotation is simply the direction it is heading.
   // ==========================================================================
   const hatch = [];
-  function dropExtras(e) { if (e.sizeCategory !== "boss") for (const x of e.extras || []) GAME.scene.remove(x); }
+  function dropExtras(e) { if (e.sizeCategory !== "boss") for (const x of e.extras || []) GAME.unmake(x); }
   // A sight line belongs to a ship that is in control of itself.
   function keepExtrasTidy() {
     for (const e of enemies) if (FLEET[e.kind] && e.extras && e.extras.length && (e.stunned > 0 || e.thrown || e.sliced || isHooked(e))) {
@@ -11556,7 +11613,7 @@ GAME.CONFIG = {
           GAME.Effects.explode(enemy.obj.mesh.position.clone(), 0xffb060, 3.0);
           GAME.Effects.explode(enemy.obj.mesh.position.clone(), 0xb48cff, 2.0);
           GAME.Audio.explosion(true);
-          GAME.scene.remove(enemy.obj.mesh);
+          GAME.unmake(enemy.obj.mesh);
           GAME.Score.add(Math.round(CONFIG.scoreBoss * enemy.stage * (enemy.mini ? 0.5 : 1)));
           if (GAME.Director) GAME.Director.onBossDefeated(enemy.obj.mesh.position.clone(), enemy);
           return false;
@@ -11566,7 +11623,7 @@ GAME.CONFIG = {
       if (enemy.health <= 0) {
         if (!enemy.silent) killEffects(enemy);
         if (enemy.onDeath && !enemy.noScore && !enemy.silent) hatch.push(enemy);
-        GAME.scene.remove(enemy.obj.mesh); dropExtras(enemy);
+        GAME.unmake(enemy.obj.mesh); dropExtras(enemy);
         if (!enemy.noScore) GAME.Score.add(enemy.score || (enemy.sizeCategory === "small" ? CONFIG.scoreSmall : CONFIG.scoreMedium));
         GAME.Stats.killed(enemy.lastHitBy);
         if (!enemy.parent && !enemy.noTally && enemy.sizeCategory !== "boss") GAME.Tally.hit();
@@ -11574,7 +11631,7 @@ GAME.CONFIG = {
       }
       const ep = enemy.obj.mesh.position;
       if (ep.x < bounds.minX - 3 || ep.y < bounds.minY - 5 || ep.y > bounds.maxY + 5 || ep.x > bounds.maxX + 12) {
-        GAME.scene.remove(enemy.obj.mesh); dropExtras(enemy);
+        GAME.unmake(enemy.obj.mesh); dropExtras(enemy);
         return false;
       }
       return true;
@@ -11790,7 +11847,7 @@ GAME.CONFIG = {
   }
 
   function resetAll() {
-    for (const e of enemies) { if (e.sizeCategory === "boss") cleanupBoss(e); dropExtras(e); GAME.scene.remove(e.obj.mesh); }
+    for (const e of enemies) { if (e.sizeCategory === "boss") cleanupBoss(e); dropExtras(e); GAME.unmake(e.obj.mesh); }
     hatch.length = 0;
     clearAllEnemyBullets();
     clearBolas();
@@ -11917,8 +11974,8 @@ GAME.CONFIG = {
     const want = new Set(list.map((q) => q.i));
     for (let i = enemies.length - 1; i >= 0; i--) {
       if (want.has(enemies[i].id) && enemies[i].puppet) continue;
-      GAME.scene.remove(enemies[i].obj.mesh);
-      for (const x of enemies[i].extras || []) GAME.scene.remove(x);
+      GAME.unmake(enemies[i].obj.mesh);
+      for (const x of enemies[i].extras || []) GAME.unmake(x);
       enemies.splice(i, 1);
     }
     const byId = new Map(enemies.map((e) => [e.id, e]));
@@ -12338,7 +12395,7 @@ GAME.CONFIG = {
   function puppetRocks(list, listB, k) {
     const want = new Map(list.map((q) => [q.i, q]));
     for (let i = hazards.length - 1; i >= 0; i--) {
-      if (!want.has(hazards[i].id)) { GAME.scene.remove(hazards[i].mesh); hazards.splice(i, 1); }
+      if (!want.has(hazards[i].id)) { GAME.unmake(hazards[i].mesh); hazards.splice(i, 1); }
     }
     const have = new Map(hazards.map((h) => [h.id, h]));
     const later = new Map((listB || []).map((q) => [q.i, q]));
@@ -20308,6 +20365,7 @@ GAME.CONFIG = {
     safe(() => {
       for (const c of GAME.CONFIG.playerColors) { const o = GAME.buildShip(c); GAME.scene.add(o.mesh); ships.push(o.mesh); }
     });
+    safe(() => GAME.Formations.prewarm());
     safe(() => GAME.prewarmJets());
     safe(() => GAME.prewarmRespawnFx({ color: 0xffffff, obj: { mesh: new THREE.Object3D() } }));
 
