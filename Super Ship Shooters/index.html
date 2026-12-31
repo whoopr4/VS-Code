@@ -364,7 +364,7 @@
   /* The title is letters of rock: they come in from the right one after
      another, on fire, and knock the ones already there as they land. */
   .game-logo:not(.rock):not(.plain) { opacity: 0; }      /* being carved: a moment, while the page loads */
-  .game-logo.rock { color: #fff; font-size: min(8.6vw, 12.5vh, 118px); line-height: 1; letter-spacing: 0; text-shadow: none; perspective: 900px; animation: rock-knock 1.35s linear both; }
+  .game-logo.rock { color: #fff; font-size: min(8.6vw, 12.5vh, 240px); line-height: 1; letter-spacing: 0; text-shadow: none; perspective: 900px; animation: rock-knock 1.35s linear both; }
   body.portrait .game-logo.rock { font-size: min(10.6vw, 12vh); }
   .rock-line { white-space: nowrap; }
   body.portrait.in-squad .game-logo.rock { font-size: 5.1vw; } body.portrait.in-squad .rock-line { display: inline-block; }   /* the ships come up close here */
@@ -18016,62 +18016,113 @@ GAME.CONFIG = {
 (function () {
   const ROCK_FONT = "url(data:font/woff2;base64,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)";
   const rockArt = new Map();
+  // How finely to carve: a bit sharper than the biggest this screen will ever show it.
+  const CUT = Math.round(Math.max(180, Math.min(380, 1.5 * (window.devicePixelRatio || 1) * Math.min(screen.width * 0.106, Math.max(screen.width, screen.height) * 0.086, screen.height * 0.125))));
+  // Distance from every pixel to the nearest one that is set (two sweeps each way).
+  function far(set, W, H) {
+    const d = new Float32Array(W * H), D = 1.4142;
+    for (let i = 0; i < d.length; i++) d[i] = set[i] ? 0 : 1e6;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; let v = d[i]; if (x) v = Math.min(v, d[i - 1] + 1); if (y) { v = Math.min(v, d[i - W] + 1); if (x) v = Math.min(v, d[i - W - 1] + D); if (x < W - 1) v = Math.min(v, d[i - W + 1] + D); } d[i] = v; }
+    for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) { const i = y * W + x; let v = d[i]; if (x < W - 1) v = Math.min(v, d[i + 1] + 1); if (y < H - 1) { v = Math.min(v, d[i + W] + 1); if (x) v = Math.min(v, d[i + W - 1] + D); if (x < W - 1) v = Math.min(v, d[i + W + 1] + D); } d[i] = v; }
+    return d;
+  }
+  const hash = (x, y) => { let n = Math.imul(x, 374761393) + Math.imul(y, 668265263); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967295; };
+  function grain(x, y) { const X = Math.floor(x), Y = Math.floor(y), u = x - X, v = y - Y, a = u * u * (3 - 2 * u), b = v * v * (3 - 2 * v), p = hash(X, Y), q = hash(X + 1, Y), r = hash(X, Y + 1), s = hash(X + 1, Y + 1); return p + (q - p) * a + (r - p) * b + (p - q - r + s) * a * b; }
   function carve(ch) {
-    const S = 200, pad = 48, deep = 30, rim = 25, c = document.createElement("canvas"), m = c.getContext("2d");
+    const S = CUT, k = S / 200, pad = Math.round(48 * k), deep = Math.round(32 * k), rim = 25 * k, c = document.createElement("canvas"), m = c.getContext("2d", { willReadFrequently: true });
     const font = `${S}px RockFace`; m.font = font;
     const wide = Math.ceil(m.measureText(ch).width), W = wide + pad * 2, H = Math.round(S * 0.86) + pad * 2 + deep;
-    c.width = W; c.height = H;
-    const base = pad + S * 0.78, face = (g, col, dx, dy) => { g.font = font; g.fillStyle = col; g.fillText(ch, pad + (dx || 0), base + (dy || 0)); };
-    const read = () => { const a = m.getImageData(0, 0, W, H).data; return (x, y) => x >= 0 && y >= 0 && x < W && y < H && a[(y * W + x) * 4 + 3] > 128; };
+    c.width = W; c.height = H; m.font = font; m.fillStyle = m.strokeStyle = "#fff"; m.lineJoin = "round";
+    const base = pad + S * 0.78, alpha = () => { const a = m.getImageData(0, 0, W, H).data, o = new Uint8Array(W * H); for (let i = 0; i < o.length; i++) o[i] = a[i * 4 + 3]; return o; };
     let seed = ch.charCodeAt(0) * 7919; const R = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    face(m, "#fff"); const letter = read(), edge = [];
+    m.fillText(ch, pad, base); const glyph = alpha(), inside = new Uint8Array(W * H), outside = new Uint8Array(W * H), edge = [];
+    for (let i = 0; i < glyph.length; i++) { inside[i] = glyph[i] > 128 ? 1 : 0; outside[i] = 1 - inside[i]; }
+    const letter = (x, y) => x >= 0 && y >= 0 && x < W && y < H && inside[y * W + x];
     for (let y = 0; y < H; y += 2) for (let x = 0; x < W; x += 2) if (letter(x, y) && !(letter(x - 2, y) && letter(x + 2, y) && letter(x, y - 2) && letter(x, y + 2))) edge.push([x, y]);
-    m.lineJoin = "round"; m.lineWidth = rim * 2; m.strokeStyle = "#fff"; m.strokeText(ch, pad, base);
-    const block = read();
+    const toLetter = far(inside, W, H), toEdge = far(outside, W, H);
+    m.lineWidth = rim * 2; m.strokeText(ch, pad, base);
+    const blockA = alpha(), block = (x, y) => x >= 0 && y >= 0 && x < W && y < H && blockA[y * W + x] > 128;
     // Walk round the outside of the block, and keep only a corner every so often:
     // the same few big flat faces the asteroids have.
     const rings = [], been = new Set(), N = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
-    for (let y = 0; y < H; y++) for (let x = 0, inside = false; x < W; x++) {
-      if (!block(x, y)) { inside = false; continue; }
-      if (inside) continue; inside = true;
+    for (let y = 0; y < H; y++) for (let x = 0, was = false; x < W; x++) {
+      if (!block(x, y)) { was = false; continue; }
+      if (was) continue; was = true;
       if (been.has(y * W + x) || rings.some((r) => r.box[0] <= x && r.box[1] >= x && r.box[2] <= y && r.box[3] >= y)) continue;
       const path = []; let px = x, py = y, d = 6;
-      for (let n = 0; n < 6000; n++) {
-        path.push([px, py]); been.add(py * W + px); let k = 0;
-        for (; k < 8; k++) { const q = (d + 6 + k) % 8; if (block(px + N[q][0], py + N[q][1])) { d = q; px += N[q][0]; py += N[q][1]; break; } }
-        if (k === 8 || (px === x && py === y)) break;
+      for (let n = 0; n < 12000; n++) {
+        path.push([px, py]); been.add(py * W + px); let q8 = 0;
+        for (; q8 < 8; q8++) { const q = (d + 6 + q8) % 8; if (block(px + N[q][0], py + N[q][1])) { d = q; px += N[q][0]; py += N[q][1]; break; } }
+        if (q8 === 8 || (px === x && py === y)) break;
       }
       const xs = path.map((p) => p[0]), ys = path.map((p) => p[1]);
-      const count = Math.max(6, Math.round(path.length / 37)), pts = [];
+      const count = Math.max(6, Math.round(path.length / (34 * k))), pts = [];
       for (let i = 0; i < count; i++) {
         const p = path[Math.floor((i + (R() - 0.5) * 0.45 + 1) / count * path.length) % path.length];
         let near = edge[0], bd = 1e9; for (const e of edge) { const q = (e[0] - p[0]) ** 2 + (e[1] - p[1]) ** 2; if (q < bd) { bd = q; near = e; } }
-        const push = 0.9 + R() * 0.32;
-        pts.push({ x: near[0] + (p[0] - near[0]) * push, y: near[1] + (p[1] - near[1]) * push, ix: near[0], iy: near[1], up: R() });
+        const push = 0.88 + R() * 0.34, ox = near[0] + (p[0] - near[0]) * push, oy = near[1] + (p[1] - near[1]) * push, h = 0.42 + R() * 0.2;
+        // Three heights: the edge, a shoulder part way in, and up under the letter.
+        pts.push({ o: [ox, oy, 0], s: [near[0] + (ox - near[0]) * h, near[1] + (oy - near[1]) * h, (11 + R() * 7) * k], i: [near[0], near[1], (15 + R() * 3) * k] });
       }
       rings.push({ pts, box: [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)] });
     }
-    const grey = (v) => { v = Math.max(0, Math.min(255, v)); return `rgb(${v | 0},${v * 0.965 | 0},${v * 0.94 | 0})`; };
-    const fill = (col, ...p) => { m.fillStyle = m.strokeStyle = col; m.lineWidth = 1; m.beginPath(); p.forEach((q, i) => m[i ? "lineTo" : "moveTo"](q[0], q[1])); m.closePath(); m.fill(); m.stroke(); };
-    m.clearRect(0, 0, W, H);
-    const dx = deep * 0.22;
-    for (const { pts } of rings) {
-      // The sides, running back into the screen: one flat face to each edge.
-      pts.forEach((p, i) => { const q = pts[(i + 1) % pts.length], nx = q.y - p.y, l = Math.hypot(nx, q.x - p.x) || 1; fill(grey(42 + 14 * nx / l + 9 * p.up), [p.x, p.y], [q.x, q.y], [q.x + dx, q.y + deep], [p.x + dx, p.y + deep]); });
-      fill(grey(84), ...pts.map((p) => [p.x, p.y]));
-      // The rim: sloped faces from the edge up to the letter, lit from the upper left.
-      pts.forEach((p, i) => {
-        const q = pts[(i + 1) % pts.length], ox = (p.x + q.x - p.ix - q.ix) / 2, oy = (p.y + q.y - p.iy - q.iy) / 2, l = Math.hypot(ox, oy) || 1;
-        const lit = 108 + 54 * (-ox * 0.45 - oy * 0.89) / l;
-        fill(grey(lit + 20 * (p.up - 0.5)), [p.x, p.y], [q.x, q.y], [p.ix, p.iy]);
-        fill(grey(lit + 12 + 20 * (q.up - 0.5)), [q.x, q.y], [q.ix, q.iy], [p.ix, p.iy]);
-      });
+    // Which flat face covers each pixel, and which way it looks.
+    const id = new Int16Array(W * H), faces = [null];
+    const tri = (a, b, q, nrm, kind) => {
+      if (!nrm) { const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = q[0] - a[0], vy = q[1] - a[1], vz = q[2] - a[2]; nrm = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]; if (nrm[2] < 0) nrm = nrm.map((v) => -v); }
+      const l = Math.hypot(...nrm) || 1; faces.push({ n: nrm.map((v) => v / l), tone: 0.93 + R() * 0.14, kind }); const f = faces.length - 1;
+      const area = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]); if (Math.abs(area) < 0.5) return;
+      for (let y = Math.max(0, Math.floor(Math.min(a[1], b[1], q[1]))); y <= Math.min(H - 1, Math.ceil(Math.max(a[1], b[1], q[1]))); y++) for (let x = Math.max(0, Math.floor(Math.min(a[0], b[0], q[0]))); x <= Math.min(W - 1, Math.ceil(Math.max(a[0], b[0], q[0]))); x++) {
+        const w0 = ((b[0] - x) * (q[1] - y) - (b[1] - y) * (q[0] - x)) / area, w1 = ((q[0] - x) * (a[1] - y) - (q[1] - y) * (a[0] - x)) / area;
+        if (w0 > -0.03 && w1 > -0.03 && w0 + w1 < 1.03) id[y * W + x] = f;
+      }
+    };
+    const dx = deep * 0.22, shape = new Path2D(), front = new Path2D(), low = (p) => [p[0] + dx, p[1] + deep, 0];
+    for (const { pts } of rings) pts.forEach((p, i) => {
+      const a = p.o, b = pts[(i + 1) % pts.length].o, n = [b[1] - a[1], a[0] - b[0], 0.35 * Math.hypot(b[0] - a[0], b[1] - a[1])];
+      // The side of the block, broken once across so it isn't one smooth slab.
+      const mid = 0.4 + R() * 0.25, am = [a[0] + dx * mid, a[1] + deep * mid], bm = [b[0] + dx * mid, b[1] + deep * mid], t = 0.35 * Math.hypot(n[0], n[1]);
+      tri(a, b, bm, [n[0], n[1], n[2] + t], 1); tri(a, bm, am, [n[0] + t * (R() - 0.5), n[1], n[2] + t], 1); tri(am, bm, low(b), [n[0], n[1], n[2] - t * 0.6], 1); tri(am, low(b), low(a), [n[0] + t * (R() - 0.5), n[1], n[2] - t * 0.6], 1);
+      shape.moveTo(...a.slice(0, 2)); for (const q of [b, low(b), low(a)]) shape.lineTo(q[0], q[1]); shape.closePath();
+    });
+    for (const { pts } of rings) { pts.forEach((p, i) => front[i ? "lineTo" : "moveTo"](p.o[0], p.o[1])); front.closePath(); }
+    m.clearRect(0, 0, W, H); m.fill(front); const frontA = alpha(); m.lineWidth = 1; m.fill(shape); m.stroke(shape); const all = alpha();
+    faces.push({ n: [0, 0, 1], tone: 0.9, kind: 2 }); const floor = faces.length - 1;
+    for (let i = 0; i < id.length; i++) if (frontA[i] > 128) id[i] = floor;
+    for (const { pts } of rings) pts.forEach((p, i) => { const q = pts[(i + 1) % pts.length]; tri(p.o, q.o, p.s, null, 0); tri(q.o, q.s, p.s, null, 0); tri(p.s, q.s, p.i, null, 0); tri(q.s, q.i, p.i, null, 0); });
+    // Light it. A key from the upper left, violet from the sky, and the low sun
+    // behind the title catching the undersides.
+    const img = m.createImageData(W, H), px = img.data, unit = (v) => { const l = Math.hypot(...v); return v.map((q) => q / l); };
+    const K = unit([-0.5, -0.78, 0.62]), B = unit([0.12, 0.96, 0.2]), lip = 7.5 * k, G = (x, y) => grain(x / (9 * k), y / (9 * k)) * 0.6 + grain(x / (3.4 * k) + 40, y / (3.4 * k)) * 0.4;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x, j = i * 4; if (!all[i]) continue;
+      const f = faces[id[i]] || faces[floor]; let [nx, ny, nz] = f.n;
+      const g0 = G(x, y), bump = f.kind === 2 ? 1.5 : 1.05; nx += (g0 - G(x + 1.4 * k, y)) * bump; ny += (g0 - G(x, y + 1.4 * k)) * bump;
+      const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+      const key = Math.max(0, nx * K[0] + ny * K[1] + nz * K[2]), sun = Math.max(0, nx * B[0] + ny * B[1] + nz * B[2]), t = f.tone * (0.9 + 0.2 * g0);
+      // Worn edges: where two faces meet, the light catches.
+      const worn = f.kind !== 2 && x > 1 && y > 1 && (id[i - 1] !== id[i] || id[i - W] !== id[i]) && id[i - 1] && id[i - W] ? 1.13 : 1;
+      let v = 0; if (f.kind === 1) v = Math.min(1, Math.max(0, (y - 0) / H)) * 0.22;
+      const shut = Math.min(1, toLetter[i] / (9 * k)), under = letter(x - Math.round(3 * k), y - Math.round(6 * k)) ? 0.62 : 1;      // the letter's own shadow on the rock
+      const ao = (0.6 + 0.4 * shut) * under * (f.kind === 2 ? 0.62 : f.kind === 1 ? 0.8 - v : 1) * worn * t;
+      let r = (22 + 190 * key + 50 * sun) * ao, g = (21 + 185 * key + 31 * sun) * ao, b = (27 + 181 * key + 34 * sun) * ao;
+      // The letter: white, with a rounded lip all the way round it.
+      const cover = glyph[i] / 255;
+      if (cover > 0) {
+        const e = toEdge[i]; let w = 255, wg = 255, wb = 255;
+        if (e < lip) {
+          const at = (X, Y) => toEdge[Math.max(0, Math.min(H - 1, Y)) * W + Math.max(0, Math.min(W - 1, X))], q = Math.round(2 * k);
+          let gx = at(x - q, y) - at(x + q, y), gy = at(x, y - q) - at(x, y + q); const gl = Math.hypot(gx, gy) || 1; gx /= gl; gy /= gl;
+          const steep = Math.pow(1 - e / lip, 1.2), lit = -(gx * K[0] + gy * K[1]) * steep;       // over 0: turned from the light
+          const drop = Math.max(0, lit); w -= 92 * drop; wg -= 88 * drop; wb -= 58 * drop;
+          const warm = Math.max(0, gy) * steep; w += 26 * warm; wg -= 6 * warm;
+        } else { const h = Math.max(0, (y - (base - S * 0.42)) / (S * 0.42)); w -= 17 * h * h; wg -= 14 * h * h; wb -= 3 * h * h; }
+        r += (Math.min(255, w) - r) * cover; g += (wg - g) * cover; b += (wb - b) * cover;
+      }
+      px[j] = r; px[j + 1] = g; px[j + 2] = b; px[j + 3] = all[i];
     }
-    // The white face, raised: a shadow under it and a grey foot.
-    m.save(); m.shadowColor = "rgba(0,0,0,0.6)"; m.shadowBlur = 5; m.shadowOffsetY = 3; face(m, "#b9bcc6", 0, 2); m.restore();
-    const gr = m.createLinearGradient(0, base - S * 0.74, 0, base); gr.addColorStop(0, "#ffffff"); gr.addColorStop(0.6, "#ffffff"); gr.addColorStop(1, "#dfe3ee");
-    face(m, gr, 0, -2);
-    return { url: c.toDataURL(), w: W / S, h: H / S, step: (wide + 22) / S, pad: pad / S };
+    m.putImageData(img, 0, 0);
+    return { url: c.toDataURL(), w: W / S, h: H / S, step: (wide / k + 22) / 200, pad: pad / S };
   }
   GAME.RockTitle = {
     ready: false,
