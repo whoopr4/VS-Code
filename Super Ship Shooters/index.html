@@ -6768,8 +6768,11 @@ GAME.CONFIG = {
       mesh.position.y += player.velocity.y * dt;
       if (mesh.position.x < bounds.minX) { mesh.position.x = bounds.minX; player.velocity.x = 0; }
       if (mesh.position.x > bounds.maxX) { mesh.position.x = bounds.maxX; player.velocity.x = 0; }
-      // A big ship keeps all of itself on the screen, not just the pilot.
-      const ends = player.formation.members.length > 2 ? GAME.Formations.reach(player.formation) : { up: 0, down: 0 };
+      // A big ship can slide partly off the top or bottom, so its guns reach
+      // whatever is hiding there, until a real player aboard gets to the edge;
+      // bots on the wings can hang outside. With walls about, all of it has to
+      // stay in: being pushed off the screen by one counts as a crash.
+      const ends = player.formation.members.length > 2 ? GAME.Formations.reach(player.formation, dt) : { up: 0, down: 0 };
       if (mesh.position.y < bounds.minY - ends.down) { mesh.position.y = bounds.minY - ends.down; player.velocity.y = 0; }
       if (mesh.position.y > bounds.maxY - ends.up) { mesh.position.y = bounds.maxY - ends.up; player.velocity.y = 0; }
 
@@ -7996,7 +7999,13 @@ GAME.CONFIG = {
     // How tall a formation of this many is, and how far its ships reach either
     // side of the one steering.
     heightOf, className: (n) => CLASS[Math.min(8, n)] || "",
-    reach: (f) => { const ys = f.members.map((m) => m.stackOffset || 0), pad = ys.length > 3 ? 0.18 : 0; return { up: Math.max(0, ...ys) + pad, down: Math.min(0, ...ys) - pad }; },
+    reach: (f, dt) => {
+      const ys = f.members.map((m) => m.stackOffset || 0), pad = ys.length > 3 ? 0.18 : 0, up = Math.max(0, ...ys) + pad, down = Math.min(0, ...ys) - pad;
+      const crew = f.members.filter((m) => !GAME.isBot(m.source)).map((m) => m.stackOffset || 0), loose = crew.length && !GAME.Terrain.solidCount() ? 1 : 0;
+      // Eased, so a wall arriving draws the ship back in instead of jumping it.
+      const s = f.slack = f.slack === undefined ? 0 : f.slack + THREE.MathUtils.clamp(loose - f.slack, -2.5 * (dt || 0), 2.5 * (dt || 0));
+      return { up: up + (Math.max(0, ...crew) - up) * s, down: down + (Math.min(0, ...crew) - down) * s };
+    },
     debugLink: (list) => { for (const p of GAME.Players.list()) { if (p.formation) p.formation.members = p.formation.members.filter((m) => m === p); p.formation = soloFormation(p); p.stackOffset = 0; } const f = { members: list.slice(), pilot: list[Math.floor((list.length - 1) / 2)] }; for (const m of list) m.formation = f; recomputeOffsets(f); },
     update, resetAll, handleDeath, isFreeAimGunner, getSpeedMultiplier, getPowerMultiplier, disengage,
     debugConnectorCount: () => [...views.values()].reduce((n, v) => n + v.joints.length, 0), // used by automated tests
@@ -15869,7 +15878,7 @@ GAME.CONFIG = {
     blocked: (x, y, pad) => !!insideAny(x, y, pad || 0.3),
     isDone: () => !piece || piece.done,
     openY: (x) => (piece && !piece.done && piece.openY ? piece.openY(x) : null),
-    solidCount: () => solids.length,
+    solidCount: () => solids.reduce((n, s) => n + (s.removed ? 0 : 1), 0),
     // A wall that belongs to a fight rather than to the level: same plating,
     // same caution stripe on its edge, but it holds still instead of
     // scrolling past, and whoever asked for it takes it away again.
