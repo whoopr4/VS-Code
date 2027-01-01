@@ -18586,8 +18586,12 @@ GAME.CONFIG = {
     raf = requestAnimationFrame(frame);
   }
   // Again from the top: called each time the menu comes up.
-  GAME.RockTitle.fly = () => { if (show) show.stop(); if (GAME.RockTitle.set(logo, NAME)) form(); };
-  GAME.RockTitle.make(NAME).then(GAME.RockTitle.fly).catch((e) => { logo.classList.add("plain"); console.warn("rock title:", e && e.message); });
+  // `hide` clears the space for it first; `fly` brings it in (or as soon as the
+  // letters are carved, if they aren't yet).
+  let due = false;
+  GAME.RockTitle.hide = () => { due = false; if (show) show.stop(); if (GAME.RockTitle.set(logo, NAME)) for (const i of logo.querySelectorAll(".rock-word i")) i.classList.add("wait"); };
+  GAME.RockTitle.fly = () => { due = true; if (show) show.stop(); if (GAME.RockTitle.set(logo, NAME)) form(); };
+  GAME.RockTitle.make(NAME).then(() => (due ? GAME.RockTitle.fly() : GAME.RockTitle.hide())).catch((e) => { logo.classList.add("plain"); console.warn("rock title:", e && e.message); });
 })();
 
 
@@ -18776,15 +18780,18 @@ far: new THREE.Vector3(),
   flashEl.style.cssText = "position:fixed;inset:0;background:#eaf6ff;opacity:0;pointer-events:none;z-index:60;transition:opacity 0.5s ease";
   document.body.appendChild(flashEl);
   const LAUNCH_TIME = 3.1;
+  // The menu opens with the fleet tearing in along the floor, one just behind
+  // another. The title waits until they're past the place where it goes.
+  const ARRIVE = 1.15, TITLE_AT = 1.5; let titled = true;
 
   function show() {
-    GAME.RockTitle.fly(); resetGlass();
+    GAME.RockTitle.hide(); titled = false; resetGlass();
     t = 0; launching = 0; onLaunched = null; lobby = []; starSpeed = 40;
     flashEl.style.opacity = 0; camera.fov = 50;
     placeFar(); ships.forEach((s, i) => {
       s.joined = false; s.slot = -1; s.tag.style.opacity = 0; s.launchV = 0; s.from = null;
-      s.start = 0.15 * i + Math.random() * 0.2;
-      s.g.position.set(s.far.x * 1.6, s.far.y + 6, -320 - Math.random() * 60);
+      s.start = 0.1 + Math.abs(i - 3.5) * 0.09;
+      s.g.position.set(s.far.x, s.far.y - 1.2, -230); s.in = s.g.position.clone();
       s.base = s.g.position.clone(); park(s);
       s.g.visible = true;
     });
@@ -18843,17 +18850,17 @@ far: new THREE.Vector3(),
   const bolts = [], boltGeo = new THREE.CylinderGeometry(0.035, 0.05, 1.5, 8); boltGeo.rotateX(Math.PI / 2);
   function park(s) { s.ox = s.oy = s.vx = s.vy = s.spin = 0; s.spinDir = 1; s.shots = 0; s.fireT = 0; }
   const toward = new THREE.Vector3(0, 0, 1).applyQuaternion(camera.quaternion), across = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
-  // Where a ship is pointing. Down and across at rest; flown up the screen it
-  // levels off and turns to face us, until near the top, in the middle, it is
+  // Where a ship is pointing. Nose down, straight along the lines of the floor;
+  // flown up the screen it levels off, until near the top, in the middle, it is
   // looking straight down the lens. Shots go the way the nose does.
-  const ahead = new THREE.Vector3(0, 0, 1), LEAN = 0.5, TURN = 0.42;
+  const ahead = new THREE.Vector3(0, 0, 1), LEAN = 0.4;
   // As high as they can fly: just under the title, and always some way above where they wait.
   const topOf = (near) => Math.max(near.hh * (low() ? 0.78 : 0.52), near.y + near.hh * 0.25), climbed = (s, near) => s.oy / (topOf(near) - near.y);
   function facing(s, near) {
-    const y = near.y + s.oy, k = THREE.MathUtils.smoothstep(climbed(s, near), 0.3, 0.92);
-    s.pitchTo = THREE.MathUtils.lerp(LEAN, Math.atan2(y, near.d) - TILT, k); s.turnTo = TURN * (1 - k);
+    const y = near.y + s.oy, k = THREE.MathUtils.smoothstep(climbed(s, near), 0.1, 0.94);
+    s.pitchTo = THREE.MathUtils.lerp(LEAN, Math.atan2(y, near.d) - TILT, k);
   }
-  const noseOf = (s) => { const p = s.pitchTo === undefined ? LEAN : s.pitchTo, a = s.turnTo === undefined ? TURN : s.turnTo; return new THREE.Vector3(Math.sin(a), -Math.sin(p) * Math.cos(a), Math.cos(p) * Math.cos(a)); };
+  const noseOf = (s) => { const p = s.pitchTo === undefined ? LEAN : s.pitchTo; return new THREE.Vector3(0, -Math.sin(p), Math.cos(p)); };
   function shootFrom(s) {
     s.shots = (s.shots + 1) % 1000;
     const m = new THREE.Mesh(boltGeo, new THREE.MeshBasicMaterial({ color: CONFIG.playerColors[s.i], transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
@@ -18957,7 +18964,7 @@ far: new THREE.Vector3(),
 
   const tmp = new THREE.Vector3();
   function update(dt) {
-    t += dt;
+    t += dt; if (!titled && t > TITLE_AT) { titled = true; GAME.RockTitle.fly(); }
     const size = GAME.renderer.getSize(new THREE.Vector2());
     camera.aspect = size.x / Math.max(1, size.y); camera.updateProjectionMatrix();
     // The world streams away from us (the fleet flies toward the camera).
@@ -18980,7 +18987,7 @@ far: new THREE.Vector3(),
     const rect = GAME.renderer.domElement.getBoundingClientRect();
     for (const s of ships) {
       const m = s.g;
-      let roll = Math.sin(t * 1.1 + s.phase) * 0.045, pitch = LEAN, turn = TURN, yawAdd = 0, bank = 0;
+      let roll = Math.sin(t * 1.1 + s.phase) * 0.045, pitch = LEAN, yawAdd = 0, bank = 0;
       if (launching && s.joined) {
         // Take-off: close up into a tight V, a barrel roll that ripples out
         // from the middle ship to the wingtips, then full burn — the whole
@@ -18996,13 +19003,18 @@ far: new THREE.Vector3(),
           mixn(mixn(s.from.z, wz, ge), 6, e) - Math.sin(Math.PI * ss(launching, 0.9, 1.6)) * 1.2);
         camera.localToWorld(m.position);
         bank = side * Math.PI * 2 * ss(launching, 0.62 + order * 0.1, 1.3 + order * 0.1) + into * 1.1 + e * 3.6;
-        roll *= 1 - ge; pitch = mixn(LEAN, -TILT, ge); yawAdd = -(TURN - 0.02) * ge * (1 - into) - m.position.x * 0.05 * into;
+        roll *= 1 - ge; pitch = mixn(LEAN, -TILT, ge); yawAdd = -m.position.x * 0.05 * into;
       } else if (t > s.start) {
-        const spot = s.joined && !launching ? nearSpot(s) : null, target = spot ? seen(spot.x, spot.y, spot.d) : s.far; if (spot) { facing(s, spot); pitch = s.pitchTo; turn = s.turnTo; }
+        const spot = s.joined && !launching ? nearSpot(s) : null, target = spot ? seen(spot.x, spot.y, spot.d) : s.far; if (spot) { facing(s, spot); pitch = s.pitchTo; }
         const bob = Math.sin(t * 1.6 + s.phase) * (s.joined ? 0.07 : 0.2);
         tmp.copy(target); tmp.y += bob;
         const k = 1 - Math.exp(-dt * (s.joined ? 3.2 : 1.1));
-        s.base.lerp(tmp, k); m.position.copy(s.base);
+        const u = (t - s.start) / ARRIVE;
+        if (s.in && u < 1 && !s.joined) {        // in fast, a little too far, and ease back into place
+          const v = 1 - u, e = 1 - v * v * v * v, past = Math.sin(Math.min(1, Math.max(0, (u - 0.35) / 0.65)) * Math.PI) * 2.2;
+          s.base.lerpVectors(s.in, tmp, e); s.base.addScaledVector(toward, past); pitch = LEAN * 0.3 + LEAN * 0.7 * u;
+        } else { s.in = null; s.base.lerp(tmp, k); }
+        m.position.copy(s.base);
         if (s.joined && !launching) {
           m.position.x += s.ox; m.position.addScaledVector(across, s.oy);
           if (s.spin > 0) s.spin = Math.max(0, s.spin - dt / 0.55);
@@ -19010,8 +19022,8 @@ far: new THREE.Vector3(),
           pitch += -s.vy * 0.05; yawAdd = s.vx * 0.03;
         }
       }
-      // Coming at us, nose down so its back is in view, and turned to show its side.
-      const yaw = -Math.PI / 2 + turn + Math.sin(t * 0.7 + s.phase) * 0.02;
+      // Coming at us, nose down so its back is in view.
+      const yaw = -Math.PI / 2 + Math.sin(t * 0.7 + s.phase) * 0.02;
       m.rotation.set(pitch, yaw + yawAdd, roll);
       s.obj.mesh.rotation.x = -Math.PI / 2 + bank;                   // roll about the nose axis
       GAME.updateShipVisual(s.obj, launching ? 1 : 0.6, dt);
@@ -19026,7 +19038,7 @@ far: new THREE.Vector3(),
     }
     for (let i = bolts.length - 1; i >= 0; i--) { const b = bolts[i]; b.position.addScaledVector(b.userData.dir, 55 * dt); camera.worldToLocal(tmp.copy(b.position));
       // Straight into the glass, if it was fired from the middle of the picture.
-      if (tmp.z > -0.9 && Math.hypot(tmp.x, tmp.y) < 0.95) { const bx = tmp.x, by = tmp.y; b.position.z = 9; onGlass(b.userData.seat, innerWidth * (0.5 + bx * 0.25), innerHeight * (0.5 - by * 0.3)); }
+      if (tmp.z > -0.9 && Math.hypot(tmp.x, tmp.y) < 0.6) { const bx = tmp.x, by = tmp.y; b.position.z = 9; onGlass(b.userData.seat, innerWidth * (0.5 + bx * 0.25), innerHeight * (0.5 - by * 0.3)); }
       if (b.position.z > 1) { scene.remove(b); b.material.dispose(); bolts.splice(i, 1); } }
     runGlass(dt);
     if (launching) {
