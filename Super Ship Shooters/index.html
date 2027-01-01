@@ -5039,7 +5039,9 @@ GAME.CONFIG = {
     // Music files live next to the game, in the audio folder, so the page
     // itself stays small and the tracks keep their full quality.
     // Title screen: the intro song, restarted from the top each time you land on the menu.
-    "musicTitle": "audio/title.mp3",
+    // "Orbital Breach", with one phrase played twice so that it runs as long as the film does.
+    // (The singing title song it replaced is still there: audio/title.mp3.)
+    "musicTitle": "audio/orbital-breach.mp3",
     // Gameplay: "Neon Circuitry" (stage 1) and "Neon Circuitry Level 2" (stage 2), then alternating.
     "musicLevel": "audio/level.mp3",
     "musicLevel2": "audio/level2.mp3",
@@ -5100,15 +5102,16 @@ GAME.CONFIG = {
       if (src.loop && SOUND_LOOPS[key]) { src.loopStart = SOUND_LOOPS[key][0]; src.loopEnd = SOUND_LOOPS[key][1]; }
       const g = info.ctx.createGain(); g.gain.value = vol === undefined ? 0.8 : vol;
       src.connect(g); g.connect((opts && opts.dest) || info.master);
-      src.start(); h.src = src; h.gain = g;
+      const from = opts && opts.at ? Math.max(0, Math.min(buf.duration - 0.1, opts.at())) : 0;
+      src.start(0, from); h.src = src; h.gain = g; h.began = info.ctx.currentTime - from;
     });
     return h;
   }
   // Loudness matching so every song sits at the same level (1 = as recorded).
-  const SOUND_GAINS = { musicTitle: 0.55, musicLevel: 0.86, musicLevel2: 0.82, musicLevel3: 0.84, musicLevel4: 0.84, musicBoss1: 1.0, musicBoss2: 0.82, musicWasp: 0.86,
+  const SOUND_GAINS = { musicTitle: 1.0, musicLevel: 0.86, musicLevel2: 0.82, musicLevel3: 0.84, musicLevel4: 0.84, musicBoss1: 1.0, musicBoss2: 0.82, musicWasp: 0.86,
     musicLeviathan: 0.95, musicMother: 0.95, musicCruiser: 0.95, musicElite: 0.9 };
   // Songs with an intro: play it once, then go round between these two points (seconds).
-  const SOUND_LOOPS = { musicMother: [16.7749, 107.9192] };
+  const SOUND_LOOPS = { musicTitle: [1.6, 64.0], musicMother: [16.7749, 107.9192] };
   // preload(list) warms up those slots; preload() warms up everything.
   function preload(list) { return Promise.all((list || Object.keys(SOUND_FILES)).filter((k) => SOUND_FILES[k]).map(load)); }
   // A decoded song is about 60 MB of memory, so only the ones coming up are kept.
@@ -18793,9 +18796,23 @@ GAME.CONFIG = {
     for (const q of S.bursts) { const d = wind * (shot === 6 || shot === 7 ? 0.25 : 0.4) * dt; if (shot >= 10 && shot < 12) continue; for (const o of [q.core, q.fire, q.ring]) o.position.x -= d; q.drift = (q.drift || 0) + d; q.pts.position.x = -q.drift; }
   }
 
+  // The film is cut to "Orbital Breach". `reel` is the film's own running time in
+  // real seconds (t slows down for the slow parts). Two moments are pinned: the
+  // raiders open fire as the band comes in, and the big gun goes off as it comes
+  // back from the silence. Between those the film runs 2% slow to make them both;
+  // and if a slow machine falls behind the music, it is hurried along.
+  const PIN = [[7.12, 8.5], [49.05, 51.36]], MID = (PIN[1][1] - PIN[0][1]) / (PIN[1][0] - PIN[0][0]);
+  let reel = 0, cuedAt = 0;
+  const songAt = () => (reel < PIN[0][0] ? PIN[0][1] + reel - PIN[0][0] : reel < PIN[1][0] ? PIN[0][1] + (reel - PIN[0][0]) * MID : PIN[1][1] + reel - PIN[1][0]);
+  function keepTime(dt) {
+    const s = GAME.Music.titleAt(), off = s === null ? 0 : s - songAt();
+    if (Math.abs(off) > 3) { if (performance.now() - cuedAt > 8000) { cuedAt = performance.now(); GAME.Music.cueTitle(); } return Math.min(dt, 0.05); }
+    return Math.min(dt, off > 0.1 ? 0.09 : 0.05) * (reel > PIN[0][0] && reel < PIN[1][0] ? 1 / MID : 1) * (1 + clamp(Math.abs(off) < 0.02 ? 0 : off * 1.5, -0.3, 0.4));
+  }
+
   function update(dt) {
     wall += dt; const size = GAME.renderer.getSize(new THREE.Vector2()), C = S.camera;
-    dt = hold-- > 0 ? 0 : Math.min(dt, 0.05); scene(dt); const d = dt * slow; t += d;
+    dt = hold-- > 0 ? 0 : keepTime(dt); reel += dt; scene(dt); const d = dt * slow; t += d;
     // Space goes by: the wind when the camera is keeping up, its own speed when it isn't.
     const e = C.position, p = S.stars.geometry.attributes.position, own = S.cut || d < 0.0001 ? V(0, 0, 0) : S.eyeNow.clone().sub(S.eye).multiplyScalar(1 / Math.max(d, 0.001));
     const fx = speed + (speed < 1 ? own.x : 0), fy = speed < 1 ? own.y : 0, fz = speed < 1 ? own.z : 0, fl = Math.hypot(fx, fy, fz) || 1, len = clamp(fl * 0.016, 0.25, 26) / fl;
@@ -18848,8 +18865,9 @@ GAME.CONFIG = {
   let hold = 0;
   function play() {
     warm(); hold = 3;                                     // let the first pictures land before the clock runs
-    on = true; t = wall = 0; presses = 0; padWas = true; done = new Set(); shake = 0; shot = -1; for (const c of [...S.crew, ...S.foes, S.boss]) { c.alive = true; c.lean = undefined; } for (const c of S.crew) GAME.foldWings(c.obj, 0, 0); for (const L of S.trails) L.at = null;
+    on = true; t = wall = reel = 0; cuedAt = performance.now(); presses = 0; padWas = true; done = new Set(); shake = 0; shot = -1; for (const c of [...S.crew, ...S.foes, S.boss]) { c.alive = true; c.lean = undefined; } for (const c of S.crew) GAME.foldWings(c.obj, 0, 0); for (const L of S.trails) L.at = null;
     el.hidden = false; el.className = ""; void el.offsetWidth; el.className = "on"; white.style.opacity = 0; document.body.classList.add("intro");
+    GAME.Music.cueTitle();                                // watched again from the menu: from the top
   }
   function stop() {
     if (!on) return;
@@ -18860,7 +18878,7 @@ GAME.CONFIG = {
   }
   // Automated checks drive the menu directly, so the film stays out of their way.
   const want = params.get("intro") === "1" || (params.get("intro") !== "0" && !navigator.webdriver && params.get("net") !== "local");
-  GAME.Intro = { play, warm, stop, update, running: () => on, wanted: () => want, view: () => [S.scene, S.camera], at: (v) => { if (v !== undefined) t = v; return t; }, cast: () => S };
+  GAME.Intro = { play, warm, stop, update, running: () => on, songAt, wanted: () => want, view: () => [S.scene, S.camera], at: (v) => { if (v !== undefined) t = v; return t; }, cast: () => S };
 })();
 
 
@@ -19658,11 +19676,23 @@ GAME.CONFIG = {
     if (name === "title") return has("musicTitle") ? "musicTitle" : null;
     return levelSlot(stage);
   }
+  // The title song is the film's score. It comes in wherever the film has got to
+  // (sound may only be let in part way through); otherwise from its first note.
+  const titleFrom = () => (GAME.Intro && GAME.Intro.running() ? GAME.Intro.songAt() : 1.5);
+  function titleAt() {
+    const h = decks.has("musicTitle") && mode === "title" && ctx.state === "running" ? decks.get("musicTitle").handle : null;
+    return h && h.src ? ctx.currentTime - h.began : null;
+  }
+  function cueTitle() {
+    const d = decks.get("musicTitle"); if (!d || mode !== "title") return;
+    clearTimeout(d.kill); if (d.handle) d.handle.stop(0.05); setTimeout(() => d.gain.disconnect(), 400); decks.delete("musicTitle");
+    deck("musicTitle").gain.gain.setValueAtTime(1, ctx.currentTime);
+  }
   function deck(slot) {
     let d = decks.get(slot);
     if (!d) {
       const g = ctx.createGain(); g.gain.value = 0; g.connect(out);
-      const h = GAME.Sounds.play(slot, FILE_VOL * GAME.Sounds.gainOf(slot), { loop: true, dest: g });
+      const h = GAME.Sounds.play(slot, FILE_VOL * GAME.Sounds.gainOf(slot), { loop: true, dest: g, at: slot === "musicTitle" ? titleFrom : null });
       d = { gain: g, handle: h, kill: 0 }; decks.set(slot, d);
     }
     return d;
@@ -19753,7 +19783,7 @@ GAME.CONFIG = {
       // Your tracks: crossfade (about 2 seconds) to the right one.
       stopSequencer();
       if (m === "forge") crossTo(slot, 0.45, 1.0);
-      else crossTo(slot, 1, FADE);
+      else crossTo(slot, 1, m === "title" && GAME.Intro.running() ? 0.3 : FADE);
       return;
     }
     // Generated music (no files added).
@@ -19768,7 +19798,7 @@ GAME.CONFIG = {
     if (!enabled) { mode = "?"; update("off"); }
     else mode = "?";
   }
-  GAME.Music = { update, setEnabled, isOn: () => enabled, mode: () => mode,
+  GAME.Music = { titleAt, cueTitle, update, setEnabled, isOn: () => enabled, mode: () => mode,
     decks: () => [...decks].map(([k, d]) => [k, +d.gain.gain.value.toFixed(2)]) }; // decks() is for testing
 })();
 
