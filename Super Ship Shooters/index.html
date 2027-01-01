@@ -1153,7 +1153,12 @@
     </div>
     <div class="tp-sec">Jump to · level events</div>
     <div class="tp-grid">
-      <button type="button" data-jump="event:meteors">Meteor Shower</button>
+      <button type="button" data-jump="event:cargo">1 · Cargo Catch</button>
+      <button type="button" data-jump="event:meteors">2 · Meteor Shower</button>
+      <button type="button" data-jump="event:flare">3 · Solar Flare</button>
+      <button type="button" data-jump="event:drill">4 · Space Wall</button>
+      <button type="button" data-jump="event:dance">5 · Laser Dance</button>
+      <button type="button" data-jump="event:gut">6 · Swallowed</button>
     </div>
     <div class="tp-sec">Jump to · elites</div>
     <div class="tp-grid">
@@ -2304,7 +2309,6 @@ GAME.CONFIG = {
   hazardRotSpeedMax: 1.5,
   hazardHitRadius: 0.4,
   // Meteor shower: a level event with no enemies, only fast burning rocks.
-  meteorChance: 0.65,                 // odds a stage has one (stage 1 always does)
   meteorTime: 25,                     // seconds of falling rock
   meteorSpeed: 10.5,                  // the first few (normal rocks do 3)...
   meteorSpeedPeak: 15,                // ...and at its worst
@@ -6721,6 +6725,12 @@ GAME.CONFIG = {
     refreshChip(player);
   }
 
+  // The space wall's shot: no roll, shield or ghost gets out of this one.
+  function zap(player) {
+    if (player.state !== "ALIVE" || cheatProtected(player)) return;
+    destroyShip(player); refreshChip(player);
+  }
+
   // Ramming an object: straight to 0 bars, or destroyed if already critical.
   function crash(player) {
     if (player.state !== "ALIVE" || GAME.Weapons.shieldOver(player)) return;
@@ -7118,7 +7128,7 @@ GAME.CONFIG = {
     drawPuppet,
     puppetShips,
     requestLife, canGiveLife, giveLife,
-    rebind, updateAll, allOut, resetAll, takeDamage, crash, kill, join, refreshChip, healTick, isInvulnerable, isArmed, tryFrontShield, removePlayer,
+    rebind, updateAll, allOut, resetAll, takeDamage, crash, kill, zap, join, refreshChip, healTick, isInvulnerable, isArmed, tryFrontShield, removePlayer,
     list: () => players,
   };
 })();
@@ -12809,6 +12819,11 @@ GAME.CONFIG = {
       const d = tipPos.distanceTo(h.mesh.position);
       if (d < bestDist) { bestDist = d; best = { kind: "hazard", ref: h }; }
     }
+    for (const o of GAME.Events.grabbable()) {          // pieces of the drill: easier to catch than most things
+      const d = tipPos.distanceTo(o.mesh.position) - 0.35;
+      if (o.dead || d >= bestDist || GAME.Players.list().some((p) => p !== owner && p.hook && p.hook.target && p.hook.target.ref === o)) continue;
+      bestDist = d; best = { kind: "hazard", ref: o };
+    }
     for (const pk of GAME.Weapons.list()) {
       if ((ownerOf(pk) || owner) !== owner) continue;     // already on somebody's line
       const d = tipPos.distanceTo(pk.root.position);
@@ -17390,6 +17405,8 @@ GAME.CONFIG = {
 
       b.think -= dt;
       if (b.think <= 0) { b.think = 0.1; think(p, b, threats, dt); }
+      const job = GAME.Events.on(); if (job) { st.grapple = false; GAME.Events.pilot(p, b, st); }
+      const jobAim = job && st.grapple ? [st.aimX, st.aimY] : null;
       steer(p, b, st, threats, dt);
 
       // Fire constantly; let an overheating minigun cool off.
@@ -17406,7 +17423,8 @@ GAME.CONFIG = {
         st.aimX = (q.x - pos.x) / d; st.aimY = (q.y - pos.y) / d;
       } else { st.aimX = 1; st.aimY = 0; }
 
-      if (!grappleHeal(p, b, st, dt)) st.grapple = false;
+      if (jobAim) { st.aimX = jobAim[0]; st.aimY = jobAim[1]; st.grapple = true; }
+      else if (!grappleHeal(p, b, st, dt)) st.grapple = false;
       useSpecials(p, b, st, dt);
     }
   }
@@ -17430,6 +17448,315 @@ GAME.CONFIG = {
     count: () => bots().length,
     wanted: () => wanted, setWanted,
   };
+})();
+
+
+// ===========================================================================
+// LEVEL EVENTS — one big one a stage, always the same one for that stage, and
+// none of them is a dogfight. (The meteor shower is the director's own.)
+//   CARGO CATCH   crates tumble from a wrecked freighter, bombs among them
+//   SOLAR FLARE   hide behind the rocks before the fire comes across
+//   SPACE WALL    grapple the pieces of a giant drill together against a clock
+//   LASER DANCE   the grid lights up, then fires on the beat of the music
+//   SWALLOWED     out through the inside of a space worm
+//
+// The host runs them. Everything on screen is drawn from one small plain
+// object, `S`, which is also exactly what is sent to guests: so a guest draws
+// with the same code and there is nothing to keep in step.
+// ===========================================================================
+(function () {
+  const CONFIG = GAME.CONFIG, lerp = THREE.MathUtils.lerp, clamp = THREE.MathUtils.clamp, smooth = THREE.MathUtils.smoothstep, R = () => GAME.Rand.next(), r2 = (v) => Math.round(v * 100) / 100;
+  const snd = (n, ...a) => { const f = GAME.Audio[n]; if (f) f(...a); };
+  const INFO = {
+    cargo: ["CARGO CATCH!", "Catch the crates. Dodge the bombs!", "Cargo catch!"],
+    flare: ["SOLAR FLARE!", "Hide behind the big rocks!", "Solar flare! Take cover!"],
+    drill: ["SPACE WALL!", "Grapple the pieces into the drill before time runs out!", "Build the drill!"],
+    dance: ["LASER DANCE!", "Lit lines fire on the beat. Find the gap!", "Laser dance!"],
+    gut: ["SWALLOWED!", "Race out. Don't touch the sides!", "We've been swallowed!"],
+  };
+  let S = null, H = null, group = null, drawn = new Map(), stat = {}, nextId = 1;
+  const bounds = () => GAME.getPlayBounds(), alive = () => GAME.Players.list().filter((p) => p.state === "ALIVE"), at = (p) => p.obj.mesh.position;
+  // Half the height of the tallest combined ship: every gap has to let it through.
+  function tall() {
+    let most = 0; const m = new Map();
+    for (const p of alive()) { const y = at(p).y, q = m.get(p.formation) || [y, y]; q[0] = Math.min(q[0], y); q[1] = Math.max(q[1], y); m.set(p.formation, q); most = Math.max(most, (q[1] - q[0]) / 2); }
+    return most;
+  }
+  // --- Looks ------------------------------------------------------------------
+  const std = (c, e, i, m) => new THREE.MeshStandardMaterial({ envMapIntensity: 0.35, color: new THREE.Color(c).multiplyScalar(0.34), emissive: e || 0, emissiveIntensity: i || 0, metalness: m === undefined ? 0.45 : m, roughness: 0.5, flatShading: true });
+  const add = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+  const glowTex = (function () { const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d"), q = g.createRadialGradient(32, 32, 0, 32, 32, 32); q.addColorStop(0, "rgba(255,255,255,.9)"); q.addColorStop(0.4, "rgba(255,255,255,.3)"); q.addColorStop(1, "rgba(255,255,255,0)"); g.fillStyle = q; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+  const halo = (c, s, o) => { const q = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: c, transparent: true, opacity: o || 0.5, blending: THREE.AdditiveBlending, depthWrite: false })); q.scale.setScalar(s); return q; };
+  const M = { crate: std(0x2b8f86, 0x0c5a50, 0.5), gold: std(0xffc94a, 0xff9a10, 0.5), bomb: std(0x8f2b2b, 0x5a0c0c, 0.5), black: std(0x25252e), red: std(0xff3030, 0xff1010, 1), hull: std(0x6c7488), dark: std(0x363c4c), wall: std(0x4a5064), rock: std(0x7d736a, 0, 0, 0), steel: std(0x9aa4b8, 0, 0, 0.7),
+    flesh: std(0x8a2848, 0x4a0820, 0.55, 0.05), fleshB: std(0x4d1630, 0x260414, 0.5, 0.05), tooth: std(0xf1e6c8, 0x40381f, 0.3, 0.05) };
+  const box = new THREE.BoxGeometry(1, 1, 1), mk = (g, m, x, y, z, a, b, c) => { const o = new THREE.Mesh(g, m); o.position.set(x || 0, y || 0, z || 0); if (a) o.scale.set(a, b, c); return o; };
+  const PART = { cone: 0xff9a2a, ring: 0x35d6ff, body: 0x7dff6a, motor: 0xff5ad0 }, partMats = {};
+  const partMat = (t) => partMats[t] || (partMats[t] = std(PART[t], PART[t], 0.28, 0.5));
+  const coneGeo = new THREE.ConeGeometry(0.62, 1.25, 8), cylGeo = new THREE.CylinderGeometry(0.6, 0.6, 1.1, 10), ringGeo = new THREE.TorusGeometry(0.44, 0.2, 6, 12), finGeo = new THREE.BoxGeometry(0.25, 0.5, 1.3);
+  function partShape(t, mat) {
+    const g = new THREE.Group(), m = mat || partMat(t), s = mat || M.steel;
+    if (t === "cone") { const c = mk(coneGeo, m); c.rotation.z = -Math.PI / 2; g.add(c); for (let i = 0; i < 3; i++) { const r = mk(ringGeo, s, -0.4 + i * 0.3); r.rotation.y = Math.PI / 2; r.scale.setScalar(1.15 - i * 0.33); g.add(r); } }
+    else if (t === "ring") { const c = mk(cylGeo, s); c.rotation.z = Math.PI / 2; c.scale.setScalar(0.75); g.add(c); for (const x of [-0.3, 0.3]) { const r = mk(ringGeo, m, x); r.rotation.y = Math.PI / 2; r.scale.setScalar(1.15); g.add(r); } }
+    else if (t === "body") { g.add(mk(box, m, 0, 0, 0, 1.1, 0.95, 0.95), mk(box, s, 0, 0.5, 0, 0.8, 0.16, 0.7), mk(box, s, 0, -0.5, 0, 0.8, 0.16, 0.7)); }
+    else { const c = mk(cylGeo, m); c.rotation.z = Math.PI / 2; g.add(c, mk(finGeo, s, -0.35, 0.6), mk(finGeo, s, -0.35, -0.6)); const n = mk(coneGeo, s, -0.6); n.rotation.z = -Math.PI / 2; n.scale.setScalar(0.7); g.add(n); }
+    return g;
+  }
+  const ghostMats = {}; const ghostMat = (t) => ghostMats[t] || (ghostMats[t] = new THREE.MeshBasicMaterial({ color: PART[t], transparent: true, opacity: 0.3, wireframe: true, depthWrite: false }));
+  const rockGeo = new THREE.IcosahedronGeometry(1, 1); { const p = rockGeo.attributes.position, v = new THREE.Vector3(); for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); v.multiplyScalar(0.96 + 0.12 * Math.sin(v.x * 7 + v.y * 5) * Math.cos(v.z * 6)); p.setXYZ(i, v.x, v.y, v.z); } rockGeo.computeVertexNormals(); }
+  const MAKE = {
+    crate() { const g = new THREE.Group(); g.add(mk(box, M.crate, 0, 0, 0, 0.72, 0.72, 0.72), mk(box, M.gold, 0, 0, 0, 0.78, 0.14, 0.78), mk(box, M.gold, 0, 0, 0, 0.14, 0.78, 0.78), halo(0x4affd8, 1.9, 0.4)); return g; },
+    bomb() { const g = new THREE.Group(); g.add(mk(box, M.bomb, 0, 0, 0, 0.72, 0.72, 0.72), mk(box, M.black, 0, 0, 0, 0.78, 0.14, 0.78), mk(box, M.black, 0, 0, 0, 0.14, 0.78, 0.78), mk(box, M.red, 0, 0, 0.4, 0.22, 0.22, 0.14)); g.h = halo(0xff2020, 1.9, 0.5); g.add(g.h); return g; },
+    freighter() { const g = new THREE.Group(); g.add(mk(box, M.hull, 0, 0, -0.6, 7, 1.1, 1.6), mk(box, M.dark, -2.9, 0.75, -0.6, 1.2, 0.7, 1.2), mk(box, M.dark, 0, -0.6, -0.6, 5, 0.25, 1.2)); for (let i = 0; i < 4; i++) g.add(mk(box, i % 2 ? M.crate : M.gold, -1.6 + i * 1.2, 0.8, -0.6, 0.9, 0.6, 1)); const e = halo(0xff7a2a, 2.6, 0.8); e.position.set(3.7, 0, -0.5); g.add(e); return g; },
+    rock() { const g = new THREE.Group(), q = halo(0x3ab8ff, 3.7, 0.6); q.position.z = -1.2; g.add(mk(rockGeo, M.rock), q); return g; },
+    part(o) { const g = partShape(o.t); g.add(halo(PART[o.t], 2.6, 0.35)); return g; },
+    slot(o) { const g = new THREE.Group(); g.a = partShape(o.t, ghostMat(o.t)); g.b = partShape(o.t); g.b.visible = false; g.add(g.a, g.b); return g; },
+  };
+  function textSprite() { const c = document.createElement("canvas"); c.width = 512; c.height = 128; return c; }
+  const hud = document.createElement("div"); hud.id = "event-hud"; hud.hidden = true; document.body.appendChild(hud);
+  { const st = document.createElement("style"); st.textContent = "#event-hud{position:fixed;left:50%;top:calc(58px + env(safe-area-inset-top,0px));transform:translateX(-50%);z-index:12;pointer-events:none;font-weight:800;font-size:clamp(15px,2.1vw,30px);color:#fff;text-shadow:0 0 10px #000,0 2px 3px #000;letter-spacing:.04em;white-space:nowrap;text-align:center}#event-hud.hot{color:#ff6a5a}"; document.head.appendChild(st); }
+
+  // --- The worm: where its two walls are, `x` across the screen -----------------
+  function gut(s, x) {
+    const X = x + s.sc, mid = Math.sin(X * 0.16 + s.q) * 1.7 + Math.sin(X * 0.37 + s.q * 2) * 0.7;
+    let h = s.w * (1 + 0.1 * Math.sin(s.t * 2.2 + X * 0.25));
+    // Jaws, every so often, biting open and shut as they come by.
+    const gap = 13, n = Math.round(X / gap), d = Math.abs(X - n * gap);
+    if (n > 2 && d < 1.1) h = lerp(h, Math.max(s.g, h * (0.52 + 0.3 * Math.sin(s.t * 2.6 + n * 1.9))), 1 - d / 1.1);
+    const open = smooth(s.t, 0, 2.2);
+    return [mid * open - Math.max(s.g, h) - (1 - open) * 5, mid * open + Math.max(s.g, h) + (1 - open) * 5];
+  }
+  const SEG = 90;
+  function gutMesh() {
+    const g = new THREE.Group();
+    for (const up of [0, 1]) for (const lay of [0, 1]) {
+      const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array((SEG + 1) * 9), 3)); geo.setAttribute("normal", new THREE.BufferAttribute(new Float32Array((SEG + 1) * 9), 3));
+      const ix = []; for (let i = 0; i < SEG; i++) for (let r = 0; r < 2; r++) { const a = i * 3 + r, b = a + 3; ix.push(a, b, a + 1, b, b + 1, a + 1); } geo.setIndex(ix);
+      const m = new THREE.Mesh(geo, (lay ? M.fleshB : M.flesh)); m.material.side = THREE.DoubleSide; m.frustumCulled = false; m.userData = { up, lay }; g.add(m);
+    }
+    g.teeth = []; for (let i = 0; i < 24; i++) { const t = mk(coneGeo, M.tooth); t.visible = false; g.add(t); g.teeth.push(t); }
+    return g;
+  }
+  function drawGut(g, s) {
+    const b = bounds(), x0 = b.minX - 2, x1 = b.maxX + 2;
+    for (const m of g.children) if (m.userData.lay !== undefined) {
+      const p = m.geometry.attributes.position, { up, lay } = m.userData, sg = up ? 1 : -1;
+      for (let i = 0; i <= SEG; i++) { const x = lerp(x0, x1, i / SEG), e = gut(s, lay ? x + 1.5 : x)[up] + sg * (lay ? -0.45 : 0), rib = 0.22 * Math.abs(Math.sin((x + s.sc) * 1.3)); p.setXYZ(i * 3, x, e + sg * rib * 0.6, lay ? -1.6 : 0.1); p.setXYZ(i * 3 + 1, x, e + sg * 0.9, lay ? -1 : 0.9 + rib); p.setXYZ(i * 3 + 2, x, sg * 14, lay ? -1 : 0.6); }
+      p.needsUpdate = true; m.geometry.computeVertexNormals();
+    }
+    let k = 0; const gap = 13;
+    for (let n = Math.ceil((x0 + s.sc) / gap); n * gap < x1 + s.sc; n++) if (n > 2) for (const dx of [-0.55, 0, 0.55]) for (const up of [0, 1]) {
+      const t = g.teeth[k++]; if (!t) break; const x = n * gap - s.sc + dx; t.visible = true; t.position.set(x, gut(s, x)[up] + (up ? 0.25 : -0.25), 0.5); t.rotation.z = up ? Math.PI : 0; t.scale.set(0.5, 0.85, 0.5);
+    }
+    for (; k < g.teeth.length; k++) g.teeth[k].visible = false;
+  }
+  // --- Drawing: host and guest alike ---------------------------------------------
+  const fixed = (n, make) => { if (!stat[n]) { stat[n] = make(); group.add(stat[n]); } return stat[n]; };
+  const plane = new THREE.PlaneGeometry(1, 1);
+  const fadeTex = (function () { const c = document.createElement("canvas"); c.width = 128; c.height = 8; const g = c.getContext("2d"), q = g.createLinearGradient(0, 0, 128, 0); q.addColorStop(0, "rgba(255,255,255,0)"); q.addColorStop(0.12, "rgba(255,240,190,1)"); q.addColorStop(0.3, "rgba(255,150,50,.85)"); q.addColorStop(1, "rgba(255,60,10,0)"); g.fillStyle = q; g.fillRect(0, 0, 128, 8); return new THREE.CanvasTexture(c); })();
+  function draw() {
+    if (!S) { if (group) wipe(); return; }
+    if (!group) { group = new THREE.Group(); GAME.scene.add(group); }
+    const b = bounds(), W = b.maxX - b.minX, hi = b.maxY - b.minY, cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2, seen = new Set(), now = performance.now() / 1000;
+    for (const o of S.o || []) {
+      seen.add(o.i); let m = drawn.get(o.i);
+      if (!m) { m = MAKE[o.k](o); m.userData.k = o.k; group.add(m); drawn.set(o.i, m); }
+      m.position.set(o.x, o.y, 0); if (o.s) m.scale.setScalar(o.s);
+      if (o.k === "crate" || o.k === "bomb") { m.rotation.set(now * 1.1 + o.i, now * 0.8 + o.i * 2, 0); if (m.h) m.h.material.opacity = Math.sin(now * 14 + o.i) > 0 ? 0.75 : 0.12; }
+      else if (o.k === "rock") m.rotation.set(o.i, now * 0.12 + o.i, 0);
+      else if (o.k === "part") m.rotation.set(0, Math.sin(now * 1.3 + o.i) * 0.5, Math.sin(now + o.i) * 0.25);
+      else if (o.k === "slot") { m.b.visible = !!o.f; m.a.visible = !o.f; m.a.scale.setScalar(1 + 0.05 * Math.sin(now * 5)); if (S.go) m.rotation.x = now * 9; }
+    }
+    for (const [i, m] of drawn) if (!seen.has(i)) { group.remove(m); drawn.delete(i); }
+    if (S.k === "flare") {
+      const sky = fixed("sky", () => mk(plane, new THREE.MeshBasicMaterial({ color: 0xff5a14, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false })));
+      sky.position.set(cx, cy, -3); sky.scale.set(W * 1.4, hi * 1.5, 1); sky.material.opacity = 0.2 * S.h * (0.8 + 0.2 * Math.sin(now * 16));
+      const edge = fixed("edge", () => halo(0xff7a20, 1, 1)); edge.position.set(b.maxX + 1, cy, 1); edge.scale.set(3 + 9 * S.h, hi * 1.8, 1); edge.material.opacity = S.h;
+      const rows = 44, fire = fixed("fire", () => { const g = new THREE.Group(); for (let i = 0; i < rows; i++) g.add(new THREE.Mesh(plane, new THREE.MeshBasicMaterial({ map: fadeTex, color: 0xff8a3c, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }))); return g; });
+      fire.visible = S.fx < 90;
+      if (fire.visible) fire.children.forEach((q, i) => {
+        // Each row of fire stops at the first rock it meets.
+        const y = b.minY - 0.5 + (i + 0.5) / rows * (hi + 1); let x0 = S.fx + Math.sin(now * 20 + i * 1.7) * 0.5, x1 = S.fx + LEN, stop = -99;
+        for (const o of S.o) if (o.k === "rock" && Math.abs(y - o.y) < o.s) stop = Math.max(stop, o.x);
+        x0 = Math.max(x0, stop); x1 = Math.max(x1, x0); q.visible = x1 - x0 > 0.1; q.position.set((x0 + x1) / 2, y, 0.8); q.scale.set(x1 - x0, (hi + 1) / rows * 1.01, 1); q.material.opacity = 0.8 + 0.2 * Math.sin(now * 24 + i * 0.9);
+      });
+    }
+    if (S.k === "drill") {
+      const wall = fixed("wall", () => { const g = new THREE.Group(); for (let i = 0; i < 9; i++) for (let j = 0; j < 2; j++) g.add(mk(box, (i + j) % 2 ? M.wall : M.hull, j * 2.1, (i - 4) * 1.75, -0.2, 2.05, 1.68, 1.6 + (i * j % 3) * 0.2)); for (let i = -3; i <= 3; i += 2) { const e = mk(box, M.red, -1.05, i * 1.75, 0.2, 0.2, 0.5, 0.5); g.add(e); } const q = halo(0xff2a2a, 4, 0); q.position.set(-1.2, 0, 1); g.q = q; g.add(q); return g; });
+      wall.position.set(S.wx, cy, 0); wall.visible = !S.broke; wall.q.scale.setScalar(4 + 22 * S.h); wall.q.material.opacity = S.h;
+    }
+    if (S.k === "dance") {
+      const bars = fixed("bars", () => { const g = new THREE.Group(); for (let i = 0; i < 24; i++) { const q = new THREE.Group(); q.a = mk(plane, add(0xff2a6a, 0.3)); q.b = mk(plane, add(0xffc0d8, 0.9)); q.b.position.z = 0.1; q.add(q.a, q.b); g.add(q); } return g; }); let k = 0;
+      for (const [set, n, vert] of [[S.r, S.R, 0], [S.c, S.C, 1]]) for (const i of set || []) {
+        const q = bars.children[k++]; if (!q) break; q.visible = true; const th = (vert ? W / n : hi / n);
+        if (vert) q.position.set(b.minX + (i + 0.5) * th, cy, 0.5); else q.position.set(cx, b.minY + (i + 0.5) * th, 0.5);
+        const on = S.on, e = on ? 0.9 : 0.1 + 0.05 * Math.sin(now * 18), core = on ? th * 0.14 : 0.05, L = vert ? hi + 2 : W + 4, wide = on ? th * 0.94 : th * 0.9;
+        q.a.scale.set(vert ? wide : L, vert ? L : wide, 1); q.b.scale.set(vert ? core : L, vert ? L : core, 1); q.a.material.opacity = on ? 0.65 : e + 0.16 * S.h; q.b.material.opacity = on ? 1 : 0.3 + 0.6 * S.h; q.a.material.color.setHex(vert ? 0x2ac8ff : 0xff2a6a); q.b.material.color.setHex(on ? 0xffffff : vert ? 0x2ac8ff : 0xff2a6a);
+      }
+      for (; k < bars.children.length; k++) bars.children[k].visible = false;
+    }
+    if (S.k === "gut") drawGut(fixed("gut", gutMesh), S);
+    const txt = S.u || ""; if (hud.textContent !== txt) hud.textContent = txt; hud.hidden = !txt; hud.className = S.hot ? "hot" : "";
+  }
+  function wipe() {
+    if (group) { GAME.scene.remove(group); group.traverse((o) => { if (stat.gut && o.parent === stat.gut && o.userData.lay !== undefined) o.geometry.dispose(); }); }
+    group = null; stat = {}; drawn = new Map(); hud.hidden = true; hud.textContent = "";
+  }
+
+  // --- The rules: host only -------------------------------------------------------
+  const LEN = 17;                       // how deep the wall of fire is
+  const hurt = (p, n) => GAME.Players.takeDamage(p, n);
+  const obj = (o) => { o.i = nextId++; S.o.push(o); return o; };
+  const secs = (t) => "0:" + String(Math.max(0, Math.ceil(t))).padStart(2, "0");
+  function prize(x, y) { const b = bounds(); GAME.Weapons.spawnPickup(null, clamp(x, b.minX + 1, b.maxX - 1), clamp(y, b.minY + 0.6, b.maxY - 0.6)); }
+  const RULES = {
+    cargo: {
+      begin() { const b = bounds(); H.ship = obj({ k: "freighter", x: b.maxX + 5, y: b.maxY - 0.5 }); H.due = 1.5; H.got = H.sent = 0; H.time = 25; },
+      tick(dt) {
+        const b = bounds(), W = b.maxX - b.minX, n = H.n; H.ship.x = lerp(b.maxX - 2, b.minX + W * 0.4, 0.5 + 0.5 * Math.sin(S.t * 0.55)) + Math.max(0, 7 - S.t * 3.5);
+        H.due -= dt;
+        if (S.t < H.time - 3.5 && H.due <= 0) {
+          H.due = (0.95 - 0.35 * smooth(S.t, 2, 16)) / (1 + 0.22 * (n - 1)) / (1 + 0.12 * H.lap); const bad = R() < 0.3 + 0.04 * H.lap + 0.1 * smooth(S.t, 4, 16); if (!bad) H.sent++;
+          obj({ k: bad ? "bomb" : "crate", x: H.ship.x + (R() - 0.5) * 5, y: b.maxY - 0.9, vx: -1.2 - R() * 3.2, vy: -1.4 - R() * 1.5 - 0.3 * H.lap });
+        }
+        for (const o of S.o) { if (o.k === "freighter") continue; o.vy -= 0.35 * dt; o.x += o.vx * dt; o.y += o.vy * dt; if (o.x < b.minX + 0.5) o.vx = Math.abs(o.vx);
+          for (const p of alive()) if (!o.gone && Math.hypot(at(p).x - o.x, at(p).y - o.y) < 0.85) {
+            o.gone = 1; const v = new THREE.Vector3(o.x, o.y, 0);
+            if (o.k === "bomb") { GAME.Effects.explode(v, 0xff4a2a, 1.3); snd("explosion", false); hurt(p, 2); } else { H.got++; GAME.Score.add(50); GAME.Effects.spark(v, 0x4affd8); GAME.Effects.floatText(v, "+50", "#7dffe0"); snd("beacon"); if (H.got % 8 === 0) prize(o.x + 1, o.y); }
+          } }
+        S.o = S.o.filter((o) => !o.gone && o.y > b.minY - 2); S.u = `CRATES ${H.got} / ${H.sent}`;
+        if (S.t > H.time) { const good = H.got >= H.sent * 0.6; if (good) alive().forEach((p, i) => prize(at(p).x + 3, at(p).y + (i % 2 ? 0.4 : -0.4))); return [good ? "CARGO SAVED!" : "CARGO LOST", good ? `${H.got} of ${H.sent} caught. Specials for everyone!` : `${H.got} of ${H.sent} caught`, good]; }
+      },
+    },
+    flare: {
+      begin() { H.round = 0; H.rounds = 4 + Math.min(2, H.lap); S.h = 0; S.fx = 99; this.set(); },
+      set() {
+        const b = bounds(), W = b.maxX - b.minX, hi = b.maxY - b.minY; H.mode = "warn"; H.m = 0; H.warn = Math.max(2.5, 4.4 - H.round * 0.45 - H.lap * 0.3) + tall() * 0.25; H.hit = new Set();
+        // Fewer rocks each time, and never in the same places. Always big enough for the biggest ship.
+        const size = Math.max(0.95, tall() + 0.5), want = Math.max(1, Math.min(Math.floor(hi / (size * 2.3)), Math.ceil(3 + H.n / 3) - H.round)), ys = [];
+        for (let tries = 0; ys.length < want && tries < 80; tries++) { const y = lerp(b.minY + size * 0.8, b.maxY - size * 0.8, R()); if (ys.every((q) => Math.abs(q - y) > size * 2.1)) ys.push(y); }
+        for (const o of S.o) o.old = 1; for (const y of ys) { const o = obj({ k: "rock", x: b.maxX + 3, y, s: size }); o.to = b.minX + W * (0.42 + R() * 0.25); }
+      },
+      tick(dt) {
+        const b = bounds(); H.m += dt;
+        for (const o of S.o) { if (o.old) o.x -= 9 * dt; else o.x += (o.to - o.x) * Math.min(1, dt * 3.2); } S.o = S.o.filter((o) => o.x > b.minX - 4 && !o.gone);
+        S.hot = H.mode !== "rest"; S.u = H.mode === "warn" ? `FLARE IN ${Math.max(1, Math.ceil(H.warn - H.m))}` : H.mode === "fire" ? "HIDE!" : "";
+        if (H.mode === "warn") { S.h = smooth(H.m, 0.3, H.warn); const c = Math.ceil(H.warn - H.m); if (c !== H.c && c < 4) { H.c = c; snd("beacon"); } if (H.m >= H.warn) { H.mode = "fire"; S.fx = b.maxX + 2; snd("explosion", true); snd("meteor", true); } }
+        else if (H.mode === "fire") {
+          S.fx -= 30 * dt;
+          for (const p of alive()) { const q = at(p); if (H.hit.has(p) || q.x < S.fx + 0.3 || q.x > S.fx + LEN * 0.75) continue; if (S.o.some((o) => o.x > q.x - 0.3 && Math.abs(q.y - o.y) < o.s * 1.02)) continue; const was = p.hp, st = p.state; hurt(p, 2); if (p.hp !== was || p.state !== st) { H.hit.add(p); GAME.Effects.explode(q.clone(), 0xff8a2a, 0.7); } }
+          if (S.fx < b.minX - LEN) { S.fx = 99; S.h = 0; H.mode = "rest"; H.m = 0; H.round++; for (const o of S.o) { GAME.Effects.explode(new THREE.Vector3(o.x, o.y, 0), 0xff9a5a, 1); o.gone = 1; } snd("explosion", false); }
+        } else if (H.m > 0.8) { if (H.round >= H.rounds) return ["THE SUN CALMS DOWN", "Nice hiding!", true]; this.set(); }
+      },
+    },
+    drill: {
+      begin() {
+        const b = bounds(), W = b.maxX - b.minX, n = Math.min(10, Math.round(2.4 + H.n * 0.95)), cy = (b.minY + b.maxY) / 2; S.h = 0; S.wx = b.maxX + 3; S.go = 0; S.broke = 0; H.parts = []; H.slots = [];
+        // One long drill for a few, a fatter one for a crowd: a cone on every row, a motor behind.
+        const rows = n >= 8 ? 3 : n >= 5 ? 2 : 1, kinds = []; for (let r = 0; r < rows; r++) kinds.push([r, 0, "cone"]); for (let c = 1; kinds.length < n; c++) for (let r = 0; r < rows && kinds.length < n; r++) kinds.push([r, c, kinds.length >= n - rows ? "motor" : c % 2 ? "ring" : "body"]);
+        for (const [r, c, t] of kinds) { const o = obj({ k: "slot", t, x: b.minX + W * 0.66 - c * 1.35, y: cy + (r - (rows - 1) / 2) * 1.4, f: 0 }); H.slots.push(o); }
+        for (const [, , t] of kinds.sort(() => R() - 0.5)) { let x, y, k = 0; do { x = lerp(b.minX + W * 0.16, b.maxX - 4.5, R()); y = lerp(b.minY + 0.8, b.maxY - 0.8, R()); } while (k++ < 40 && (H.slots.some((o) => Math.hypot(o.x - x, o.y - y) < 2.4) || H.parts.some((o) => Math.hypot(o.x - x, o.y - y) < 1.5)));
+          const o = obj({ k: "part", t, x, y }); o.dead = false; o.velocity = new THREE.Vector2((R() - 0.5) * 0.8, (R() - 0.5) * 0.8); o.mesh = new THREE.Object3D(); o.mesh.position.set(x, y, 0); H.parts.push(o); }
+        H.time = 27 + n * 2.2 - Math.min(8, H.lap * 4) + (H.n === 1 ? 5 : 0); H.left = H.time; H.end = 0;
+      },
+      tick(dt) {
+        const b = bounds(); S.wx += ((b.maxX - 1.6) - S.wx) * Math.min(1, dt * 2);
+        const done = H.slots.filter((o) => o.f).length;
+        if (!H.end) {
+          if (S.t > 1.5) H.left -= dt;
+          for (const o of H.parts) { if (o.dead) continue; const p = o.mesh.position, held = alive().some((q) => q.hook && q.hook.target && q.hook.target.ref === o);
+            if (!held) { const v = o.velocity; const sp = v.length(); if (sp > 1) v.multiplyScalar(Math.exp(-2.2 * dt)); p.x += v.x * dt; p.y += v.y * dt; if (p.x < b.minX + 1) v.x = Math.abs(v.x); if (p.x > b.maxX - 3.6) v.x = -Math.abs(v.x); if (p.y < b.minY + 0.7) v.y = Math.abs(v.y); if (p.y > b.maxY - 0.7) v.y = -Math.abs(v.y); p.x = clamp(p.x, b.minX + 0.6, b.maxX - 3.2); p.y = clamp(p.y, b.minY + 0.5, b.maxY - 0.5); }
+            const s = (held || o.velocity.length() > 1.2) && H.slots.find((q) => !q.f && q.t === o.t && Math.hypot(q.x - p.x, q.y - p.y) < 1);
+            if (s) { s.f = 1; o.dead = true; const v = new THREE.Vector3(s.x, s.y, 0); GAME.Effects.spark(v, PART[o.t]); GAME.Effects.floatText(v, "CLUNK!", "#ffffff"); snd("impact"); snd("dock"); GAME.Score.add(100); }
+            o.x = p.x; o.y = p.y; }
+          S.o = S.o.filter((o) => !o.dead); S.hot = H.left < 8; S.u = `BUILD THE DRILL  ${done}/${H.slots.length}   ${secs(H.left)}`; S.h = smooth(8 - H.left, 0, 8) * 0.8;
+          const c = Math.ceil(H.left); if (c !== H.c && c < 8) { H.c = c; snd("beacon"); }
+          if (done === H.slots.length) { H.end = 1; H.m = 0; S.go = 1; S.h = 0; S.hot = 0; S.u = "DRILLING!"; snd("waveStart"); }
+          else if (H.left <= 0) { H.end = 2; H.m = 0; S.u = ""; S.h = 1; snd("explosion", true); for (const p of GAME.Players.list()) GAME.Players.zap(p); for (const o of H.parts) o.dead = true; }
+        } else if (H.end === 1) {
+          H.m += dt; for (const o of H.slots) o.x += (H.m < 0.7 ? 2 : S.broke ? 9 : 3.2) * dt; const tip = Math.max(...H.slots.map((o) => o.x));
+          if (!S.broke && tip > S.wx - 1.6) { H.sp = (H.sp || 0) - dt; if (H.sp <= 0) { H.sp = 0.09; GAME.Effects.spark(new THREE.Vector3(S.wx - 1.1, H.slots[0].y + (R() - 0.5) * 2, 0), 0xffd070); snd("impact"); } }
+          if (!S.broke && tip > S.wx + 0.6) { S.broke = 1; for (let i = 0; i < 9; i++) GAME.Effects.explode(new THREE.Vector3(S.wx + R() * 2, lerp(b.minY, b.maxY, i / 8), 0), i % 2 ? 0xffb060 : 0xff7a3a, 1.6); snd("explosion", true); }
+          if (S.broke && tip > b.maxX + 7) return ["WALL SMASHED!", "Great teamwork!", true];
+        } else { H.m += dt; S.h = Math.max(0, 1 - H.m); if (H.m > 1.6 && !S.broke) { S.broke = 1; S.o = []; for (let i = 0; i < 6; i++) GAME.Effects.explode(new THREE.Vector3(S.wx, lerp(b.minY, b.maxY, i / 5), 0), 0xff5a4a, 1.3); } if (H.m > 2.4) return ["TOO SLOW!", "The wall fired, and burned itself out", false]; }
+      },
+    },
+    dance: {
+      begin() { S.R = 7; S.C = 9; S.r = []; S.c = []; S.on = 0; S.h = 0; H.step = 0; H.safe = 3; H.steps = 16 + 3 * Math.min(3, H.lap); H.next = null; H.clock = 0; },
+      tick(dt) {
+        const b = bounds(), hi = b.maxY - b.minY, W = b.maxX - b.minX; H.clock += dt;
+        // The song's own beat if it is playing, a steady one of ours if not.
+        const beat = GAME.Music.beat(), per = beat ? beat.per : 0.47, pos = beat ? beat.at : H.clock / per, every = H.step < 5 ? 4 : H.step < 11 - H.lap ? 3 : 2.0000001;
+        if (S.t < 1.6) return;
+        if (H.next === null || Math.abs(H.next - pos) > 9) { H.next = Math.ceil(pos) + 4; H.from = pos; this.plan(hi); }
+        if (!S.on) { S.h = clamp((pos - H.from) / Math.max(0.1, H.next - H.from), 0, 1); if (pos >= H.next) { S.on = 1; H.off = 0.3; H.hit = new Set(); snd("meteor", false); snd("impact"); } }
+        else {
+          H.off -= dt; const row = (y) => Math.floor((y - b.minY) / hi * S.R), col = (x) => Math.floor((x - b.minX) / W * S.C);
+          for (const p of alive()) { if (H.hit.has(p)) continue; const q = at(p), pad = 0.1; if ((S.r.includes(row(q.y - pad)) && S.r.includes(row(q.y + pad))) || (S.c.includes(col(q.x - pad)) && S.c.includes(col(q.x + pad)))) { H.hit.add(p); hurt(p, 2); } }
+          if (H.off <= 0) { S.on = 0; S.r = []; S.c = []; H.step++; if (H.step >= H.steps) return ["WHAT MOVES!", "The grid is down", true]; H.from = pos; H.next += Math.max(2, Math.round(every)); while (H.next - pos < 1.2) H.next++; this.plan(hi); }
+        }
+        S.u = `${"♪ ".repeat(1)}${H.step + 1} / ${H.steps}`;
+      },
+      plan(hi) {
+        // A gap tall enough for the biggest ship, never more than a hop from the last one.
+        const need = Math.min(S.R - 2, Math.max(1, Math.ceil((tall() * 2 + 0.7) / (hi / S.R)))), far = H.step < 4 ? 2 : 3; let s;
+        for (let k = 0; k < 20; k++) { s = clamp(H.safe + Math.round((R() - 0.5) * 2 * far), 0, S.R - need); if (s !== H.safe) break; } H.safe = s;
+        S.r = []; S.c = []; for (let i = 0; i < S.R; i++) if (i < s || i >= s + need) if (Math.abs(i - s) < 3 || R() < 0.75) S.r.push(i);
+        if (H.step > 3 && R() < 0.6) { const open = 1 + Math.floor(R() * 2); S.r = S.r.filter((i) => R() < 0.8); S.c = []; for (let i = 0; i < S.C; i++) if (i !== open && i !== open + 1 && R() < 0.6) S.c.push(i); H.col = open; } else H.col = null;
+      },
+    },
+    gut: {
+      begin() { S.sc = 0; S.q = R() * 6; S.w = 4.2; S.g = 1; H.cool = new Map(); H.time = 27 + Math.min(6, H.lap * 2); },
+      tick(dt) {
+        const k = clamp(S.t / H.time, 0, 1); S.sc += dt * lerp(4.5, 9.5 + H.lap, smooth(S.t, 1, H.time * 0.8)); S.g = Math.max(0.95, tall() + 0.75); S.w = Math.max(S.g, lerp(4.2, 2.15, smooth(k, 0.05, 0.9)));
+        if (S.t > 2.4) for (const p of alive()) { const q = at(p), [lo, up] = gut(S, q.x), c = (H.cool.get(p) || 0) - dt; H.cool.set(p, c); if (c > 0 || (q.y > lo + 0.2 && q.y < up - 0.2)) continue; H.cool.set(p, 1.5); hurt(p, 2); GAME.Effects.spark(q.clone(), 0xff5a8a); }
+        S.u = `WAY OUT ${Math.round(100 * k)}%`; if (k >= 1) { const b = bounds(); for (let i = 0; i < 5; i++) GAME.Effects.explode(new THREE.Vector3(lerp(b.minX, b.maxX, R()), lerp(b.minY, b.maxY, R()), 0), 0xff6a9a, 1.5); snd("explosion", true); return ["SPAT OUT!", "That worm did not enjoy you", true]; }
+      },
+    },
+  };
+  function start(kind, lap, players) {
+    resetAll(); S = { k: kind, t: 0, o: [], u: "" }; H = { lap, n: players }; RULES[kind].begin();
+    const q = INFO[kind]; GAME.banner(q[0], q[1], "danger"); GAME.Voice.say(q[2]); snd("eliteWarning");
+  }
+  // True once it is over and its closing words have been read.
+  function update(dt) {
+    if (!S) return true; if (H.bye !== undefined) { H.bye -= dt; draw(); if (H.bye <= 0) { resetAll(); return true; } return false; }
+    S.t += dt; const end = RULES[S.k].tick(dt);
+    if (end) { GAME.banner(end[0], end[1], end[2] ? "good" : "danger"); snd(end[2] ? "stageClear" : "impact"); S.u = ""; S.o = []; S.k = "none"; H.bye = 2.2; }
+    draw(); return false;
+  }
+  function resetAll() { if (H && H.parts) for (const o of H.parts) o.dead = true; S = null; H = null; wipe(); }
+
+  // --- Online: S, rounded off --------------------------------------------------------
+  function net() { if (!S) return 0; const q = {}; for (const k in S) q[k] = k === "o" ? S.o.map((o) => ({ i: o.i, k: o.k, x: r2(o.x), y: r2(o.y), ...(o.s ? { s: r2(o.s) } : 0), ...(o.t ? { t: o.t } : 0), ...(o.f ? { f: 1 } : 0) })) : typeof S[k] === "number" ? Math.round(S[k] * 1000) / 1000 : S[k]; return q; }
+  function mirror(a, b, k) {
+    if (!b) { if (S) resetAll(); return; }
+    const was = S && S.k; if (was && was !== b.k) wipe();
+    S = { ...b }; if (a && a.k === b.k) { for (const f of ["t", "sc", "w", "wx", "h"]) if (typeof a[f] === "number") S[f] = lerp(a[f], b[f], k); if (a.fx < 90 && b.fx < 90) S.fx = lerp(a.fx, b.fx, k); const old = new Map((a.o || []).map((o) => [o.i, o])); S.o = (b.o || []).map((o) => { const q = old.get(o.i); return q ? { ...o, x: lerp(q.x, o.x, k), y: lerp(q.y, o.y, k) } : o; }); }
+    draw();
+  }
+
+  // --- Bots: where to be -----------------------------------------------------------------
+  function pilot(p, b, st) {
+    if (!S || !H || H.bye !== undefined) return; const q = at(p), B = bounds(), idx = b.idx || 1, W = B.maxX - B.minX; let g = null;
+    if (S.k === "cargo") {
+      let bd = 1e9; for (const o of S.o) { if (o.k !== "crate" || o.y > B.maxY - 1) continue; const s = 0.5, x = o.x + o.vx * s, y = o.y + o.vy * s, d = Math.hypot(x - q.x, y - q.y) + ((o.i + idx) % 3) * 1.5; if (y > B.minY && d < bd) { bd = d; g = { x, y }; } }
+      for (const o of S.o) if (o.k === "bomb" && Math.hypot(o.x + o.vx * 0.25 - q.x, o.y + o.vy * 0.25 - q.y) < 1.7) g = { x: q.x + (q.x - o.x) * 2, y: q.y + (q.y > o.y ? 2 : -2) };
+    } else if (S.k === "flare") { const rocks = S.o.filter((o) => o.k === "rock" && !o.old); if (rocks.length) { const o = rocks[idx % rocks.length]; g = { x: Math.min(o.to, o.x) - o.s - 0.6 - (idx % 3) * 0.8, y: o.y }; } }
+    else if (S.k === "dance") { const hi = B.maxY - B.minY, need = Math.max(1, Math.min(S.R - 2, Math.ceil((tall() * 2 + 0.7) / (hi / S.R)))); g = { x: H.col !== null && H.col !== undefined ? B.minX + (H.col + 0.6 + 0.2 * (idx % 4)) * W / S.C : b.goalX, y: B.minY + (H.safe + need / 2) * hi / S.R }; }
+    else if (S.k === "gut") { const [lo, up] = gut(S, q.x + 1.6), f = gut(S, q.x + 4); g = { x: b.goalX, y: ((lo + up) * 0.6 + (f[0] + f[1]) * 0.4) / 2 }; }
+    else if (S.k === "drill" && !H.end) {
+      const hk = p.hook, mine = hk && hk.state === "CARRY" && hk.target.ref.k === "part" ? hk.target.ref : null, go = (o) => { const dx = o.x - q.x, dy = o.y - q.y, d = Math.hypot(dx, dy) || 1; st.aimX = dx / d; st.aimY = dy / d; return d; };
+      if (mine) { const s = H.slots.find((o) => !o.f && o.t === mine.t); if (s) { const c = mine.mesh.position, dx = s.x - c.x, dy = s.y - c.y, d = Math.hypot(dx, dy) || 1; st.grapple = true; st.aimX = dx / d; st.aimY = dy / d; g = { x: clamp(s.x - 2.2, B.minX + 1, B.maxX - 4), y: s.y + (q.y > s.y ? 1.1 : -1.1) }; } }
+      else {
+        const free = H.parts.filter((o) => !o.dead && !GAME.Players.list().some((z) => z !== p && z.hook && z.hook.target && z.hook.target.ref === o)); const o = free.length ? free.reduce((a, c) => (Math.hypot(c.x - q.x, c.y - q.y) + ((c.i + idx) % 4) < Math.hypot(a.x - q.x, a.y - q.y) + ((a.i + idx) % 4) ? c : a)) : null;
+        if (o) { g = { x: o.x - 1.5, y: o.y + 0.4 }; const d = go(o); st.grapple = d < 2.6 && !(hk && hk.popping === false && hk.state === "OUT"); }
+      }
+    }
+    if (g) { b.goalX = clamp(g.x, B.minX + 0.5, B.maxX - 1.5); b.goalY = clamp(g.y, B.minY + 0.35, B.maxY - 0.35); }
+  }
+  // Every shape built once and drawn while the title is up, so nothing hitches later.
+  function warm() { for (const k of Object.keys(RULES)) { resetAll(); S = { k, t: 3, o: [], u: "" }; H = { lap: 0, n: 8 }; RULES[k].begin(); S.h = 0.5; if (k === "flare") S.fx = 0; if (k === "dance") { S.r = [1]; S.c = [1]; } if (k === "cargo") { obj({ k: "crate", x: 0, y: 0 }); obj({ k: "bomb", x: 0, y: 0 }); } draw(); GAME.renderer.compile(GAME.scene, GAME.camera); } resetAll(); }
+  GAME.Events = { start, update, resetAll, net, mirror, pilot, on: () => !!S, state: () => S, host: () => H, warm, gut, kinds: () => Object.keys(RULES), grabbable: () => (S && S.k === "drill" && H && !H.end ? H.parts : []) };
 })();
 
 
@@ -17464,7 +17791,7 @@ GAME.CONFIG = {
     banner._t = setTimeout(() => { bannerEl.className = kind || ""; }, 2200);
   }
   function updateStageLabel() {
-    const part = phase === "BOSS" || phase === "BOSS_WARNING" ? "Boss" : phase === "SETPIECE" ? "Hazard" : phase === "METEORS" ? "Meteor Shower" : "Wave " + Math.max(1, wave);
+    const part = phase === "BOSS" || phase === "BOSS_WARNING" ? "Boss" : phase === "SETPIECE" ? "Hazard" : phase === "METEORS" ? "Meteor Shower" : phase === "EVENT" ? "Event" : "Wave " + Math.max(1, wave);
     stageLabel.textContent = `Stage ${stage} · ${part}`;
   }
 
@@ -17472,13 +17799,13 @@ GAME.CONFIG = {
   // and bosses rotate so every stage plays differently. URL test switches:
   // ?piece=corridor|lanes|lasers|crushers|scrap|gate  ?boss=ram|wasp|leviathan|tractor|mother|cruiser
   // ?stage=N (start at a later stage).
-  const PIECES = ["corridor", "lanes", "lasers", "crushers", "scrap", "gate"];
+  const PIECES = ["gate", "corridor", "crushers", "lanes", "scrap", "lasers"];      // the small hazard, one to a stage
   const BOSSES = ["ram", "wasp", "leviathan", "tractor", "mother", "cruiser"];
   const params = new URLSearchParams(location.search);
   const forcePiece = PIECES.includes(params.get("piece")) ? params.get("piece") : null;
   const forceBoss = BOSSES.includes(params.get("boss")) ? params.get("boss") : null;
   const startStage = Math.max(1, Math.min(20, parseInt(params.get("stage"), 10) || 1));
-  function pieceFor(st, w) { return forcePiece || PIECES[((st - 1) * 2 + (w - 1)) % PIECES.length]; }
+  function pieceFor(st, w) { return forcePiece || PIECES[(st - 1) % PIECES.length]; }
   function bossFor(st) { return forceBoss || BOSSES[(st - 1) % BOSSES.length]; }
 
   function startSetPiece(type) {
@@ -17593,7 +17920,6 @@ GAME.CONFIG = {
   }
 
   function startWave() {
-    if (wave === 0) pickEvent();
     wave += 1;
     const built = buildWave(wave);
     events = built.list;
@@ -17621,17 +17947,24 @@ GAME.CONFIG = {
   }
 
   // --- Level events ------------------------------------------------------------
-  // Something a stage may have that breaks the usual run of waves: at most one,
-  // and never known in advance. METEOR SHOWER: no enemies. A few burning rocks,
-  // then all at once a great many, very fast. There is always a way through,
-  // but it wanders, so standing still is not it.
-  let eventWave = 0, shower = null;
-  function pickEvent() {
-    // Before the second wave or the third; 0 is a stage without one.
-    eventWave = stage === 1 || GAME.Rand.next() < CONFIG.meteorChance ? (GAME.Rand.next() < 0.5 ? 2 : 3) : 0;
+  // Each stage has one big event of its own, always the same one, harder ones
+  // later; after the last they come round again, tougher. It comes after the
+  // elite. (The small hazard after wave one is a set piece, as ever.)
+  // METEOR SHOWER lives here: no enemies, a few burning rocks, then all at once
+  // a great many, very fast. There is always a way through, but it wanders.
+  const BIG = ["cargo", "meteors", "flare", "drill", "dance", "gut"];
+  let shower = null;
+  function startBig(kind) {
+    kind = kind || BIG[(stage - 1) % BIG.length];
+    if (kind === "meteors") return startMeteors();
+    events = []; phase = "EVENT";
+    // Stragglers don't get to join in.
+    GAME.Enemies.removeBulletsWhere(() => true); GAME.Enemies.damageCircle(0, 0, 99, 9999); GAME.Hazards.damageCircle(0, 0, 99);
+    GAME.Events.start(kind, Math.floor((stage - 1) / BIG.length), activePlayers());
+    updateStageLabel();
   }
   function startMeteors() {
-    events = []; eventWave = 0;
+    events = [];
     phase = "METEORS";
     const up = GAME.Rand.next() < 0.3 ? 1 : -1;          // mostly falling; now and then rising
     shower = { t: 0, due: 0, big: 0, slope: up * (0.1 + GAME.Rand.next() * 0.12), turn: GAME.Rand.next() * 6.28, over: 0 };
@@ -17781,10 +18114,12 @@ GAME.CONFIG = {
       bossBar.classList.toggle("enraged", !!boss && boss.health < boss.maxHealth * 0.5);
     } else if (phase === "ELITE_DOWN") {
       timer -= dt;
-      if (timer <= 0) startSetPiece();
+      if (timer <= 0) startBig();
     } else if (phase === "SETPIECE") {
       rockStream(dt, 7);
-      if (GAME.Terrain.isDone()) { if (eventWave === wave + 1) startMeteors(); else startWave(); }
+      if (GAME.Terrain.isDone()) startWave();
+    } else if (phase === "EVENT") {
+      if (GAME.Events.update(dt)) startWave();
     } else if (phase === "METEORS") {
       updateMeteors(dt);
     } else if (phase === "BOSS_WARNING") {
@@ -17837,7 +18172,7 @@ GAME.CONFIG = {
   }
 
   function resetAll() {
-    stage = startStage; wave = 0; phase = "IDLE"; timer = 0; events = []; rockTimer = 4; eliteDone = false; eventWave = 0; shower = null; met = new Set();
+    stage = startStage; wave = 0; phase = "IDLE"; timer = 0; events = []; rockTimer = 4; eliteDone = false; shower = null; met = new Set();
     bossBar.classList.remove("show", "enraged", "elite");
     bannerEl.className = "";
     stageLabel.textContent = "";
@@ -17864,7 +18199,7 @@ GAME.CONFIG = {
     // Test hook: jump straight to the boss.
     skipToBoss: () => { events = []; wave = CONFIG.wavesPerStage; startBossWarning(); },
     startSetPiece: (type) => { events = []; startSetPiece(type); },
-    startMeteors, eventWave: (n) => { if (n !== undefined) eventWave = n; return eventWave; },
+    startMeteors, startBig,
     openForge: () => { GAME.Shop.open(() => {}); },   // test hook: opens and resumes, nothing else
     offerForge: () => GAME.Shop.offerForge(),
     startElite: (type) => { events = []; wave = 2; startEliteWarning(type); },
@@ -19655,6 +19990,7 @@ GAME.CONFIG = {
   const decks = new Map();              // slot -> { gain, handle, kill }
   let preloaded = false, stageOf = 1;
   function has(slot) { return !!(GAME.Sounds && GAME.Sounds.has(slot)); }
+  const BEATS = {"musicLevel": [141.9, 0.131], "musicLevel2": [139.95, 0.124], "musicLevel3": [139.95, 0.307]};      // beats a minute, and when the first one lands
   const LEVEL_SLOTS = ["musicLevel", "musicLevel2", "musicLevel3"];
   const BOSS_SLOTS = { ram: "musicBoss1", tractor: "musicBoss2" };   // the rest are "music" + the boss's name
   function isLevelSlot(sl) { return LEVEL_SLOTS.indexOf(sl) !== -1; }
@@ -19798,7 +20134,12 @@ GAME.CONFIG = {
     if (!enabled) { mode = "?"; update("off"); }
     else mode = "?";
   }
-  GAME.Music = { titleAt, cueTitle, update, setEnabled, isOn: () => enabled, mode: () => mode,
+  // Where the level song is in its beats, for things that move to it: { per: seconds a beat, at: beats so far }.
+  function beat() {
+    for (const [sl, d] of decks) { const B = BEATS[sl], h = d.handle; if (B && h && h.src && d.gain.gain.value > 0.3 && ctx.state === "running") return { per: 60 / B[0], at: ((ctx.currentTime - h.began) % h.src.buffer.duration - B[1]) * B[0] / 60 }; }
+    return null;
+  }
+  GAME.Music = { beat, titleAt, cueTitle, update, setEnabled, isOn: () => enabled, mode: () => mode,
     decks: () => [...decks].map(([k, d]) => [k, +d.gain.gain.value.toFixed(2)]) }; // decks() is for testing
 })();
 
@@ -20246,7 +20587,7 @@ GAME.CONFIG = {
       })),
       orbs: GAME.Shop.orbList().map((o) => ({ x: r2(o.mesh.position.x), y: r2(o.mesh.position.y) })),
       lines: GAME.Grapple.lineList(),
-      hd: GAME.Director.netHud(), up1: GAME.Lives.net(), cn: GAME.Formations.net(), bn: GAME.Bonus.net(),
+      ev: GAME.Events.net(), hd: GAME.Director.netHud(), up1: GAME.Lives.net(), cn: GAME.Formations.net(), bn: GAME.Bonus.net(),
       stage: GAME.Director.info().stage,
       shop: GAME.Shop.isForgeUp() ? 1 : 0, ask: GAME.Shop.isOffer() ? 1 : 0, fg: GAME.Shop.panels(),
       over: GAME.isGameOver && GAME.isGameOver() ? 1 : 0,
@@ -20993,6 +21334,7 @@ GAME.CONFIG = {
     safe(() => GAME.Hazards.spawnRock(0, 0, { carry: true }));
     safe(() => GAME.Hazards.spawnField(1));
     safe(() => GAME.Hazards.spawnMeteor(0, 0, -10, -1, { scale: 1 }));
+    safe(() => GAME.Events.warm());
     safe(() => GAME.Weapons.prewarm()); safe(() => GAME.Bonus.prewarm());
     safe(() => { GAME.Effects.explode(new THREE.Vector3(0, 0, 0), 0xffffff, 1); GAME.Effects.spark(new THREE.Vector3(0, 0, 0), 0xffffff); });
     const ships = [];
@@ -21279,7 +21621,7 @@ GAME.CONFIG = {
     GAME.clearBullets();
     GAME.Effects.clear();
     GAME.Director.resetAll();
-    GAME.Terrain.resetAll();
+    GAME.Terrain.resetAll(); GAME.Events.resetAll();
     GAME.Shop.resetAll();
     GAME.Bots.resetAll();
     GAME.Lives.reset();
@@ -21704,6 +22046,7 @@ GAME.CONFIG = {
       if (!pair) return;
       const { a, b, k } = pair;
       safe("net-hud", () => GAME.Director.mirror(b.hd));
+      safe("net-event", () => GAME.Events.mirror(a.ev, b.ev, k));
       safe("net-score", () => GAME.Score.show(b.score));
       safe("net-enemies", () => GAME.Enemies.puppetEnemies(a.enemies, b.enemies, k));
       safe("net-bolas", () => GAME.Enemies.puppetBolas(a.bo || [], b.bo, k));
@@ -21860,7 +22203,7 @@ GAME.CONFIG = {
     GAME.Shop.close();
     GAME.Enemies.resetAll();
     GAME.Hazards.resetAll();
-    GAME.Terrain.resetAll();
+    GAME.Terrain.resetAll(); GAME.Events.resetAll();
     GAME.clearBullets();
   }
   document.getElementById("test-panel").addEventListener("click", (e) => {
@@ -21871,7 +22214,7 @@ GAME.CONFIG = {
       if (kind === "fleet") { GAME.Enemies.spawnFleet(type, {}); paused = false; return; }
       clearField();
       if (kind === "piece") GAME.Director.startSetPiece(type);
-      else if (kind === "event") GAME.Director.startMeteors();
+      else if (kind === "event") GAME.Director.startBig(type);
       else if (kind === "elite") GAME.Director.startElite(type);
       else if (kind === "boss") GAME.Director.startBoss(type);
       else if (kind === "forge") GAME.Director.openForge();
