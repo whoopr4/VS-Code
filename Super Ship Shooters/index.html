@@ -18878,7 +18878,8 @@ far: new THREE.Vector3(),
   // --- The glass ----------------------------------------------------------------
   // Nobody is told: shoot the camera itself ten times and its glass breaks. What
   // was behind it drifts over to whoever fired the last shot, and they blaze gold
-  // until their next game over. The host counts; guests are told the count.
+  // until their next game over. One to a party: once it's taken the glass stays
+  // whole (unless whoever has it leaves). The host counts; guests are told the count.
   const BREAK_AT = 10, holders = new Set();
   let glassHits = 0, prize = null, shakeT = 0, panes = null, shards = [];
   const redEl = document.createElement("div"); redEl.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:58;opacity:0;background:radial-gradient(ellipse at center,rgba(255,0,20,.25),rgba(255,0,20,.85))"; document.body.appendChild(redEl);
@@ -18904,7 +18905,7 @@ far: new THREE.Vector3(),
   function dropPrize() { if (prize) { scene.remove(prize.g); prize = null; } }
   // A shot has reached the camera, `seat`'s.
   function onGlass(seat, x, y) {
-    if (prize || launching || !seat || holders.has(seat) || GAME.Net.isGuest()) return;
+    if (prize || launching || !seat || holders.size || GAME.Net.isGuest()) return;
     const n = glassHits + 1; struck(n, x, y); if (n >= BREAK_AT) shatter(seat);
   }
   const q3 = new THREE.Vector3(), q4 = new THREE.Vector3();
