@@ -5031,11 +5031,13 @@ GAME.CONFIG = {
     voice(out, "square", t + 0.04, [[0, 1873], [0.45, 1035], [e, 838], [d + 0.2, 250]], [[0, 0], [0.05, 0.07], [e, 0.045], [d + 0.2, 0]], { filter: "bandpass", q: 5, cut: [[0, 2600], [0.5, 1700], [d, 900]], vib: 17, depth: 70 });
     voice(out, "noise", t, [[0, 3200], [0.4, 1500], [e, 1100], [d + 0.3, 200]], [[0, 0], [0.05, 0.42], [e, 0.32], [d + 0.4, 0]], { q: 0.7, trem: 23 });
   }
+  // Metal boiling: crackle and spit, over and over while the beam is on something.
+  function sizzle() { noise(0.1 + Math.random() * 0.12, 0.05 + Math.random() * 0.04, 3800 + Math.random() * 4200); if (Math.random() < 0.3) sweep("sine", 420 + Math.random() * 500, 120, 0.09, 0.05); }
   function pdZap() { sweep("square", 2300, 700, 0.07, 0.022); noise(0.05, 0.03, 6000); }
 
   function lancer() { sweep("sawtooth", 1800, 70, 0.3, 0.07); noise(0.2, 0.08, 4000); }
   GAME.Audio = {
-    quiet: () => !ctx || ctx.state !== "running",
+    quiet: () => !ctx || ctx.state !== "running", sizzle,
     transform, hullBreak, gunCharge, gunReady, gunFire, pdZap,
     roar, lancer, dock, deathGag, extraLife, ctxInfo, ready, eliteWarning,
     swordSwing, minigunHeat, minigunVent, waveStart, bossWarning, stageClear, dodge, meteor, glassHit, glassBreak, superPower, beacon, shotgun, minigunShot, minigunMotor, playerShot, enemyShot, impact, explosion, pickup, laserBeam, nukeLaunch, teleport, empLaunch, empZap, mineArm, shieldUp, shieldDown };
@@ -8207,7 +8209,8 @@ GAME.CONFIG = {
   function gunSpec(n) {
     const q = shapeOf(n), x = q.half[0][0];
     if (n >= 8) return { x: (x + 0.72) * S, hh: heightOf(8) / 2 + 0.3, min: 0.17, fun: 1.9 };
-    return { x: (x + 1.08) * S, hh: n === 7 ? 0.74 : 0.52, min: 0.3, fun: 1.0 };
+    // Leaves the barrel narrow and opens out to several times a laser's width.
+    return { x: (x + 1.08) * S, hh: n === 7 ? 1.2 : 0.95, min: n === 7 ? 0.19 : 0.17, fun: 1.7 };
   }
   function hullHit(f, x, y, r) {
     const c = mean(f.members), q = shapeOf(f.members.length).pts, X = (x - c.x) / S, Y = (y - c.y) / S, R = r / S;
@@ -11964,14 +11967,15 @@ GAME.CONFIG = {
     const out = [];
     for (const e of enemies) {
       if (e.health <= 0) continue;
-      let best = Infinity, by = y;
+      let best = Infinity, by = y, end = -Infinity, tall = 0;
       for (const c of circlesOf(e)) {
         const d = Math.abs(y - c.y);
         if (d > c.r + hh || c.x + c.r < x0) continue;
         const dd = Math.min(d, c.r);
         const hx = c.x - Math.sqrt(c.r * c.r - dd * dd); if (hx < best) { best = hx; by = c.y; }
+        end = Math.max(end, c.x + c.r * 0.85); tall = Math.max(tall, c.r);
       }
-      if (best < Infinity) out.push({ x: Math.max(x0 + 0.1, best), y, at: by, size: e.sizeCategory === "boss" ? 1.45 : e.sizeCategory === "medium" ? 0.95 : 0.7 });
+      if (best < Infinity) out.push({ e, end, tall, x: Math.max(x0 + 0.1, best), y, at: by, size: e.sizeCategory === "boss" ? 1.45 : e.sizeCategory === "medium" ? 0.95 : 0.7 });
     }
     return out;
   }
@@ -17021,6 +17025,167 @@ GAME.CONFIG = {
         gl_FragColor = vec4(c * head * edge * uFade, 1.0);
       }`,
   });
+  // --- What the main gun does to a hull ------------------------------------------
+  // It doesn't spark off it, it melts it. Each ship in the beam is given a molten
+  // skin: the same shapes drawn again over the top, white-hot where the beam is
+  // boring in, running and sagging away from it, black and cracked round the rim,
+  // with the beam's own light glancing off the plates. It glows on and cools after.
+  // Something small simply boils away down the beam. Every screen works it out for
+  // itself from where the beam is; none of it changes what gets hurt.
+  const Melt = (function () {
+    const NOISE = `float h(vec3 p){ p = fract(p * vec3(123.34, 345.45, 217.31)); p += dot(p, p.yzx + 34.345); return fract(p.x * p.y + p.z * 7.31); }
+      float n(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(mix(h(i), h(i + vec3(1,0,0)), f.x), mix(h(i + vec3(0,1,0)), h(i + vec3(1,1,0)), f.x), f.y), mix(mix(h(i + vec3(0,0,1)), h(i + vec3(1,0,1)), f.x), mix(h(i + vec3(0,1,1)), h(i + vec3(1,1,1)), f.x), f.y), f.z); }
+      vec3 hot(float k){ return vec3(1.0, 0.13, 0.01) * smoothstep(0.0, 0.3, k) + vec3(0.35, 0.42, 0.02) * smoothstep(0.25, 0.62, k) + vec3(0.25, 0.5, 0.62) * smoothstep(0.62, 1.0, k); }`;
+    const skinMat = () => new THREE.ShaderMaterial({
+      uniforms: { uT: { value: 0 }, uHeat: { value: 0 }, uAt: { value: new THREE.Vector3() }, uHH: { value: 1 }, uLit: { value: 0 }, uOut: { value: 0 }, uO: { value: new THREE.Vector3() } },
+      transparent: true, premultipliedAlpha: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide,
+      vertexShader: `uniform float uT, uHeat, uHH, uOut; uniform vec3 uAt, uO; varying vec3 vW, vN, vP; varying float vK; ${NOISE}
+        void main(){
+          vec4 w = modelMatrix * vec4(position, 1.0); vN = normalize(mat3(modelMatrix) * normal); vP = w.xyz - uO;
+          float dy = max(0.0, abs(w.y - uAt.y) - uHH * 0.7), dx = (w.x - uAt.x) * (w.x > uAt.x ? 0.5 : 1.0), R = 0.35 + 0.75 * uHeat;
+          vK = uHeat * exp(-(dx * dx + dy * dy) / (R * R)); vK = mix(vK, 1.0, min(1.0, uOut * 4.0));
+          float run = n(vec3(vP.xy * 5.0, uT * 0.9));
+          w.xyz += vN * (0.012 + 0.035 * vK * run); w.x += vK * vK * run * 0.16 + uOut * (0.3 + 3.2 * run * run); w.y -= vK * vK * 0.12 * n(vec3(vP.x * 9.0, 3.0, uT * 0.5)); w.y += uOut * (run - 0.5) * 0.7;
+          vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w;
+        }`,
+      fragmentShader: `precision highp float; uniform float uT, uHeat, uHH, uLit, uOut; uniform vec3 uAt; varying vec3 vW, vN, vP; varying float vK; ${NOISE}
+        void main(){
+          vec3 q = vec3(vP.xy * 4.2 - vec2(uT * 1.5, -uT * 0.35), vP.z * 4.0 + uT * 0.4);
+          float a = n(q), b = n(q * 2.3 + a * 2.0), vein = 1.0 - abs(2.0 * n(vP * 6.5 + b * 0.6) - 1.0);
+          if (uOut > 0.0 && a * 0.6 + b * 0.4 < uOut * 0.95) discard;
+          float k = vK * (0.62 + 0.75 * a) + 0.22 * vK * b, melt = smoothstep(0.34, 0.5, k), crust = smoothstep(0.06, 0.3, k), body = uLit * 0.8;
+          float crack = pow(vein, 9.0) * crust * (1.0 - melt);
+          vec3 c = hot(clamp(k * 1.05 - 0.12, 0.0, 1.0)) * melt * (0.85 + 0.5 * b) + vec3(1.0, 0.3, 0.03) * crack * 1.3;
+          float al = max(max(melt, crust * 0.9), body); c += vec3(0.02, 0.035, 0.05) * body * (1.0 - crust);
+          vec3 N = normalize(vN); if (!gl_FrontFacing) N = -N;
+          vec3 L = uAt + vec3(-0.25, 0.0, 0.75) - vW; float d2 = dot(L, L); L = normalize(L); vec3 V = normalize(cameraPosition - vW);
+          float flick = 0.75 + 0.25 * sin(uT * 47.0) * sin(uT * 31.0), lam = max(0.0, dot(N, L)), sp = pow(max(0.0, dot(reflect(-L, N), V)), 22.0), rim = pow(1.0 - max(0.0, dot(N, V)), 3.0);
+          c += uLit * flick * (vec3(0.12, 0.85, 0.72) * lam * 0.9 + vec3(0.8, 1.0, 0.95) * sp * 2.2 + vec3(0.1, 0.8, 0.7) * rim * 0.5) / (1.0 + d2 * 0.9);
+          gl_FragColor = vec4(c, al);
+        }`,
+    });
+    // Where it strikes: the beam splits round the hull, throws shafts of light back
+    // off it, and a torch of burning metal streams away behind.
+    const splashMat = () => new THREE.ShaderMaterial({
+      uniforms: { uT: { value: 0 }, uOn: { value: 0 }, uHH: { value: 1 }, uBack: { value: 0.6 }, uTall: { value: 0.5 }, uSeed: { value: Math.random() * 50 } },
+      transparent: true, premultipliedAlpha: true, depthWrite: false, depthTest: false,
+      vertexShader: "varying vec2 vP; void main(){ vP = (uv - 0.5) * vec2(10.0, 6.0) + vec2(2.3, 0.0); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+      fragmentShader: `precision highp float; varying vec2 vP; uniform float uT, uOn, uHH, uSeed, uBack, uTall; ${NOISE}
+        void main(){
+          vec2 p = vP; float r = length(p), a = atan(p.y, -p.x), t = uT;
+          float shaft = pow(n(vec3(a * 5.0, uSeed, t * 3.1)), 3.0) * 1.5 + pow(n(vec3(a * 15.0, uSeed + 9.0, t * 7.0)), 5.0) * 2.4;
+          shaft *= exp(-r * 1.15) * smoothstep(0.1, 0.5, r) * smoothstep(2.6, 1.1, abs(a));
+          float wob = n(vec3(p.y * 3.0, t * 9.0, uSeed)) - 0.5, bow = p.x + 0.12 - p.y * p.y * 0.55 + wob * 0.16, flow = n(vec3(abs(p.y) * 4.0 - t * 15.0, bow * 5.0, uSeed));
+          float shell = exp(-bow * bow * 46.0) * exp(-p.y * p.y * 0.75) * (0.5 + 1.1 * flow);
+          float X = p.x - uBack, u = max(0.0, X + 0.3), edge = uTall * (0.95 + 0.16 * u), f1 = n(vec3(p.x * 1.7 - t * 11.0, p.y * 3.2, uSeed + t)), f2 = n(vec3(p.x * 4.2 - t * 19.0, p.y * 7.0, uSeed - t * 2.0));
+          float fl = (1.25 - abs(p.y) / edge * 0.85 - u * 0.24) + (f1 - 0.5) * 1.3 + (f2 - 0.5) * 0.7; 
+          float fire = smoothstep(0.35, 0.75, fl), ring = smoothstep(0.55, 1.0, abs(p.y) / edge);
+          vec3 flame = hot(clamp(fl * 0.62, 0.05, 0.86)) * fire;
+          float heart = exp(-dot(p * vec2(1.6, 1.1), p * vec2(1.6, 1.1)) * 9.0);
+          float aft = smoothstep(-0.35, 0.15, X); fire *= aft; flame *= aft;      // starts behind the hull, not on it
+          vec3 c = flame * 0.95 + vec3(0.35, 1.0, 0.88) * shaft * 0.8 + mix(vec3(0.75, 1.0, 0.95), vec3(1.0, 0.5, 0.12), smoothstep(0.25, 1.5, abs(p.y))) * shell * 0.95 + vec3(1.0, 0.96, 0.85) * heart * 0.9;
+          float box = smoothstep(3.0, 2.2, abs(p.y)) * smoothstep(7.2, 5.6, p.x) * smoothstep(-2.7, -1.9, p.x);
+          gl_FragColor = vec4(c, fire * 0.72) * uOn * box;
+        }`,
+    });
+    // Slag: gobs of it, in one mesh. Thrown white, falling red, gone black.
+    const MAX = 380, slag = []; let sg = null;
+    function slagMesh() {
+      const g = new THREE.BufferGeometry(), ix = [], uv = new Float32Array(MAX * 8);
+      for (let i = 0; i < MAX; i++) { const v = i * 4; ix.push(v, v + 1, v + 2, v + 2, v + 1, v + 3); uv.set([-1, -1, -1, 1, 1, -1, 1, 1], i * 8); }
+      g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(MAX * 12), 3)); g.setAttribute("uv", new THREE.BufferAttribute(uv, 2)); g.setAttribute("aK", new THREE.BufferAttribute(new Float32Array(MAX * 4), 1)); g.setIndex(ix); g.setDrawRange(0, 0);
+      const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ transparent: true, premultipliedAlpha: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
+        vertexShader: "attribute float aK; varying vec2 vU; varying float vK; void main(){ vU = uv; vK = aK; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+        fragmentShader: `precision highp float; varying vec2 vU; varying float vK; ${NOISE} void main(){ float r = length(vU), core = smoothstep(0.55, 0.3, r), halo = exp(-r * r * 4.5) * smoothstep(1.0, 0.7, r); vec3 c = hot(vK); gl_FragColor = vec4(c * core * 1.15 + c * halo * 0.5 * vK, core * min(1.0, 0.3 + vK * 2.0) * smoothstep(0.0, 0.12, vK)); }` }));
+      m.frustumCulled = false; m.renderOrder = 8; return m;
+    }
+    function gob(x, y, vx, vy, s, life) { if (slag.length >= MAX) slag.shift(); slag.push({ x, y, vx, vy, s, t: life, max: life }); }
+    function runSlag(dt) {
+      if (!slag.length) { if (sg) sg.visible = false; return; }
+      if (!sg) { sg = slagMesh(); scene.add(sg); } sg.visible = true;
+      const P = sg.geometry.attributes.position, K = sg.geometry.attributes.aK;
+      for (let i = slag.length - 1; i >= 0; i--) { const q = slag[i]; q.t -= dt; if (q.t <= 0) { slag.splice(i, 1); continue; } const d = Math.max(0, 1 - 1.5 * dt); q.vx *= d; q.vy = q.vy * d - 4.2 * dt; q.x += q.vx * dt; q.y += q.vy * dt; }
+      slag.forEach((q, i) => {
+        const v = Math.hypot(q.vx, q.vy) || 1, ux = q.vx / v, uy = q.vy / v, k = q.t / q.max, l = q.s * (1 + Math.min(2.6, v * 0.3)), w = q.s * (0.75 + 0.25 * k);
+        for (let c = 0; c < 4; c++) { const a = c < 2 ? -l : l, b = c % 2 ? w : -w; P.setXYZ(i * 4 + c, q.x + ux * a - uy * b, q.y + uy * a + ux * b, 0.5); K.setX(i * 4 + c, Math.pow(k, 0.8)); }
+      });
+      P.needsUpdate = K.needsUpdate = true; sg.geometry.setDrawRange(0, slag.length * 6);
+    }
+    // --- the skins
+    const skins = new Map(), ghosts = [];
+    function dress(e) {
+      const m = skinMat(), list = []; m.userData.keep = true;
+      e.obj.mesh.traverse((o) => {
+        if (!o.isMesh || o.isInstancedMesh || list.length >= 110 || !o.geometry || !o.geometry.attributes.normal) return;
+        const q = Array.isArray(o.material) ? o.material[0] : o.material; if (!q || q.transparent || q.blending === THREE.AdditiveBlending) return;
+        const c = new THREE.Mesh(o.geometry, m); c.matrixAutoUpdate = false; c.renderOrder = 6;      // over the beam: the hull has to be seen in it
+         scene.add(c); list.push({ o, c });
+      });
+      const s = { e, m, list, heat: 0, since: 9, slag: 0, lamp: 0 }; skins.set(e, s); return s;
+    }
+    function undress(s, geo) { for (const q of s.list) { scene.remove(q.c); if (geo) q.c.geometry.dispose(); } s.m.dispose(); }
+    const shown = (o, top) => { for (let q = o; q; q = q.parent) { if (!q.visible) return false; if (q === top) return true; } return false; };
+    // `e` has the beam on it this frame, first touched at x, y.
+    function touch(e, x, y, hh, dt) {
+      const s = skins.get(e) || dress(e), big = e.sizeCategory === "boss", near = Math.abs(y - s.y) < 2 && Math.abs(x - s.x) < 2, k = near ? Math.min(1, dt * 12) : 1;
+      s.x = s.x === undefined ? x : s.x + (x - s.x) * k; s.y = s.y === undefined ? y : s.y + (y - s.y) * k; s.hh = hh; s.since = 0; s.heat = Math.min(1, s.heat + dt * (big ? 1.5 : 3.2));
+      const size = big ? 1.5 : e.sizeCategory === "medium" ? 1 : 0.7, rich = GAME.Gfx.enhanced() ? 1 : 0.5;
+      s.slag += dt * 75 * size * rich * (0.3 + 0.7 * s.heat);
+      while (s.slag > 1) {
+        s.slag--; const r = Math.random(), up = Math.random() * 2 - 1, oy = y + up * Math.min(hh, 0.55 * size + 0.1);
+        if (r < 0.55) gob(x - 0.05, oy, -1.5 - Math.random() * 6.5, up * 3.5 + (Math.random() - 0.5) * 6, 0.025 + Math.random() * 0.045, 0.35 + Math.random() * 0.6);      // splashed back
+        else if (r < 0.85) gob(x + Math.random() * 0.5 * size, oy, 3 + Math.random() * 8, up * 2.5 + (Math.random() - 0.5) * 3, 0.03 + Math.random() * 0.05, 0.3 + Math.random() * 0.5);   // blown through
+        else gob(x + Math.random() * 0.4 * size, y - 0.25 * size, (Math.random() - 0.3) * 1.6, -0.4 - Math.random(), 0.06 + Math.random() * 0.07, 0.8 + Math.random() * 0.7);             // dripping off
+      }
+      // Real light too, so whatever else is near is lit by it.
+      s.lamp -= dt; if (s.lamp <= 0) { s.lamp = 0.11; GAME.Gfx.flash(new THREE.Vector3(x - 0.4, y, 1.1), Math.random() < 0.6 ? 0x6fffe2 : 0xff8a3a, (2.4 + Math.random() * 1.6) * size, 0.2, 6 + 3 * size); }
+    }
+    let hiss = 0;
+    function run(dt) {
+      const T = performance.now() / 1000 % 100; let any = false;
+      if (skins.size) {
+        const live = new Set(GAME.Enemies.list());
+        for (const [e, s] of skins) {
+          s.since += dt;
+          if (!live.has(e)) {
+            skins.delete(e);
+            if (s.since < 0.3 && s.heat > 0.15 && e.sizeCategory !== "boss") {            // boiled away
+              s.t = 0; s.life = 0.5; ghosts.push(s); const p = e.obj.mesh.position, N = (e.sizeCategory === "small" ? 22 : 44) * (GAME.Gfx.enhanced() ? 1 : 0.5);
+              for (let i = 0; i < N; i++) { const a = Math.random() * 6.283, v = 1 + Math.random() * 6; gob(p.x, p.y, Math.cos(a) * v + 2.5, Math.sin(a) * v, 0.03 + Math.random() * 0.08, 0.5 + Math.random() * 0.9); }
+              GAME.Gfx.flash(new THREE.Vector3(p.x, p.y, 1), 0xff8a3a, 4, 0.4, 9);
+            } else undress(s, true);
+            continue;
+          }
+          if (s.since > 0.05) s.heat -= dt * 0.42; else any = true;
+          if (s.heat <= 0) { undress(s); skins.delete(e); continue; }
+          const u = s.m.uniforms, p = e.obj.mesh.position;
+          // The burn stays where it was made as the ship moves on.
+          if (s.since > 0.05 && s.px !== undefined) { s.x += p.x - s.px; s.y += p.y - s.py; } s.px = p.x; s.py = p.y;
+          u.uT.value = T; u.uHeat.value = s.heat; u.uAt.value.set(s.x, s.y, 0); u.uHH.value = s.hh; u.uO.value.copy(p); u.uLit.value = s.since < 0.05 ? 1 : Math.max(0, 1 - s.since * 6);
+          e.obj.mesh.updateMatrixWorld();
+          for (const q of s.list) { q.c.visible = shown(q.o, e.obj.mesh); if (q.c.visible) { q.c.matrix.copy(q.o.matrixWorld); q.c.matrixWorldNeedsUpdate = true; } }
+        }
+      }
+      for (let i = ghosts.length - 1; i >= 0; i--) { const s = ghosts[i]; s.t += dt; s.m.uniforms.uT.value = T; s.m.uniforms.uHeat.value = 1; s.m.uniforms.uLit.value = 0; s.m.uniforms.uOut.value = Math.max(0.01, s.t / s.life); if (s.t >= s.life) { undress(s, true); ghosts.splice(i, 1); } }
+      runSlag(dt);
+      hiss -= dt; if (any && hiss <= 0) { hiss = 0.09 + Math.random() * 0.08; GAME.Audio.sizzle && GAME.Audio.sizzle(); }
+    }
+    function splash() { const m = new THREE.Mesh(zapGeo, splashMat()); m.visible = false; m.renderOrder = 7; m.on = 0; scene.add(m); return m; }
+    function laySplash(m, hit, hh, dt) {
+      if (hit) { m.position.set(hit.x, hit.y, 0.44); m.size = hit.size; m.back = hit.back; m.tall = hit.tall; m.on = Math.min(1, m.on + dt * 12); } else m.on = Math.max(0, m.on - dt * 5);
+      m.visible = m.on > 0.01; if (!m.visible) return;
+      const k = m.size * (0.62 + hh * 0.42); m.scale.set(10 * k * 0.72, 6 * k * 0.72, 1); m.position.x += 2.3 * k * 0.72 * (hit ? 1 : 0); { const u = m.material.uniforms, q = k * 0.72; u.uBack.value = m.back / q; u.uTall.value = Math.max(0.3, Math.min(m.tall, hh) / q); }
+       m.material.uniforms.uT.value = performance.now() / 1000 % 100; m.material.uniforms.uOn.value = m.on;
+    }
+    function clear() { for (const s of skins.values()) undress(s); skins.clear(); for (const s of ghosts) undress(s, true); ghosts.length = 0; slag.length = 0; if (sg) sg.visible = false; }
+    function warm() {
+      const a = splash(), b = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), skinMat()); a.visible = true; scene.add(b); gob(0, 0, 1, 0, 0.1, 1); runSlag(0.001);
+      return () => { scene.remove(a, b); a.material.dispose(); b.geometry.dispose(); b.material.dispose(); clear(); };
+    }
+    return { touch, run, splash, laySplash, clear, warm, count: () => [skins.size, ghosts.length, slag.length] };
+  })();
+
   const MOTES = 110, looks = new Map();
   function makeLook() {
     const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(MOTES * 6), 3)); g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(MOTES * 6), 3));
@@ -17031,11 +17196,11 @@ GAME.CONFIG = {
     const heads = new THREE.Points(hg, new THREE.PointsMaterial({ map: dot, color: 0x7dffe9, size: 0.16, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true })); heads.frustumCulled = false; motes.add(heads);
     scene.add(motes, glow, hot, beam);
     const el = document.createElement("div"); el.className = "connect-prompt gun-prompt"; el.style.display = "none"; document.getElementById("connect-prompts").parentNode.appendChild(el);
-    return { motes, heads, glow, hot, beam, el, impacts: [], seen: 0, list: Array.from({ length: MOTES }, () => ({ k: 9 })) };
+    return { motes, heads, glow, hot, beam, el, impacts: [], splash: [], seen: 0, list: Array.from({ length: MOTES }, () => ({ k: 9 })) };
   }
   function dropLook(L) {
     scene.remove(L.motes, L.glow, L.hot, L.beam); L.motes.geometry.dispose(); L.heads.geometry.dispose(); for (const o of [L.motes, L.heads, L.glow, L.hot, L.beam]) o.material.dispose();
-    for (const im of L.impacts) GAME.Weapons.impact.drop(im); L.el.remove();
+    for (const im of L.impacts) GAME.Weapons.impact.drop(im); for (const m of L.splash) { scene.remove(m); m.material.dispose(); } L.el.remove();
   }
   const LABEL = { keyboard: "SPACE + F", touch: "SPECIAL" };
   let shaking = false;
@@ -17071,9 +17236,13 @@ GAME.CONFIG = {
         L.beam.position.set(mx + len / 2, my, 0.36); L.beam.scale.set(len, g.hh * 3.6, 1);
         quake = Math.max(quake, open * (n - 4));
       }
-      const hits = on ? GAME.Enemies.beamContacts(mx, my, g.hh).concat(GAME.Terrain.beamContacts(mx, my, g.hh)).filter((q) => q.x < GAME.getPlayBounds().maxX + 0.5 && q.x < mx + b.gunT * 60).sort((p, q) => p.x - q.x).slice(0, 4) : [];
+      const hits = on ? GAME.Enemies.beamContacts(mx, my, g.hh).concat(GAME.Terrain.beamContacts(mx, my, g.hh)).filter((q) => q.x < GAME.getPlayBounds().maxX + 0.5 && q.x < mx + b.gunT * 60).sort((p, q) => p.x - q.x).slice(0, 6) : [];
+      for (const q of hits) { q.hy = my + (q.at === undefined ? 0 : clamp(q.at - my, -g.hh, g.hh) * 0.8); if (q.e && live > 0.3) Melt.touch(q.e, q.x, q.hy, g.hh, since); }
+      hits.length = Math.min(4, hits.length);
+      while (L.splash.length < hits.length) L.splash.push(Melt.splash());
+      L.splash.forEach((m, i) => Melt.laySplash(m, hits[i] && { x: hits[i].x, y: hits[i].hy, size: hits[i].size, back: hits[i].end === undefined ? 0.5 : hits[i].end - hits[i].x, tall: hits[i].tall || 0.6 }, g.hh, dt));
       while (L.impacts.length < hits.length) { const im = GAME.Weapons.impact.make(); im.teal = true; im.glow.material.color.setHex(0x10e0c0); im.star.material.color.setHex(0x8fffe8); im.star2.material.color.setHex(0xd8fff8); L.impacts.push(im); }
-      L.impacts.forEach((im, i) => GAME.Weapons.impact.lay(im, hits[i] && { x: hits[i].x, y: my + (hits[i].at === undefined ? 0 : hits[i].at - my) * 0.8, size: hits[i].size * (0.75 + g.hh * 0.55) }, 1, since));
+      L.impacts.forEach((im, i) => GAME.Weapons.impact.lay(im, hits[i] && { x: hits[i].x, y: hits[i].hy, size: hits[i].size * (0.6 + g.hh * 0.3) }, i ? 0.3 : 0.55, since));
       L.beamT = on ? b.gunT : undefined;
       // The word: on the pilot's own screen, with their own buttons.
       if (ready && !L.told) { L.told = true; L.show = 5; } if (!ready) L.told = false;
@@ -17086,6 +17255,7 @@ GAME.CONFIG = {
       }
     }
     for (const [k, L] of looks) if (!used.has(k)) { dropLook(L); looks.delete(k); }
+    Melt.run(dt);
     if (quake > 0 || shaking) {
       shaking = quake > 0; const q = () => ((Math.random() - 0.5) * quake * 2.2).toFixed(1);
       GAME.renderer.domElement.style.transform = shaking ? "translate(" + q() + "px," + q() + "px)" : "";
@@ -17114,14 +17284,14 @@ GAME.CONFIG = {
   }
   function mirror() { const dt = GAME.frameDt(); draw(GAME.Formations.shown(), dt); runZaps(dt); }
   function resetAll() {
-    for (const L of looks.values()) dropLook(L); looks.clear(); rows.clear();
+    for (const L of looks.values()) dropLook(L); looks.clear(); rows.clear(); Melt.clear();
     for (const z of zaps) { scene.remove(z.m); z.m.material.dispose(); } zaps = [];
     shaking = false; GAME.renderer.domElement.style.transform = "";
     for (const p of GAME.Players.list()) { p.launch = p.redock = null; p.gunLatch = false; if (p.formation) p.formation.bn = null; }
   }
   // Compile the beam while loading, not in the middle of the big moment.
-  function prewarm() { const L = makeLook(); L.beam.visible = true; return () => dropLook(L); }
-  GAME.Bonus = { beamMat, share, ramming, landed, trigger, lost, relaunch, update, net, receive, mirror, rowFor: (id) => rows.get(id) || null, resetAll, zap, prewarm,
+  function prewarm() { const L = makeLook(), m = Melt.warm(); L.beam.visible = true; return () => { dropLook(L); m(); }; }
+  GAME.Bonus = { melting: Melt.count, beamMat, share, ramming, landed, trigger, lost, relaunch, update, net, receive, mirror, rowFor: (id) => rows.get(id) || null, resetAll, zap, prewarm,
     firing: (f) => !!(f.bn && f.bn.gun), fill() { for (const f of teams()) if (size(f) >= 6 && !st(f).gun) { st(f).charge = 0.97; st(f).inflow = 24; } } };
 })();
 
@@ -20810,7 +20980,7 @@ far: new THREE.Vector3(),
   // laser twice: once for building it and once for being told about it.
   let quiet = false;
   for (const name of Object.keys(GAME.Audio)) {
-    if (name === "ctxInfo" || name === "quiet" || name === "ready" || name === "minigunMotor") continue;
+    if (name === "ctxInfo" || name === "sizzle" || name === "quiet" || name === "ready" || name === "minigunMotor") continue;
     const real = GAME.Audio[name];
     GAME.Audio[name] = (...args) => {
       if (quiet) return undefined;
